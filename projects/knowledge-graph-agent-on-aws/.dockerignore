@@ -1,0 +1,14 @@
+# Keep the build context small and secret-free: the image needs only
+# requirements.txt, kgagent/, agentcore_app.py and one graph.yaml.
+.venv/
+.env
+.git/
+build/
+evals/
+tests/
+docs/
+infra/
+**/__pycache__/
+*.egg-info/
+.pytest_cache/
+datasets/*/data/

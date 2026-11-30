@@ -1,0 +1,15 @@
+team_id,name,business_unit_id,slack_channel
+storefront,Storefront,commerce,#team-storefront
+catalog,Catalog & Search,commerce,#team-catalog
+checkout,Checkout & Orders,commerce,#team-checkout
+payments-core,Payments Core,payments,#team-payments-core
+fraud,Fraud & Risk,payments,#team-fraud
+billing,Billing,payments,#team-billing
+infra,Cloud Infrastructure,platform,#team-infra
+sre,Site Reliability,platform,#team-sre
+identity,Identity & Access,platform,#team-identity
+devex,Developer Experience,platform,#team-devex
+messaging,Messaging,platform,#team-messaging
+data-platform,Data Platform,data,#team-data-platform
+ml-platform,ML Platform,data,#team-ml-platform
+analytics,Analytics,data,#team-analytics

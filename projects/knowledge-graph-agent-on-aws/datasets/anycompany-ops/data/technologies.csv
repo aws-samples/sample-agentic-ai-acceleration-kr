@@ -1,0 +1,13 @@
+tech_id,name,category
+postgresql,PostgreSQL,database
+aurora-mysql,Aurora MySQL,database
+dynamodb,DynamoDB,database
+redis,Redis,cache
+kafka,Kafka,streaming
+opensearch,OpenSearch,search
+solr,Solr,search
+s3,S3,storage
+sqs,SQS,queue
+eks,EKS,compute
+lambda,Lambda,compute
+sagemaker,SageMaker,ml

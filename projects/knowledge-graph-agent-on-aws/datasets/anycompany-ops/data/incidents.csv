@@ -1,0 +1,29 @@
+incident_id,title,severity,status,started_at,duration_minutes,summary
+INC-2025-0031,Legacy cart sessions lost during deploy,SEV2,resolved,2025-06-03T14:20:00Z,95,A rolling deploy of the monolith cart flushed session storage; customers lost cart contents.
+INC-2025-0058,Search degraded on Black Friday 2025,SEV2,resolved,2025-11-28T01:05:00Z,180,Solr replicas could not keep up with Black Friday query volume; search timeouts on the storefront.
+INC-2026-0004,Auth token issuance failing after secrets rotation,SEV1,resolved,2026-01-09T07:42:00Z,64,An automated secret rotation published a malformed signing key; token issuance failed and logins broke.
+INC-2026-0012,Checkout failures from ledger connection pool exhaustion,SEV1,resolved,2026-02-14T18:03:00Z,52,"A slow ledger query held connections; the pool exhausted and payment capture failed, blocking checkout."
+INC-2026-0019,Search latency spike after OpenSearch node replacement,SEV2,resolved,2026-03-02T10:15:00Z,41,Shard rebalancing after a node replacement doubled p99 search latency.
+INC-2026-0023,Recommendation widgets empty,SEV3,resolved,2026-03-11T05:30:00Z,120,The feature store's online table stopped refreshing; recommendations fell back to empty lists.
+INC-2026-0027,Kafka consumer lag delays order confirmations,SEV2,resolved,2026-03-20T12:48:00Z,73,A partition reassignment left consumers lagging; order confirmation emails were delayed by up to an hour.
+INC-2026-0031,Card authorization timeouts at external processor,SEV2,resolved,2026-04-04T16:22:00Z,38,A processor-side incident caused authorization timeouts; the gateway's failover was slow to trigger.
+INC-2026-0036,Tax calculation returned stale rates,SEV3,resolved,2026-04-18T09:00:00Z,300,The rate-table cache was not invalidated after a quarterly update.
+INC-2026-0040,Inventory oversell during flash sale,SEV1,resolved,2026-05-01T00:02:00Z,47,Reservation races under flash-sale load oversold limited stock.
+INC-2026-0044,Fraud model false-positive surge blocked payments,SEV2,resolved,2026-05-15T13:37:00Z,58,A newly deployed fraud model version scored legitimate payments as high risk.
+INC-2026-0047,Transactional email delivery delays,SEV3,resolved,2026-05-27T08:10:00Z,150,The email provider throttled the sending domain after a reputation dip.
+INC-2026-0052,Config push broke pricing rules,SEV2,resolved,2026-06-09T11:55:00Z,29,A feature-flag change with an invalid rule expression was pushed to all regions at once.
+INC-2026-0055,Status page not updating,SEV3,resolved,2026-06-21T19:40:00Z,85,The status page's publish job failed silently.
+INC-2026-0058,Duplicate refund payouts,SEV2,resolved,2026-07-02T15:05:00Z,110,A retry bug in refunds-service posted some refunds to the ledger twice.
+INC-2026-0061,CI runners out of disk,SEV3,resolved,2026-07-14T03:25:00Z,200,Image layer caches filled runner disks; builds queued for hours.
+INC-2026-0064,Observability pipeline dropped logs,SEV2,resolved,2026-07-30T22:10:00Z,66,A collector config change dropped logs from half the fleet; alerts went quiet.
+INC-2026-0068,Ledger replication lag,SEV1,resolved,2026-08-12T06:50:00Z,94,Ledger read replicas fell hours behind; balances and invoices showed stale amounts.
+INC-2026-0071,Promotions not applied to bundles,SEV3,resolved,2026-08-25T10:30:00Z,240,A bundle-discount regression skipped promotions for multi-item bundles.
+INC-2026-0074,Product images missing after catalog ingest failure,SEV2,resolved,2026-09-03T04:12:00Z,130,A supplier feed schema change made ingestion skip image URLs.
+INC-2026-0077,SMS one-time passcodes delayed for one carrier,SEV3,resolved,2026-09-17T17:45:00Z,75,A carrier-side routing change delayed OTP messages.
+INC-2026-0080,Permission checks timing out,SEV2,resolved,2026-10-02T09:20:00Z,33,A cache eviction storm sent every authorization check to the database.
+INC-2026-0083,BI dashboards stale for two days,SEV3,resolved,2026-10-11T07:00:00Z,2880,A data-lake partition job failed over a weekend.
+INC-2026-0086,API gateway rate limiter misconfiguration,SEV2,resolved,2026-10-24T12:00:00Z,22,A rate-limit change throttled mobile app traffic.
+INC-2026-0089,CDC connector stalled,SEV2,resolved,2026-11-05T02:30:00Z,160,Change-data-capture stopped after a database failover; downstream tables went stale.
+INC-2026-0092,Chargeback evidence uploads failing,SEV3,monitoring,2026-11-19T14:40:00Z,90,Evidence uploads failed with a storage permission error.
+INC-2026-0095,Cart throttling during Black Friday 2026,SEV1,monitoring,2026-11-27T00:15:00Z,43,Cart table writes were throttled at peak; checkout failed for a share of customers.
+INC-2026-0096,Subscription renewals double-invoiced,SEV3,open,2026-11-28T09:05:00Z,0,Some renewals generated two invoices; investigation ongoing.

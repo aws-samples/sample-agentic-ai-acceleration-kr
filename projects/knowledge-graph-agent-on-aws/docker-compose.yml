@@ -1,0 +1,22 @@
+# Local Neo4j for development and evaluation (Docker or Finch):
+#   docker compose up -d        # or: finch compose up -d
+# Browser UI: http://localhost:7474  (user neo4j, password from NEO4J_PASSWORD)
+services:
+  neo4j:
+    image: neo4j:5-community
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      # Local-only development credentials. Neo4j requires at least 8 characters.
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-localdev-password}
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  neo4j_data:

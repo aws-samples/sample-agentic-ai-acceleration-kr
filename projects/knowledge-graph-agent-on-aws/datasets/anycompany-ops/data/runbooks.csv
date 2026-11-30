@@ -1,0 +1,28 @@
+runbook_id,title,status,last_reviewed,url
+RB-101,Storefront: elevated 5xx triage,published,2026-09-01,https://wiki.anycompany.example/runbooks/RB-101
+RB-102,Product catalog: database failover,published,2026-06-15,https://wiki.anycompany.example/runbooks/RB-102
+RB-103,Search: OpenSearch cluster health and shard rebalancing,published,2026-03-10,https://wiki.anycompany.example/runbooks/RB-103
+RB-104,Cart: DynamoDB throttling response,draft,2026-11-28,https://wiki.anycompany.example/runbooks/RB-104
+RB-105,Checkout: degraded dependency playbook,published,2026-08-30,https://wiki.anycompany.example/runbooks/RB-105
+RB-106,Orders: stuck order reconciliation,published,2026-05-20,https://wiki.anycompany.example/runbooks/RB-106
+RB-107,Inventory: reservation drift and oversell recovery,published,2026-05-03,https://wiki.anycompany.example/runbooks/RB-107
+RB-108,Pricing: rule rollback,archived,2024-11-02,https://wiki.anycompany.example/runbooks/RB-108
+RB-109,Payments: authorization failure triage,published,2026-04-06,https://wiki.anycompany.example/runbooks/RB-109
+RB-110,Ledger: connection pool exhaustion,published,2026-02-16,https://wiki.anycompany.example/runbooks/RB-110
+RB-111,Ledger: replica lag,published,2026-08-14,https://wiki.anycompany.example/runbooks/RB-111
+RB-112,Fraud: disable a bad model version,published,2026-05-16,https://wiki.anycompany.example/runbooks/RB-112
+RB-113,API gateway: rate limit rollback,published,2026-10-25,https://wiki.anycompany.example/runbooks/RB-113
+RB-114,Config: emergency flag revert,published,2026-06-10,https://wiki.anycompany.example/runbooks/RB-114
+RB-115,Secrets: failed rotation recovery,published,2026-01-12,https://wiki.anycompany.example/runbooks/RB-115
+RB-116,Auth: login failure triage,published,2026-07-07,https://wiki.anycompany.example/runbooks/RB-116
+RB-117,Permissions: cache warm-up,draft,2026-10-03,https://wiki.anycompany.example/runbooks/RB-117
+RB-118,Kafka consumer lag triage,published,2026-03-21,https://wiki.anycompany.example/runbooks/RB-118
+RB-119,Notifications: provider failover,published,2026-05-28,https://wiki.anycompany.example/runbooks/RB-119
+RB-120,Observability: collector rollback,published,2026-07-31,https://wiki.anycompany.example/runbooks/RB-120
+RB-121,Data lake: backfill a failed partition,published,2026-10-13,https://wiki.anycompany.example/runbooks/RB-121
+RB-122,CDC: restart after database failover,published,2026-11-06,https://wiki.anycompany.example/runbooks/RB-122
+RB-123,Refunds: reconcile duplicate ledger postings,published,2026-07-03,https://wiki.anycompany.example/runbooks/RB-123
+RB-124,CI: clean runner disks,published,2026-07-15,https://wiki.anycompany.example/runbooks/RB-124
+RB-125,Legacy search: Solr replica rebuild,archived,2025-02-01,https://wiki.anycompany.example/runbooks/RB-125
+RB-126,Tax: flush the rate-table cache,published,2026-04-19,https://wiki.anycompany.example/runbooks/RB-126
+RB-127,Feature store: online table refresh,published,2026-03-12,https://wiki.anycompany.example/runbooks/RB-127

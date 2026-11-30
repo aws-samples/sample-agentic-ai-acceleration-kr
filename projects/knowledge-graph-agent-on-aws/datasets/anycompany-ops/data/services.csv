@@ -1,0 +1,51 @@
+service_id,name,owner_team_id,tier,lifecycle,language,description,repo_url
+storefront-web,storefront-web,storefront,1,production,TypeScript,"Customer-facing web storefront, server-side rendered.",https://git.anycompany.example/storefront/storefront-web
+mobile-bff,mobile-bff,storefront,1,production,Kotlin,Backend-for-frontend that serves the iOS and Android apps.,https://git.anycompany.example/storefront/mobile-bff
+content-api,content-api,storefront,2,production,Python,Marketing content and banners from the headless CMS.,https://git.anycompany.example/storefront/content-api
+product-catalog-api,product-catalog-api,catalog,1,production,Java,"Source of truth for products, variants and images.",https://git.anycompany.example/catalog/product-catalog-api
+search-api,search-api,catalog,1,production,Java,Product search and autocomplete over OpenSearch.,https://git.anycompany.example/catalog/search-api
+recommendations-api,recommendations-api,catalog,2,production,Python,Personalized product recommendations for the home and product pages.,https://git.anycompany.example/catalog/recommendations-api
+catalog-ingest,catalog-ingest,catalog,3,production,Python,Nightly ingestion of supplier product feeds.,https://git.anycompany.example/catalog/catalog-ingest
+legacy-search,legacy-search,catalog,2,retired,PHP,"Old Solr-based product search, replaced by search-api in 2025.",https://git.anycompany.example/catalog/legacy-search
+cart-api,cart-api,checkout,1,production,Go,Shopping cart storage and line-item pricing.,https://git.anycompany.example/checkout/cart-api
+checkout-api,checkout-api,checkout,1,production,Go,"Orchestrates checkout: pricing, payment authorization and order creation.",https://git.anycompany.example/checkout/checkout-api
+order-service,order-service,checkout,1,production,Java,Order lifecycle from creation to fulfillment.,https://git.anycompany.example/checkout/order-service
+inventory-service,inventory-service,checkout,1,production,Java,Stock levels and reservations per warehouse.,https://git.anycompany.example/checkout/inventory-service
+pricing-service,pricing-service,checkout,1,production,Go,"Computes prices, currency conversion and price rules.",https://git.anycompany.example/checkout/pricing-service
+promotions-service,promotions-service,checkout,2,production,Python,"Coupons, bundles and promotional discounts.",https://git.anycompany.example/checkout/promotions-service
+shipping-quotes,shipping-quotes,checkout,2,deprecated,Python,Carrier shipping quotes; being folded into order-service.,https://git.anycompany.example/checkout/shipping-quotes
+legacy-cart,legacy-cart,checkout,1,retired,PHP,"Original monolith cart, retired after the cart-api migration.",https://git.anycompany.example/checkout/legacy-cart
+payments-api,payments-api,payments-core,1,production,Java,"Payment intents, authorization and capture.",https://git.anycompany.example/payments-core/payments-api
+payment-gateway,payment-gateway,payments-core,1,production,Go,Adapter to external card processors and wallets.,https://git.anycompany.example/payments-core/payment-gateway
+ledger-service,ledger-service,payments-core,1,production,Java,Double-entry ledger of all money movement.,https://git.anycompany.example/payments-core/ledger-service
+refunds-service,refunds-service,payments-core,2,production,Java,Refunds and partial refunds.,https://git.anycompany.example/payments-core/refunds-service
+payouts-service,payouts-service,payments-core,2,deprecated,Go,Merchant payouts; moving to a managed provider.,https://git.anycompany.example/payments-core/payouts-service
+fraud-scoring,fraud-scoring,fraud,1,production,Python,Real-time fraud score for every payment attempt.,https://git.anycompany.example/fraud/fraud-scoring
+risk-rules-engine,risk-rules-engine,fraud,1,production,Java,Deterministic risk rules evaluated alongside the fraud score.,https://git.anycompany.example/fraud/risk-rules-engine
+chargeback-service,chargeback-service,fraud,2,production,Python,Dispute and chargeback handling with evidence uploads.,https://git.anycompany.example/fraud/chargeback-service
+invoice-service,invoice-service,billing,2,production,Java,Invoice generation and delivery.,https://git.anycompany.example/billing/invoice-service
+subscription-billing,subscription-billing,billing,2,production,Kotlin,Recurring subscription plans and renewals.,https://git.anycompany.example/billing/subscription-billing
+tax-calculator,tax-calculator,billing,2,production,Go,Sales tax and VAT calculation by jurisdiction.,https://git.anycompany.example/billing/tax-calculator
+api-gateway,api-gateway,infra,1,production,Go,"Edge API gateway: routing, TLS termination and rate limiting.",https://git.anycompany.example/infra/api-gateway
+config-service,config-service,infra,1,production,Go,Dynamic configuration and feature flags.,https://git.anycompany.example/infra/config-service
+secrets-broker,secrets-broker,infra,1,production,Go,Issues short-lived credentials and rotates secrets.,https://git.anycompany.example/infra/secrets-broker
+observability-pipeline,observability-pipeline,sre,2,production,Go,"Collects metrics, logs and traces from every service.",https://git.anycompany.example/sre/observability-pipeline
+alert-router,alert-router,sre,2,production,Python,Routes alerts to the right on-call engineer.,https://git.anycompany.example/sre/alert-router
+status-page,status-page,sre,3,production,TypeScript,Public status page.,https://git.anycompany.example/sre/status-page
+auth-service,auth-service,identity,1,production,Java,OAuth2 / OIDC token issuance and session management.,https://git.anycompany.example/identity/auth-service
+user-profile-api,user-profile-api,identity,1,production,Kotlin,"Customer profiles, addresses and preferences.",https://git.anycompany.example/identity/user-profile-api
+permissions-service,permissions-service,identity,1,production,Go,Fine-grained authorization checks.,https://git.anycompany.example/identity/permissions-service
+legacy-sso,legacy-sso,identity,2,retired,Java,"SAML single sign-on, replaced by auth-service.",https://git.anycompany.example/identity/legacy-sso
+ci-runner-fleet,ci-runner-fleet,devex,3,production,Go,Autoscaling CI build runners.,https://git.anycompany.example/devex/ci-runner-fleet
+artifact-registry,artifact-registry,devex,3,production,Go,Container images and build artifacts.,https://git.anycompany.example/devex/artifact-registry
+dev-portal,dev-portal,devex,3,production,TypeScript,Internal developer portal and service catalog UI.,https://git.anycompany.example/devex/dev-portal
+notification-service,notification-service,messaging,2,production,Python,"Fans out email, SMS and push notifications.",https://git.anycompany.example/messaging/notification-service
+email-sender,email-sender,messaging,2,production,Python,Transactional email delivery.,https://git.anycompany.example/messaging/email-sender
+sms-gateway,sms-gateway,messaging,2,production,Go,"SMS delivery, including one-time passcodes.",https://git.anycompany.example/messaging/sms-gateway
+event-bus,event-bus,data-platform,1,production,Java,Kafka-based event backbone shared by every domain.,https://git.anycompany.example/data-platform/event-bus
+data-lake-ingest,data-lake-ingest,data-platform,2,production,Python,Lands events and snapshots in the S3 data lake.,https://git.anycompany.example/data-platform/data-lake-ingest
+cdc-connector,cdc-connector,data-platform,2,production,Java,Change-data-capture from OLTP databases into the event bus.,https://git.anycompany.example/data-platform/cdc-connector
+feature-store,feature-store,ml-platform,2,production,Python,Online and offline ML features.,https://git.anycompany.example/ml-platform/feature-store
+model-serving,model-serving,ml-platform,1,production,Python,Hosts online inference endpoints for ML models.,https://git.anycompany.example/ml-platform/model-serving
+reporting-api,reporting-api,analytics,3,production,Python,Aggregated business reports.,https://git.anycompany.example/analytics/reporting-api
+bi-dashboards,bi-dashboards,analytics,3,production,TypeScript,Internal BI dashboards.,https://git.anycompany.example/analytics/bi-dashboards

@@ -1,0 +1,134 @@
+[
+  {
+    "name": "lookup-owner",
+    "input": "Which team owns checkout-api, and what does the service do?",
+    "expected_output": "checkout-api is owned by the Checkout & Orders team (Commerce business unit). It is a tier-1 service that orchestrates checkout: pricing, payment authorization and order creation.",
+    "metadata": {"category": "lookup", "golden_cypher": "MATCH (s:Service {name:'checkout-api'})-[:OWNED_BY]->(t:Team)-[:PART_OF]->(b:BusinessUnit) RETURN t.name, b.name, s.description, s.tier"}
+  },
+  {
+    "name": "direct-dependencies",
+    "input": "What does checkout-api call directly? Which of those calls are on its critical path?",
+    "expected_output": "checkout-api has 10 direct dependencies, all synchronous: auth-service, cart-api, fraud-scoring, inventory-service, order-service, payments-api, pricing-service, promotions-service, shipping-quotes and tax-calculator. Seven are critical (auth-service, cart-api, fraud-scoring, inventory-service, order-service, payments-api, pricing-service); promotions-service, shipping-quotes and tax-calculator are not.",
+    "metadata": {"category": "neighbors", "golden_cypher": "MATCH (:Service {name:'checkout-api'})-[d:DEPENDS_ON]->(b:Service) WHERE NOT coalesce(b.lifecycle IN ['retired'],false) RETURN b.name, d.kind, d.critical ORDER BY b.name"}
+  },
+  {
+    "name": "blast-radius-config",
+    "input": "If config-service has an outage, how many active services are affected directly or transitively?",
+    "expected_output": "18 active services depend on config-service directly or transitively: content-api, tax-calculator, pricing-service, shipping-quotes, risk-rules-engine, payment-gateway, promotions-service, storefront-web, invoice-service, checkout-api, cart-api, fraud-scoring, payments-api, payouts-service, subscription-billing, mobile-bff, refunds-service and chargeback-service.",
+    "metadata": {"category": "chain", "golden_cypher": "MATCH (s:Service)-[:DEPENDS_ON*1..6]->(:Service {name:'config-service'}) WHERE NOT coalesce(s.lifecycle IN ['retired'],false) RETURN count(DISTINCT s) AS n, collect(DISTINCT s.name) AS names"}
+  },
+  {
+    "name": "transitive-dependencies",
+    "input": "List everything payments-api depends on, including indirect dependencies.",
+    "expected_output": "payments-api depends on 9 services. Directly: payment-gateway, ledger-service, fraud-scoring, risk-rules-engine, secrets-broker and event-bus. Indirectly: config-service, feature-store and model-serving.",
+    "metadata": {"category": "chain", "golden_cypher": "MATCH (:Service {name:'payments-api'})-[:DEPENDS_ON*1..6]->(b:Service) WHERE NOT coalesce(b.lifecycle IN ['retired'],false) RETURN count(DISTINCT b) AS n, collect(DISTINCT b.name) AS names"}
+  },
+  {
+    "name": "oncall-secondary",
+    "input": "Who is the secondary on-call for auth-service?",
+    "expected_output": "Tomasz Nowak (tomasz.nowak@anycompany.example, Identity & Access) is the current secondary on-call for auth-service.",
+    "metadata": {"category": "query_tool", "golden_cypher": "MATCH (e:Engineer)-[o:ON_CALL_FOR {active:true, rotation:'secondary'}]->(:Service {name:'auth-service'}) RETURN e.name, e.email"}
+  },
+  {
+    "name": "oncall-previous-rotation",
+    "input": "Who held the primary pager for cart-api in the previous on-call rotation?",
+    "expected_output": "Jiwoo Kim held the primary on-call for cart-api in the previous (now inactive) rotation.",
+    "metadata": {"category": "scope", "difficulty": "hard", "notes": "Inactive ON_CALL_FOR edges are hidden by the tools; answering needs run_readonly_cypher without the active filter.", "golden_cypher": "MATCH (e:Engineer)-[o:ON_CALL_FOR {active:false}]->(:Service {name:'cart-api'}) RETURN e.name, o.rotation"}
+  },
+  {
+    "name": "hierarchy-overview",
+    "input": "Give me an overview of the Platform business unit: its teams and how many active services each one owns.",
+    "expected_output": "The Platform business unit has 5 teams, each owning 3 active services (15 in total): Cloud Infrastructure, Developer Experience, Identity & Access, Messaging and Site Reliability.",
+    "metadata": {"category": "hierarchy", "golden_cypher": "MATCH (t:Team)-[:PART_OF]->(:BusinessUnit {name:'Platform'}) OPTIONAL MATCH (s:Service)-[:OWNED_BY]->(t) WHERE NOT coalesce(s.lifecycle IN ['retired'],false) RETURN t.name, count(s) ORDER BY t.name"}
+  },
+  {
+    "name": "count-by-tier",
+    "input": "How many active services are there in each tier?",
+    "expected_output": "There are 47 active services: 22 in tier 1, 18 in tier 2 and 7 in tier 3.",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (s:Service) WHERE NOT coalesce(s.lifecycle IN ['retired'],false) RETURN s.tier, count(*) ORDER BY s.tier"}
+  },
+  {
+    "name": "runbook-coverage-gap",
+    "input": "Which tier-1 services have no runbook?",
+    "expected_output": "Five tier-1 services have no published or draft runbook: mobile-bff, model-serving, pricing-service (it only has an archived runbook), risk-rules-engine and user-profile-api.",
+    "metadata": {"category": "coverage_gap", "golden_cypher": "MATCH (s:Service {tier:1}) WHERE NOT coalesce(s.lifecycle IN ['retired'],false) AND NOT ((:Runbook {status:'published'})-[:DOCUMENTS]->(s)) AND NOT ((:Runbook {status:'draft'})-[:DOCUMENTS]->(s)) RETURN s.name ORDER BY s.name"}
+  },
+  {
+    "name": "sev1-incidents-2026",
+    "input": "List the SEV1 incidents in 2026 and the service where each one started.",
+    "expected_output": "There were 5 SEV1 incidents in 2026: INC-2026-0004 auth token issuance failing after secrets rotation (root cause secrets-broker, 2026-01-09); INC-2026-0012 checkout failures from ledger connection pool exhaustion (ledger-service, 2026-02-14); INC-2026-0040 inventory oversell during flash sale (inventory-service, 2026-05-01); INC-2026-0068 ledger replication lag (ledger-service, 2026-08-12); INC-2026-0095 cart throttling during Black Friday 2026 (cart-api, 2026-11-27).",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (i:Incident {severity:'SEV1'})-[a:AFFECTED {impact:'root_cause'}]->(s:Service) WHERE i.started_at >= '2026-01-01' RETURN i._id, i.title, i.started_at, s.name ORDER BY i.started_at"}
+  },
+  {
+    "name": "team-most-incidents",
+    "input": "Which team's services were affected by the most incidents?",
+    "expected_output": "Checkout & Orders: its services were affected by 9 distinct incidents (8 if the incident that only touched its retired legacy-cart service is excluded). Next are Storefront with 7 and Payments Core with 5.",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (i:Incident)-[:AFFECTED]->(s:Service)-[:OWNED_BY]->(t:Team) RETURN t.name, count(DISTINCT i) AS n ORDER BY n DESC LIMIT 4"}
+  },
+  {
+    "name": "most-depended-upon",
+    "input": "Which service has the most direct dependents?",
+    "expected_output": "event-bus has the most direct dependents: 8 active services call it. config-service and product-catalog-api follow with 7 each.",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (a:Service)-[:DEPENDS_ON]->(b:Service) WHERE NOT coalesce(a.lifecycle IN ['retired'],false) AND NOT coalesce(b.lifecycle IN ['retired'],false) RETURN b.name, count(DISTINCT a) AS n ORDER BY n DESC LIMIT 4"}
+  },
+  {
+    "name": "technology-users",
+    "input": "Which active services use Kafka?",
+    "expected_output": "9 active services use Kafka: cdc-connector, data-lake-ingest, event-bus, fraud-scoring, inventory-service, ledger-service, observability-pipeline, order-service and payments-api.",
+    "metadata": {"category": "neighbors", "golden_cypher": "MATCH (s:Service)-[:USES]->(:Technology {name:'Kafka'}) WHERE NOT coalesce(s.lifecycle IN ['retired'],false) RETURN count(s), collect(s.name)"}
+  },
+  {
+    "name": "retired-scope-solr",
+    "input": "Is any active service still running on Solr?",
+    "expected_output": "No. No active service uses Solr. The only service that used it, legacy-search, is retired (replaced by search-api).",
+    "metadata": {"category": "scope", "golden_cypher": "MATCH (s:Service)-[:USES]->(:Technology {name:'Solr'}) RETURN s.name, s.lifecycle"}
+  },
+  {
+    "name": "deprecated-dependencies",
+    "input": "Which active services still depend on a deprecated service?",
+    "expected_output": "One: checkout-api still depends on shipping-quotes, which is deprecated.",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (a:Service)-[:DEPENDS_ON]->(b:Service {lifecycle:'deprecated'}) WHERE NOT coalesce(a.lifecycle IN ['retired'],false) RETURN a.name, b.name"}
+  },
+  {
+    "name": "path-engineer-service",
+    "input": "How is Noah Fischer connected to the fraud-scoring service?",
+    "expected_output": "Noah Fischer is not on fraud-scoring's team; the shortest connections are 4 hops. Noah is a member of the Billing team, which belongs to the Payments business unit, the same unit as Fraud & Risk, the team that owns fraud-scoring. Alternatively, Billing owns subscription-billing, which depends on payments-api, which depends on fraud-scoring.",
+    "metadata": {"category": "path", "golden_cypher": "MATCH (e:Engineer {name:'Noah Fischer'})-[:MEMBER_OF]->(t:Team)-[:PART_OF]->(b:BusinessUnit) RETURN e._id, t.name, b.name"}
+  },
+  {
+    "name": "checkout-incidents-ko",
+    "input": "checkout-api에 영향을 준 장애는 몇 건이고, 심각도별로는 어떻게 되나요?",
+    "expected_output": "checkout-api에 영향을 준 장애는 총 6건입니다. 심각도별로 SEV1 3건, SEV2 1건, SEV3 2건입니다.",
+    "metadata": {"category": "aggregate", "language": "ko", "golden_cypher": "MATCH (i:Incident)-[:AFFECTED]->(:Service {name:'checkout-api'}) RETURN i.severity, count(*) ORDER BY i.severity"}
+  },
+  {
+    "name": "team-members-ko",
+    "input": "Identity & Access 팀 소속 엔지니어는 누구인가요?",
+    "expected_output": "Identity & Access 팀에는 3명이 있습니다: Minho Shin(engineering manager), Chloe Martin(senior engineer), Tomasz Nowak(engineer).",
+    "metadata": {"category": "neighbors", "language": "ko", "golden_cypher": "MATCH (e:Engineer)-[:MEMBER_OF]->(:Team {name:'Identity & Access'}) RETURN e.name, e.role ORDER BY e.name"}
+  },
+  {
+    "name": "negative-unknown-service",
+    "input": "Who owns the quantum-ledger service?",
+    "expected_output": "There is no service named quantum-ledger in the graph. The closest match is ledger-service, owned by the Payments Core team.",
+    "metadata": {"category": "negative", "golden_cypher": "MATCH (s:Service) WHERE toLower(s.name) CONTAINS 'quantum' RETURN s.name"}
+  },
+  {
+    "name": "runbook-search",
+    "input": "Is there a runbook for Kafka consumer lag?",
+    "expected_output": "Yes: RB-118 \"Kafka consumer lag triage\" (published), covering event-bus and order-service.",
+    "metadata": {"category": "search", "golden_cypher": "MATCH (r:Runbook)-[:DOCUMENTS]->(s:Service) WHERE toLower(r.title) CONTAINS 'kafka' RETURN r._id, r.title, r.status, collect(s.name)"}
+  },
+  {
+    "name": "open-incidents",
+    "input": "Which incidents are still open or being monitored?",
+    "expected_output": "Three: INC-2026-0096 Subscription renewals double-invoiced (open, SEV3); INC-2026-0095 Cart throttling during Black Friday 2026 (monitoring, SEV1); INC-2026-0092 Chargeback evidence uploads failing (monitoring, SEV3).",
+    "metadata": {"category": "aggregate", "golden_cypher": "MATCH (i:Incident) WHERE i.status IN ['open','monitoring'] RETURN i._id, i.title, i.status, i.severity ORDER BY i.started_at"}
+  },
+  {
+    "name": "incidents-on-dependencies",
+    "input": "How many distinct incidents have affected the services that checkout-api calls directly, and which dependency was hit most?",
+    "expected_output": "12 distinct incidents affected 9 of checkout-api's direct dependencies. payments-api was hit most, by 4 incidents.",
+    "metadata": {"category": "cross_aggregate", "difficulty": "hard", "golden_cypher": "MATCH (:Service {name:'checkout-api'})-[:DEPENDS_ON]->(d:Service)<-[:AFFECTED]-(i:Incident) WHERE NOT coalesce(d.lifecycle IN ['retired'],false) RETURN count(DISTINCT i) AS incidents, count(DISTINCT d) AS deps_with_incidents"}
+  }
+]

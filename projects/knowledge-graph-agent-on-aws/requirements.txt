@@ -1,0 +1,8 @@
+# Runtime dependencies for the AgentCore container (agentcore_app.py + kgagent/).
+# For local development install the package instead: pip install -e ".[evals,runtime]"
+strands-agents>=1.68.0,<2
+bedrock-agentcore>=1.28.0,<2
+neo4j>=6.4,<7
+boto3>=1.44
+requests>=2.32
+pyyaml>=6.0.2
