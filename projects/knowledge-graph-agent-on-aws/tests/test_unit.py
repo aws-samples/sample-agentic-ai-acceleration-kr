@@ -275,7 +275,7 @@ def test_neptune_tunnel_keeps_signed_host(monkeypatch):
     from kgagent.backend.neptune_backend import NeptuneBackend
 
     nb = NeptuneBackend("db.cluster-x.us-east-1.neptune.amazonaws.com", use_iam_auth=False, tunnel="127.0.0.1:18182")
-    assert nb._url.startswith("https://db.cluster-x.us-east-1.neptune.amazonaws.com:8182")
+    assert nb._url == "https://db.cluster-x.us-east-1.neptune.amazonaws.com:8182/openCypher"  # signed URL
     assert nb._send_url == "https://127.0.0.1:18182/openCypher"
     adapter = nb._session.get_adapter("https://127.0.0.1:18182/openCypher")
     assert adapter.poolmanager.connection_pool_kw["server_hostname"] == "db.cluster-x.us-east-1.neptune.amazonaws.com"
