@@ -66,6 +66,22 @@ def test_state_backend_resolves_the_account_id_into_the_bucket_name(tmp_path, mo
     head = next(c for c in sh.calls if "head-bucket" in c)
     assert "bap-tfstate-123456789012" in head
     assert "*" not in head
+    # Ownership, not just access: a bucket another account opened to us is not ours.
+    assert "--expected-bucket-owner 123456789012" in head
+
+
+def test_state_backend_refuses_a_bucket_another_account_owns():
+    """What S3 answers HeadBucket when --expected-bucket-owner differs (checked on a
+    real bucket with a wrong owner id). It must not read 완료, and must not read
+    "없음" either — bootstrap would then try to create a name that is taken."""
+    sh = FakeShell({
+        "get-caller-identity": (0, "123456789012\n"),
+        "head-bucket": (254, "\nAn error occurred (403) when calling the HeadBucket "
+                             "operation: Forbidden"),
+    })
+    outcome = run(probe.state_backend(ENV, sh))
+    assert outcome.state is State.UNKNOWN
+    assert "소유" in outcome.detail and "project" in outcome.detail
 
 
 def test_state_backend_unknown_when_the_account_id_cannot_be_read():

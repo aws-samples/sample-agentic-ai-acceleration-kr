@@ -7,6 +7,7 @@
 #   components: comma-separated, default all = ddb,s3,cognito
 #   environment: KEEP=1  skip cleanup after rehearsal
 #               FORCE=1 skip non-empty target check for live
+#               BUCKET_SUFFIX  the stack's bucket_suffix tfvar, if it set one
 #
 # Supported backup components: DynamoDB, S3, Cognito users
 # Not supported: AgentCore Memory events (no official import)
@@ -100,11 +101,22 @@ do_s3() {
   for d in "$bdir"/s3/*/; do
     [[ -d "$d" ]] || continue
     local b; b=$(basename "$d"); local tgt
-    if [[ $mode == live ]]; then tgt="$project-$b-$AWS_REGION"
+    if [[ $mode == live ]]; then tgt="$project-$b-$AWS_REGION${BUCKET_SUFFIX:-}"
     else tgt="$project-$b-$sfx-$acct"
       log "s3 $b: create temp bucket $tgt"
-      aws s3api create-bucket --bucket "$tgt" --create-bucket-configuration LocationConstraint="$AWS_REGION" >/dev/null 2>&1 || true
+      # A failed create used to be ignored and the sync below ran anyway, into
+      # whatever bucket held the name. us-east-1 takes no LocationConstraint.
+      local loc=(); [[ "$AWS_REGION" != us-east-1 ]] && loc=(--create-bucket-configuration LocationConstraint="$AWS_REGION")
+      if ! aws s3api create-bucket --bucket "$tgt" "${loc[@]}" >/dev/null 2>&1; then
+        fail "s3 $b: could not create temp bucket $tgt"; continue
+      fi
       CLEANUP+=("aws s3 rb s3://$tgt --force")
+    fi
+    # `aws s3 sync` cannot check the owner, and HeadBucket alone answers 200 for
+    # any bucket we may read. The live names carry no account id, so another
+    # account can hold one and open it to us; backups must not be written there.
+    if ! aws s3api head-bucket --bucket "$tgt" --expected-bucket-owner "$acct" >/dev/null 2>&1; then
+      fail "s3 $b: $tgt not found, or not owned by account $acct — not restored"; continue
     fi
     local n; n=$(find "$d" -type f 2>/dev/null | wc -l)
     if [[ $mode == live ]]; then
