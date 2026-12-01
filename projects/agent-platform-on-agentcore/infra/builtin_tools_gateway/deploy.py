@@ -195,6 +195,10 @@ def ensure_lambda_role(iam, names, bucket):
             "Effect": "Allow",
             "Action": ["s3:PutObject", "s3:GetObject"],
             "Resource": f"arn:aws:s3:::{bucket}/*",
+            # The name is predictable; only this account's bucket under it counts.
+            # Also covers the window after --delete-bucket, when the Lambda may
+            # still run and the name is free for anyone to take.
+            "Condition": {"StringEquals": {"s3:ResourceAccount": names.account}},
         },
     ]
     _put_role_policy(iam, names.lambda_role, f"{names.lambda_role}-policy", statements)

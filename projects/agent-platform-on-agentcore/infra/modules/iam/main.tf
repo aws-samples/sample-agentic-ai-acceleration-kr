@@ -602,6 +602,12 @@ data "aws_iam_policy_document" "task" {
       effect    = "Allow"
       actions   = ["s3:GetObject"]
       resources = ["${var.browser_screenshot_bucket_arn}/screenshots/*"]
+      # The bucket is named in tfvars, not created here; only ours under that name.
+      condition {
+        test     = "StringEquals"
+        variable = "s3:ResourceAccount"
+        values   = [data.aws_caller_identity.current.account_id]
+      }
     }
   }
 }

@@ -96,6 +96,22 @@ data "aws_iam_policy_document" "gateway_assume" {
       type        = "Service"
       identifiers = ["bedrock-agentcore.amazonaws.com"]
     }
+    # Without these, AgentCore acting for another account could be handed this
+    # role (cross-service confused deputy). The ARN is account-wide, as in the
+    # AgentCore policy-permissions guide, not gateway/*: the live gateways that
+    # run with gateway/* (built-in tools) have only Lambda targets and no policy
+    # engine, and this one also calls the web-search connector, IAM-signed MCP
+    # targets and, when attached, a policy engine.
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:*"]
+    }
   }
 }
 
