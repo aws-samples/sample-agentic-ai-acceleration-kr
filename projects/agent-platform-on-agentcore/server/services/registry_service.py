@@ -1620,6 +1620,51 @@ class RegistryService:
                 )
         return deprecated
 
+    def records_named(self, name: str) -> List[RegistryRecordSummary]:
+        """
+        Every record with this exact name, in any status, read fresh.
+
+        For deciding what a ConflictException on create means: whether a live
+        record already holds the name (another request just registered it) or
+        only deprecated ones do (their versions stay taken). Bypasses LISTINGS on
+        purpose — a cached listing from before a concurrent create would report
+        the name as free — and skips hydration: name, version and status are all
+        that is read.
+        """
+        self._require_configured()
+        params: Dict[str, Any] = {
+            "registryId": self.registry_id,
+            "maxResults": 100,
+            "filters": [{"name": "name", "values": [name]}],
+        }
+        summaries: List[RegistryRecordSummary] = []
+        while True:
+            resp = self.registry_control.list_registry_records(**params)
+            summaries.extend(_to_summary(r) for r in resp.get("registryRecords", []))
+            token = resp.get("nextToken")
+            if not token:
+                return summaries
+            params["nextToken"] = token
+
+    def retired_gateway_names(self) -> set:
+        """
+        Names of MCP/GATEWAY records that are DEPRECATED.
+
+        `gateway_arns` indexes live records only, and resolving a deprecated
+        record's gateway ARN would cost one descriptor read each. The record is
+        named after its gateway (`AgentSyncService._record_request`), so the
+        name is enough to tell "retired by a curator" from "never registered".
+        Served from the same cached listings `gateway_arns` reads.
+        """
+        listings = fan_out(
+            lambda call: call(),
+            [
+                lambda: self.list_records(descriptor_type=DESCRIPTOR_MCP),
+                lambda: self.list_records(record_type=_GATEWAY_RECORD_TYPE),
+            ],
+        )
+        return {s.name for listing in listings for s in listing if is_deprecated(s)}
+
     def gateway_arns(self) -> Dict[str, RegistryRecordSummary]:
         """
         Index MCP records by the gateway ARN they were registered from.

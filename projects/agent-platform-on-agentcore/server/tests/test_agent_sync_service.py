@@ -33,8 +33,13 @@ GATEWAY_URL = "https://builtin-tools-abc123.gateway.bedrock-agentcore.us-east-1.
 class FakeRegistry:
     """Stands in for RegistryService, recording writes for assertions."""
 
-    def __init__(self, records=None, runtimes=None, gateways=None, gateway_records=None):
+    def __init__(self, records=None, runtimes=None, gateways=None, gateway_records=None,
+                 retired_gateways=None):
         self._records = list(records or [])
+        self._retired_gateways = set(retired_gateways or ())
+        # Records that hold a name in AWS but no listing shows (deprecated, or
+        # created by a concurrent sync): what records_named reads back.
+        self.held = []
         self._runtimes = list(runtimes or [])
         self._gateways = list(gateways or [])
         self._gateway_records = dict(gateway_records or {})
@@ -53,6 +58,12 @@ class FakeRegistry:
 
     def gateway_arns(self):
         return dict(self._gateway_records)
+
+    def retired_gateway_names(self):
+        return set(self._retired_gateways)
+
+    def records_named(self, name):
+        return [r for r in self.held if r.name == name]
 
     def create_record(self, req, owner=None):
         self.created.append(req)
@@ -131,13 +142,14 @@ def gateway(status="READY", authorizer_type="AWS_IAM", name="builtin_tools"):
 
 
 def service(records=None, runtimes=None, harnesses=None, gateways=None, gateway_records=None,
-            platform_tags=None):
+            platform_tags=None, retired_gateways=None):
     return AgentSyncService(
         registry=FakeRegistry(
             records=records,
             runtimes=runtimes,
             gateways=gateways,
             gateway_records=gateway_records,
+            retired_gateways=retired_gateways,
         ),
         harness=FakeHarness(harnesses=harnesses, platform_tags=platform_tags),
     )
@@ -711,17 +723,22 @@ def test_naming_a_foreign_runtime_still_registers_it():
     assert len(result.registered) == 1
 
 
-def _reject_taken_versions(svc, taken):
-    """Make create_record raise ConflictException for taken (name, version) pairs,
-    as AWS does while a DEPRECATED record still holds them."""
+def _hold(svc, name, version, status="DEPRECATED"):
+    """A record AWS keeps under (name, version) though no listing shows it, and
+    make create_record reject that pair with ConflictException as AWS does."""
     from botocore.exceptions import ClientError
 
+    svc.registry.held.append(RegistryRecordSummary(
+        record_id=f"held-{name}-{version}", name=name, version=version, status=status,
+    ))
+    if getattr(svc.registry, "_attempts", None) is not None:
+        return svc.registry._attempts
     original = svc.registry.create_record
-    attempts = []
+    attempts = svc.registry._attempts = []
 
     def create(req, owner=None):
         attempts.append(req.version)
-        if (req.name, req.version) in taken:
+        if any((r.name, r.version) == (req.name, req.version) for r in svc.registry.held):
             raise ClientError(
                 {"Error": {"Code": "ConflictException", "Message": "already exists"}},
                 "CreateRegistryRecord",
@@ -735,13 +752,14 @@ def _reject_taken_versions(svc, taken):
 def test_gateway_re_registers_past_a_deprecated_record_holding_its_version():
     """
     A deprecated gateway record keeps its name and version, so the listing shows
-    the gateway as unregistered while CreateRegistryRecord rejects 1.0.0. The sync
-    steps to the next free version instead of failing on every attempt.
+    the gateway as unregistered while CreateRegistryRecord rejects 1.0.0. Naming
+    it (Re-register) steps to the next free version instead of failing on every
+    attempt.
     """
-    svc = service(gateways=[gateway()])
-    attempts = _reject_taken_versions(svc, {("builtin_tools", "1.0.0")})
+    svc = service(gateways=[gateway()], retired_gateways={"builtin_tools"})
+    attempts = _hold(svc, "builtin_tools", "1.0.0")
 
-    result = svc.sync(SyncAgentsRequest())
+    result = svc.sync(SyncAgentsRequest(targets=[GATEWAY_ARN]))
 
     assert result.failed == []
     assert len(result.registered) == 1
@@ -749,19 +767,53 @@ def test_gateway_re_registers_past_a_deprecated_record_holding_its_version():
     assert svc.registry.created[-1].version == "1.0.1"
 
 
-def test_explicit_agent_re_registration_skips_taken_versions():
+def test_re_registration_skips_every_version_deprecated_records_hold():
     svc = service(
         records=[deprecated_record(agent_runtime_arn=RUNTIME_ARN)],
         runtimes=[runtime()],
     )
-    attempts = _reject_taken_versions(
-        svc, {("strands_agent", "1.0"), ("strands_agent", "1.1")}
-    )
+    _hold(svc, "strands_agent", "1.0")
+    _hold(svc, "strands_agent", "1.1")
+    attempts = _hold(svc, "strands_agent", "1.3")
 
     result = svc.sync(SyncAgentsRequest(targets=[RUNTIME_ARN]))
 
     assert result.failed == []
-    assert attempts == ["1.0", "1.1", "1.2"]
+    # One listing, one create: 1.1 is taken, so 1.2 is the first free version.
+    assert attempts == ["1.0", "1.2"]
+
+
+def test_a_live_record_holding_the_name_is_not_duplicated():
+    """
+    Two syncs that both listed the gateway as unregistered: the first created
+    1.0.0, so the second's conflict is with a live record. Bumping would put a
+    second live record for the same gateway in the catalog.
+    """
+    svc = service(gateways=[gateway()])
+    attempts = _hold(svc, "builtin_tools", "1.0.0", status="PENDING_APPROVAL")
+
+    result = svc.sync(SyncAgentsRequest())
+
+    assert attempts == ["1.0.0"]
+    assert result.registered == []
+    assert len(result.failed) == 1
+    assert "live record" in result.failed[0].error
+
+
+def test_a_retired_gateway_is_listed_as_deprecated_and_left_out_of_a_blanket_sync():
+    """
+    The rule agents already follow: a curator deprecated the record, so "Register
+    all" must not quietly bring it back. Naming it still does (test above).
+    """
+    svc = service(gateways=[gateway()], retired_gateways={"builtin_tools"})
+
+    [target] = [t for t in svc.list_deployed_targets() if t.kind == "gateway"]
+    assert target.registered is False
+    assert target.retired is True
+
+    result = svc.sync(SyncAgentsRequest())
+    assert result.registered == []
+    assert svc.registry.created == []
 
 
 def test_other_registry_errors_are_not_retried():

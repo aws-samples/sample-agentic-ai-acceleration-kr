@@ -57,6 +57,11 @@ class StubRegistry:
             raise self._error
         return {}
 
+    def retired_gateway_names(self):
+        if self._error:
+            raise self._error
+        return set()
+
     def create_record(self, req, owner=None):
         from models.registry import RegistryRecordSummary
 
