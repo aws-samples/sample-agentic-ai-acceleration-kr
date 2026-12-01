@@ -40,11 +40,13 @@ _RULES: tuple[tuple[tuple[str, ...], object], ...] = (
     (
         ("is configured to use SSO but is missing required configuration",
          "Unsupported Terraform Core version"),
-        "Terraform 1.6 이상이 필요합니다. 1.5 이하의 S3 backend 는 `sso_session` 형식 "
-        "프로필을 읽지 못합니다. macOS 의 Homebrew 기본 `terraform` 은 1.5.7 에 "
-        "멈춰 있으므로 `brew uninstall terraform && brew install hashicorp/tap/terraform` "
-        "으로 설치합니다. Linux·WSL 은 https://developer.hashicorp.com/terraform/install "
-        "의 패키지 저장소나 바이너리로 설치합니다.",
+        "Terraform 1.6 이상이 필요합니다 (`terraform version` 으로 확인). 1.5 이하의 "
+        "S3 backend 는 `sso_session` 형식 프로필을 읽지 못합니다. macOS 의 Homebrew 기본 "
+        "`terraform` 은 1.5.7 에 멈춰 있으므로 `brew uninstall terraform && brew install "
+        "hashicorp/tap/terraform` 으로 설치합니다. Linux·WSL 은 "
+        "https://developer.hashicorp.com/terraform/install 의 패키지 저장소나 바이너리로 "
+        "설치합니다. 이미 1.6 이상이라면 `~/.aws/config` 의 해당 프로필에 `sso_session` "
+        "(또는 `sso_region`·`sso_start_url`) 이 있는지 확인하십시오.",
     ),
     (
         ("no valid credential sources", "No valid credential sources",

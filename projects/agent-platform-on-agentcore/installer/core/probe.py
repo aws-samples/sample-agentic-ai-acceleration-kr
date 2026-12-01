@@ -146,12 +146,41 @@ def _tf(env: Env, *args: str) -> Command:
     return Command(argv=("terraform", f"-chdir={env.tf_dir}", *args))
 
 
+# infra/bootstrap and infra/envs/standalone require it: 1.5's S3 backend cannot
+# read sso_session profiles, and init fails there after bootstrap has passed.
+MIN_TERRAFORM = (1, 6)
+
+
+async def terraform_version(sh: Shell) -> tuple[int, ...] | None:
+    """(major, minor, patch) of the terraform on PATH; None when unreadable.
+
+    CHECKPOINT_DISABLE: `version` otherwise asks checkpoint-api.hashicorp.com
+    whether it is outdated, which stalls this probe on a host without internet.
+    """
+    code, out = await sh.capture(Command(argv=("terraform", "version", "-json"),
+                                         env={"CHECKPOINT_DISABLE": "1"}))
+    if code != 0:
+        return None
+    try:
+        raw = json.loads(out)["terraform_version"]
+        return tuple(int(part) for part in raw.split("-")[0].split("."))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 async def tools_present(env: Env, sh: Shell) -> ProbeOutcome:
     # `command -v` is a shell builtin, so exec'ing it raises FileNotFoundError.
     # Resolve tool presence in-process instead of spawning anything.
     missing = [t for t in ("terraform", "aws", "docker") if shutil.which(t) is None]
     if missing:
         return ProbeOutcome(State.PENDING, f"설치되지 않음: {', '.join(missing)}")
+    version = await terraform_version(sh)
+    if version is not None and version < MIN_TERRAFORM:
+        return ProbeOutcome(
+            State.PENDING,
+            f"Terraform {'.'.join(map(str, version))} 입니다. 1.6 이상이 필요합니다 "
+            "(macOS: brew install hashicorp/tap/terraform).",
+        )
     code, out = await sh.capture(_aws(env, "sts", "get-caller-identity"))
     if code != 0:
         return ProbeOutcome(State.PENDING, f"AWS 자격증명 없음: {out.strip()[:200]}")

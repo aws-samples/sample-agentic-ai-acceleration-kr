@@ -104,6 +104,16 @@ resource "aws_cognito_user" "user" {
     email          = var.user_email
     email_verified = "true"
   }
+
+  lifecycle {
+    # The username is the email: the same address twice creates admin, then fails
+    # this user with UsernameExistsException halfway through the first apply. The
+    # installer's settings screen checks it too; this covers tfvars edited by hand.
+    precondition {
+      condition     = lower(trimspace(var.admin_email)) != lower(trimspace(var.user_email))
+      error_message = "user_email must differ from admin_email (both are Cognito usernames), e.g. name+user@example.com."
+    }
+  }
 }
 
 resource "aws_cognito_user_in_group" "admin" {
