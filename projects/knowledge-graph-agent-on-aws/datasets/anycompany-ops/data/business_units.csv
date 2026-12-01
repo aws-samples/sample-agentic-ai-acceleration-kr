@@ -1,0 +1,5 @@
+bu_id,name,description
+commerce,Commerce,"Customer-facing shopping experience: storefront, catalog, cart and orders."
+payments,Payments,"Money movement: payment processing, fraud prevention and billing."
+platform,Platform,"Shared infrastructure, reliability, identity and developer tooling."
+data,Data & ML,"Event streaming, data lake, machine-learning platform and analytics."

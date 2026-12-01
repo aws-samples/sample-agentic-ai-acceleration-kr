@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kgagent"
+version = "0.1.0"
+description = "A Strands agent that answers natural-language questions over your own knowledge graph (Neo4j locally, Amazon Neptune in production)"
+readme = "README.md"
+license = { text = "MIT-0" }
+requires-python = ">=3.10"
+dependencies = [
+    "strands-agents>=1.68.0,<2",
+    "neo4j>=6.4,<7",
+    "boto3>=1.44",
+    "requests>=2.32",
+    "pyyaml>=6.0.2",
+]
+
+[project.optional-dependencies]
+evals = [
+    "strands-agents-evals>=1.13.1,<2",
+    "pytest>=8.3",
+]
+runtime = [
+    "bedrock-agentcore>=1.28.0,<2",
+]
+dev = [
+    "pytest>=8.3",
+]
+
+[project.scripts]
+kgagent = "kgagent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["kgagent*"]
+
+[tool.setuptools.package-data]
+kgagent = ["prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: needs a running Neo4j loaded with the sample dataset",
+]

@@ -1,0 +1,43 @@
+engineer_id,full_name,email,role,team_id
+e001,Minji Park,minji.park@anycompany.example,engineering manager,storefront
+e002,Daniel Cho,daniel.cho@anycompany.example,senior engineer,storefront
+e003,Priya Raman,priya.raman@anycompany.example,engineer,storefront
+e004,Seojun Lee,seojun.lee@anycompany.example,engineering manager,catalog
+e005,Hannah Weber,hannah.weber@anycompany.example,senior engineer,catalog
+e006,Mateo Alvarez,mateo.alvarez@anycompany.example,engineer,catalog
+e007,Jiwoo Kim,jiwoo.kim@anycompany.example,engineering manager,checkout
+e008,Olivia Brown,olivia.brown@anycompany.example,senior engineer,checkout
+e009,Kenji Sato,kenji.sato@anycompany.example,engineer,checkout
+e010,Yuna Choi,yuna.choi@anycompany.example,engineering manager,payments-core
+e011,Liam O'Connor,liam.oconnor@anycompany.example,senior engineer,payments-core
+e012,Aisha Bello,aisha.bello@anycompany.example,engineer,payments-core
+e013,Dohyun Jung,dohyun.jung@anycompany.example,engineering manager,fraud
+e014,Sofia Rossi,sofia.rossi@anycompany.example,senior engineer,fraud
+e015,Arjun Mehta,arjun.mehta@anycompany.example,engineer,fraud
+e016,Haeun Yoon,haeun.yoon@anycompany.example,engineering manager,billing
+e017,Noah Fischer,noah.fischer@anycompany.example,senior engineer,billing
+e018,Mei Lin,mei.lin@anycompany.example,engineer,billing
+e019,Jaehyun Han,jaehyun.han@anycompany.example,engineering manager,infra
+e020,Emma Dubois,emma.dubois@anycompany.example,senior engineer,infra
+e021,Lucas Silva,lucas.silva@anycompany.example,engineer,infra
+e022,Soyeon Kang,soyeon.kang@anycompany.example,engineering manager,sre
+e023,Ethan Nguyen,ethan.nguyen@anycompany.example,senior engineer,sre
+e024,Fatima Khan,fatima.khan@anycompany.example,engineer,sre
+e025,Minho Shin,minho.shin@anycompany.example,engineering manager,identity
+e026,Chloe Martin,chloe.martin@anycompany.example,senior engineer,identity
+e027,Tomasz Nowak,tomasz.nowak@anycompany.example,engineer,identity
+e028,Eunji Lim,eunji.lim@anycompany.example,engineering manager,devex
+e029,Samuel Okafor,samuel.okafor@anycompany.example,senior engineer,devex
+e030,Isabella Costa,isabella.costa@anycompany.example,engineer,devex
+e031,Taeyang Song,taeyang.song@anycompany.example,engineering manager,messaging
+e032,Grace Wilson,grace.wilson@anycompany.example,senior engineer,messaging
+e033,Ravi Iyer,ravi.iyer@anycompany.example,engineer,messaging
+e034,Nari Baek,nari.baek@anycompany.example,engineering manager,data-platform
+e035,Jonas Berg,jonas.berg@anycompany.example,senior engineer,data-platform
+e036,Camila Torres,camila.torres@anycompany.example,engineer,data-platform
+e037,Hyunwoo Oh,hyunwoo.oh@anycompany.example,engineering manager,ml-platform
+e038,Zoe Taylor,zoe.taylor@anycompany.example,senior engineer,ml-platform
+e039,Omar Haddad,omar.haddad@anycompany.example,engineer,ml-platform
+e040,Sora Ahn,sora.ahn@anycompany.example,engineering manager,analytics
+e041,Ben Carter,ben.carter@anycompany.example,senior engineer,analytics
+e042,Ana Petrova,ana.petrova@anycompany.example,engineer,analytics

@@ -1,0 +1,249 @@
+# Graph spec for the AnyCompany platform-engineering sample (fictional data).
+#
+# This one file is everything the agent knows about the dataset:
+#   - nodes / relationships / properties  -> the schema section of the system prompt
+#   - name / search / display properties  -> how the generic tools search and summarize
+#   - active filters                      -> retired records hidden by every tool
+#   - hierarchy                           -> enables the navigate / get_subtree tools
+#   - query_tools                         -> extra domain tools, written in Cypher
+#   - examples                            -> verified Cypher templates for the model
+#   - source blocks                       -> how `kgagent ingest` maps the CSVs in data/
+#
+# Field reference: docs/graph-spec.md
+version: 1
+name: anycompany-ops
+description: >
+  Service catalog, ownership, runtime dependencies, on-call, incidents and runbooks
+  for AnyCompany's platform engineering organization (synthetic sample data).
+
+agent:
+  name: AnyCompany Ops Assistant
+  role: >
+    You are an operations assistant for AnyCompany's engineering organization. You answer
+    questions about services, who owns them, what they depend on, who is on call, past
+    incidents and the runbooks that document them.
+  language: auto          # reply in the language of the user's question
+  instructions: |
+    - Tier 1 services are customer-facing and on the critical path; tier 3 are internal tools.
+    - "Blast radius" / "what breaks if X fails" means the services that depend on X,
+      directly or transitively: traverse DEPENDS_ON in the "in" direction.
+    - A service with only an archived runbook counts as having no runbook.
+    - Incident times are UTC ISO-8601 strings; compare them as strings (e.g. started_at >= '2026-01-01').
+
+id_property: _id          # identity property; ingest writes "<Label>:<key>"
+
+nodes:
+  - label: BusinessUnit
+    description: A top-level business unit.
+    name_property: name
+    search_properties: [name, description]
+    properties:
+      name: {type: string}
+      description: {type: string}
+    source: {file: data/business_units.csv, key: bu_id}
+
+  - label: Team
+    description: An engineering team. Every team belongs to one business unit.
+    name_property: name
+    search_properties: [name]
+    display_properties: [slack_channel]
+    properties:
+      name: {type: string}
+      slack_channel: {type: string}
+    source: {file: data/teams.csv, key: team_id}
+
+  - label: Service
+    description: A deployable software service. Every service is owned by one team.
+    name_property: name
+    search_properties: [name, description]
+    display_properties: [tier, lifecycle]
+    active: {property: lifecycle, not_in: [retired]}
+    properties:
+      name: {type: string, description: "Unique kebab-case service name, e.g. checkout-api"}
+      tier: {type: int, values: [1, 2, 3], description: "1 = customer-facing critical, 3 = internal tool"}
+      lifecycle: {type: string, values: [production, deprecated, retired]}
+      language: {type: string, description: "Primary implementation language"}
+      description: {type: string}
+      repo_url: {type: string}
+    source: {file: data/services.csv, key: service_id}
+
+  - label: Technology
+    description: A datastore, queue or runtime that services use.
+    name_property: name
+    search_properties: [name]
+    display_properties: [category]
+    properties:
+      name: {type: string}
+      category: {type: string, values: [database, cache, streaming, search, storage, queue, compute, ml]}
+    source: {file: data/technologies.csv, key: tech_id}
+
+  - label: Engineer
+    description: An engineer. Every engineer is a member of one team.
+    name_property: name
+    search_properties: [name, email]
+    display_properties: [role]
+    properties:
+      name: {type: string, column: full_name}      # property name differs from the CSV column
+      email: {type: string}
+      role: {type: string, values: [engineering manager, senior engineer, engineer]}
+    source: {file: data/engineers.csv, key: engineer_id}
+
+  - label: Incident
+    description: A production incident.
+    name_property: title
+    search_properties: [title, summary]
+    display_properties: [severity, started_at, status]
+    properties:
+      title: {type: string}
+      severity: {type: string, values: [SEV1, SEV2, SEV3], description: "SEV1 is the most severe"}
+      status: {type: string, values: [open, monitoring, resolved]}
+      started_at: {type: date, description: "UTC start time, ISO-8601"}
+      duration_minutes: {type: int, description: "0 while the incident is still open"}
+      summary: {type: string}
+    source: {file: data/incidents.csv, key: incident_id}
+
+  - label: Runbook
+    description: An operational runbook for one or more services.
+    name_property: title
+    search_properties: [title]
+    display_properties: [status, last_reviewed]
+    active: {property: status, not_in: [archived]}
+    properties:
+      title: {type: string}
+      status: {type: string, values: [published, draft, archived]}
+      last_reviewed: {type: date}
+      url: {type: string}
+    source: {file: data/runbooks.csv, key: runbook_id}
+
+relationships:
+  - type: PART_OF
+    from: Team
+    to: BusinessUnit
+    description: The business unit a team belongs to.
+    source: {file: data/teams.csv, from_key: team_id, to_key: business_unit_id}
+
+  - type: OWNED_BY
+    from: Service
+    to: Team
+    description: The team that owns and operates a service.
+    source: {file: data/services.csv, from_key: service_id, to_key: owner_team_id}
+
+  - type: DEPENDS_ON
+    from: Service
+    to: Service
+    description: >
+      (a)-[:DEPENDS_ON]->(b): a calls b at runtime, so b must be healthy for a to work.
+      Follow it "out" for a service's dependencies and "in" for its dependents (blast radius).
+    properties:
+      kind: {type: string, values: [sync, async]}
+      critical: {type: bool, description: "true when b is on a's critical request path"}
+    source: {file: data/service_dependencies.csv, from_key: service_id, to_key: depends_on_service_id}
+
+  - type: USES
+    from: Service
+    to: Technology
+    description: A technology a service runs on or stores data in.
+    source: {file: data/service_technologies.csv, from_key: service_id, to_key: tech_id}
+
+  - type: MEMBER_OF
+    from: Engineer
+    to: Team
+    description: The team an engineer belongs to.
+    source: {file: data/engineers.csv, from_key: engineer_id, to_key: team_id}
+
+  - type: ON_CALL_FOR
+    from: Engineer
+    to: Service
+    description: An on-call assignment. Past rotations are kept with active = false.
+    properties:
+      rotation: {type: string, values: [primary, secondary]}
+      active: {type: bool}
+    active: {property: active, equals: true}
+    source: {file: data/oncall_rotations.csv, from_key: engineer_id, to_key: service_id}
+
+  - type: AFFECTED
+    from: Incident
+    to: Service
+    description: A service an incident affected, and how.
+    properties:
+      impact: {type: string, values: [root_cause, outage, degraded], description: "root_cause marks the service where the incident started"}
+    source: {file: data/incident_impacts.csv, from_key: incident_id, to_key: service_id}
+
+  - type: DOCUMENTS
+    from: Runbook
+    to: Service
+    description: A service a runbook covers.
+    source: {file: data/runbook_services.csv, from_key: runbook_id, to_key: service_id}
+
+# Strict containment tree, top -> bottom. Enables navigate and get_subtree.
+hierarchy:
+  description: Ownership tree from business unit down to service.
+  levels:
+    - label: BusinessUnit
+    - label: Team
+      parent_relationship: PART_OF
+    - label: Service
+      parent_relationship: OWNED_BY
+  attachments:            # counted per child in get_subtree rollups
+    - {label: Incident, relationship: AFFECTED, level: Service}
+    - {label: Runbook, relationship: DOCUMENTS, level: Service}
+
+search:
+  synonyms:               # keyword -> extra search terms
+    database: [postgresql, mysql, dynamodb]
+    db: [postgresql, mysql, dynamodb]
+    queue: [sqs, kafka]
+    login: [auth]
+    k8s: [eks]
+    kubernetes: [eks]
+
+# Domain tools written in Cypher. Each becomes a first-class tool the model can call.
+# Parameters are passed as Cypher parameters ($name) — never string-interpolated.
+query_tools:
+  - name: service_oncall
+    description: >
+      Current on-call engineers (primary and secondary) for a service, with their team.
+      Use for "who is on call for X" / "who do I page for X".
+    parameters:
+      service_id: {type: string, description: "Service _id, e.g. Service:checkout-api"}
+    cypher: |
+      MATCH (e:Engineer)-[o:ON_CALL_FOR]->(s:Service {_id: $service_id})
+      WHERE o.active = true
+      OPTIONAL MATCH (e)-[:MEMBER_OF]->(t:Team)
+      RETURN e._id AS engineer_id, e.name AS engineer, e.email AS email, o.rotation AS rotation, t.name AS team
+      ORDER BY rotation
+    example_args: {service_id: "Service:checkout-api"}
+
+  - name: services_without_runbook
+    description: >
+      Active services that have no published or draft runbook (archived runbooks do not
+      count), optionally limited to one tier. Use for runbook coverage-gap questions.
+    parameters:
+      tier: {type: integer, description: "Only this tier (1-3); 0 for all tiers", default: 0}
+    cypher: |
+      MATCH (s:Service)-[:OWNED_BY]->(t:Team)
+      WHERE NOT coalesce(s.lifecycle IN ['retired'], false) AND ($tier = 0 OR s.tier = $tier)
+        AND NOT ((:Runbook {status: 'published'})-[:DOCUMENTS]->(s))
+        AND NOT ((:Runbook {status: 'draft'})-[:DOCUMENTS]->(s))
+      RETURN s._id AS service_id, s.name AS service, s.tier AS tier, t.name AS team
+      ORDER BY tier, service
+    example_args: {tier: 1}
+
+# Verified Cypher templates shown to the model for questions the generic tools can't express.
+examples:
+  - question: Which team's services were affected by the most incidents?
+    cypher: |
+      MATCH (i:Incident)-[:AFFECTED]->(s:Service)-[:OWNED_BY]->(t:Team)
+      RETURN t.name AS team, count(DISTINCT i) AS incidents
+      ORDER BY incidents DESC LIMIT 5
+  - question: Which active services still depend on a deprecated service?
+    cypher: |
+      MATCH (a:Service)-[:DEPENDS_ON]->(b:Service {lifecycle: 'deprecated'})
+      WHERE NOT coalesce(a.lifecycle IN ['retired'], false)
+      RETURN a.name AS service, b.name AS deprecated_dependency
+  - question: Which services are the most depended upon?
+    cypher: |
+      MATCH (a:Service)-[:DEPENDS_ON]->(b:Service)
+      WHERE NOT coalesce(a.lifecycle IN ['retired'], false) AND NOT coalesce(b.lifecycle IN ['retired'], false)
+      RETURN b.name AS service, count(DISTINCT a) AS direct_dependents
+      ORDER BY direct_dependents DESC LIMIT 5

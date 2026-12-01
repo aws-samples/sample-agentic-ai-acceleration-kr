@@ -1,0 +1,13 @@
+.venv/
+.env
+build/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+
+# Eval run reports (regenerate with pytest evals/test_output.py)
+evals/reports/*.json
+
+# AgentCore starter-toolkit state (carries account-specific ARNs)
+.bedrock_agentcore.yaml
+.bedrock_agentcore/

@@ -1,0 +1,402 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Knowledge graph agent — private VPC, Amazon Neptune cluster (IAM auth), S3 gateway
+  endpoint for bulk load, an SSM-only bastion for operator access, and (optional) the
+  security group, VPC endpoints and execution role an AgentCore Runtime agent needs to
+  query Neptune from inside the VPC. Nothing in this stack is reachable from the internet.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: kg-agent
+    AllowedPattern: "^[a-z][a-z0-9-]{1,30}$"
+    Description: Name prefix for all resources.
+  DataBucket:
+    Type: String
+    Description: Existing S3 bucket that holds the bulk-load CSVs (Neptune gets read-only access).
+  AvailabilityZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >
+      First AZ. If you deploy the agent on AgentCore Runtime, pick AZs whose AZ *IDs* AgentCore
+      supports in this region (for example use1-az1/az2/az4 in us-east-1, apne2-az1/az2/az3 in
+      ap-northeast-2): aws ec2 describe-availability-zones --query 'AvailabilityZones[].[ZoneName,ZoneId]'
+  AvailabilityZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: Second AZ (Neptune needs subnets in at least two AZs).
+  VpcCidr:
+    Type: String
+    Default: 10.60.0.0/16
+  DBInstanceClass:
+    Type: String
+    Default: db.r6g.large
+    Description: >
+      Neptune writer instance class. A 4 GB db.t4g.medium suits single-user trials only:
+      under concurrent agents it returns MemoryLimitExceededException even on small graphs,
+      and it can run out of memory bulk-loading an edge file with a few hundred thousand rows.
+  BastionInstanceType:
+    Type: String
+    Default: t4g.nano
+  BastionAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  EnableAgentCoreAccess:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: >
+      Create the agent security group, the VPC endpoints AgentCore Runtime needs without a NAT
+      gateway (ECR api/dkr, CloudWatch Logs, Bedrock runtime) and the agent execution role.
+  ModelInferenceProfile:
+    Type: String
+    Default: global.anthropic.claude-opus-5-5
+    Description: Bedrock inference profile the agent calls (scopes the execution role).
+
+Conditions:
+  AgentCoreAccess: !Equals [!Ref EnableAgentCoreAccess, "true"]
+
+Resources:
+  # ── Network (private only; no internet gateway, no NAT) ────────────
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true   # required for the Neptune endpoint and PrivateLink DNS
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vpc"}]
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Ref AvailabilityZoneA
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-a"}]
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 4, 8]]
+      AvailabilityZone: !Ref AvailabilityZoneB
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-b"}]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-private-rt"}]
+
+  SubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref RouteTable}
+
+  SubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref RouteTable}
+
+  # Gateway endpoint: Neptune reads bulk-load CSVs, and AgentCore pulls ECR image layers, via S3.
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref RouteTable]
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTPS from inside the VPC to AWS interface endpoints
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref VpcCidr, Description: HTTPS from inside the VPC}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-vpce-sg"}]
+
+  # SSM endpoints: manage the bastion with no inbound access and no NAT.
+  SsmEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssm"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SsmMessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssmmessages"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  Ec2MessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ec2messages"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  # ── Neptune ────────────────────────────────────────────────────────
+  NeptuneSubnetGroup:
+    Type: AWS::Neptune::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub "${ProjectName} private subnets"
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+
+  NeptuneSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Neptune openCypher access from the bastion and the agent only
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-neptune-sg"}]
+
+  NeptuneIngressFromBastion:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref NeptuneSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8182
+      ToPort: 8182
+      SourceSecurityGroupId: !Ref BastionSecurityGroup
+      Description: openCypher/HTTPS from the bastion
+
+  NeptuneBulkLoadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: rds.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: ReadBulkLoadBucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:ListBucket]
+                Resource:
+                  - !Sub "arn:aws:s3:::${DataBucket}"
+                  - !Sub "arn:aws:s3:::${DataBucket}/*"
+
+  NeptuneClusterParameterGroup:
+    Type: AWS::Neptune::DBClusterParameterGroup
+    Properties:
+      Description: !Sub "${ProjectName} cluster parameters"
+      Family: neptune1.4
+      Parameters:
+        neptune_enable_audit_log: "1"
+
+  NeptuneCluster:
+    Type: AWS::Neptune::DBCluster
+    Properties:
+      DBClusterIdentifier: !Sub "${ProjectName}-cluster"
+      EngineVersion: 1.4.7.0
+      DBSubnetGroupName: !Ref NeptuneSubnetGroup
+      VpcSecurityGroupIds: [!GetAtt NeptuneSecurityGroup.GroupId]
+      DBClusterParameterGroupName: !Ref NeptuneClusterParameterGroup
+      IamAuthEnabled: true          # every query is SigV4-signed
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+      DeletionProtection: true      # disable explicitly before deleting the stack
+      AssociatedRoles:
+        - RoleArn: !GetAtt NeptuneBulkLoadRole.Arn
+
+  NeptuneInstance:
+    Type: AWS::Neptune::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref NeptuneCluster
+      DBInstanceClass: !Ref DBInstanceClass
+      DBInstanceIdentifier: !Sub "${ProjectName}-writer"
+
+  # ── Bastion (SSM tunnel only — no inbound rules, no key pair, no public IP) ──
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Bastion for SSM port-forwarding to Neptune (no inbound)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref VpcCidr, Description: HTTPS to VPC endpoints}
+        - {IpProtocol: tcp, FromPort: 8182, ToPort: 8182, CidrIp: !Ref VpcCidr, Description: openCypher to Neptune}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-bastion-sg"}]
+
+  BastionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      Policies:
+        - PolicyName: NeptuneLoadAndQuery
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - neptune-db:ReadDataViaQuery
+                  - neptune-db:StartLoaderJob
+                  - neptune-db:GetLoaderJobStatus
+                  - neptune-db:ListLoaderJobs
+                  - neptune-db:GetEngineStatus
+                Resource: !Sub "arn:aws:neptune-db:${AWS::Region}:${AWS::AccountId}:${NeptuneCluster.ClusterResourceId}/*"
+
+  BastionInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref BastionRole]
+
+  BastionInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref BastionInstanceType
+      ImageId: !Ref BastionAmiId
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds: [!Ref BastionSecurityGroup]
+      IamInstanceProfile: !Ref BastionInstanceProfile
+      MetadataOptions: {HttpTokens: required}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-bastion"}]
+
+  # ── AgentCore Runtime access (optional) ────────────────────────────
+  AgentSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: AgentCoreAccess
+    Properties:
+      GroupDescription: AgentCore Runtime ENIs for the graph agent (outbound only)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        # The VPC has no internet gateway or NAT, so HTTPS can only reach the VPC endpoints
+        # (interface endpoints in the VPC CIDR, and S3 through the gateway endpoint's
+        # prefix-list route — which is why this rule is not limited to the VPC CIDR).
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS to VPC endpoints incl. S3 gateway}
+        - {IpProtocol: tcp, FromPort: 8182, ToPort: 8182, CidrIp: !Ref VpcCidr, Description: openCypher to Neptune}
+      Tags: [{Key: Name, Value: !Sub "${ProjectName}-agent-sg"}]
+
+  NeptuneIngressFromAgent:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: AgentCoreAccess
+    Properties:
+      GroupId: !Ref NeptuneSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8182
+      ToPort: 8182
+      SourceSecurityGroupId: !Ref AgentSecurityGroup
+      Description: openCypher/HTTPS from the AgentCore Runtime agent
+
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: AgentCoreAccess
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.api"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: AgentCoreAccess
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.dkr"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: AgentCoreAccess
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  BedrockRuntimeEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: AgentCoreAccess
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.bedrock-runtime"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  AgentRuntimeRole:
+    Type: AWS::IAM::Role
+    Condition: AgentCoreAccess
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: bedrock-agentcore.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref "AWS::AccountId"}
+      Policies:
+        - PolicyName: GraphAgentRuntime
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: QueryNeptuneReadOnly
+                Effect: Allow
+                Action: neptune-db:ReadDataViaQuery
+                Resource: !Sub "arn:aws:neptune-db:${AWS::Region}:${AWS::AccountId}:${NeptuneCluster.ClusterResourceId}/*"
+              - Sid: InvokeModel
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/${ModelInferenceProfile}"
+                  - "arn:aws:bedrock:*::foundation-model/*"
+              - Sid: PullImage
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}*"
+              - Sid: EcrToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*"
+
+Outputs:
+  NeptuneEndpoint:
+    Description: Neptune cluster (writer) endpoint host — set as NEPTUNE_ENDPOINT.
+    Value: !GetAtt NeptuneCluster.Endpoint
+  NeptuneReaderEndpoint:
+    Description: Reader endpoint (use for the agent once you add read replicas).
+    Value: !GetAtt NeptuneCluster.ReadEndpoint
+  NeptunePort:
+    Value: !GetAtt NeptuneCluster.Port
+  BulkLoadRoleArn:
+    Description: iamRoleArn for the Neptune /loader request.
+    Value: !GetAtt NeptuneBulkLoadRole.Arn
+  BastionInstanceId:
+    Description: Target for SSM port forwarding (AWS-StartPortForwardingSessionToRemoteHost).
+    Value: !Ref BastionInstance
+  PrivateSubnetIds:
+    Description: Subnets for the AgentCore Runtime network configuration.
+    Value: !Join [",", [!Ref SubnetA, !Ref SubnetB]]
+  AgentSecurityGroupId:
+    Condition: AgentCoreAccess
+    Description: Security group for the AgentCore Runtime network configuration.
+    Value: !Ref AgentSecurityGroup
+  AgentRuntimeRoleArn:
+    Condition: AgentCoreAccess
+    Description: Execution role for the AgentCore Runtime agent.
+    Value: !GetAtt AgentRuntimeRole.Arn

@@ -1,0 +1,25 @@
+name: output_fact_recall
+evaluator: OutputEvaluator
+# Single-axis rubric: this evaluator measures FACT RECALL and nothing else.
+# Grounding is FaithfulnessEvaluator's job, usefulness is HelpfulnessEvaluator's.
+# Blending axes into one score makes a score change uninterpretable: you cannot
+# tell whether the agent got more facts right or just wrote a nicer answer.
+rubric: |
+  Measure ONE thing: fact recall against the reference answer.
+
+  Question: what fraction of the KEY FACTS in the expected output appears in the
+  response? A key fact is a specific entity (a name or ID), a count or other number,
+  or a stated relationship ("X depends on Y", "X is owned by Y").
+
+  score = (key facts present) / (key facts in the expected output):
+  - Match on factual content, not wording or language. The response may be in another
+    language than the reference; a name written differently but unambiguously the same
+    entity counts as present.
+  - A number counts as present only if it matches the expected value. A wrong count is
+    a miss, not a partial hit.
+  - Ignore style, ordering, formatting and any extra correct commentary.
+  - 1.0 = every key fact present, 0.5 = about half, 0.0 = none.
+  - test_pass = true when the score is at least 0.8.
+
+  Do NOT reward or penalize grounding, structure, verbosity or tone here; those are
+  separate evaluators. Score fact recall only.
