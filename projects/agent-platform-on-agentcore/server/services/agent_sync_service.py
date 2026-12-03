@@ -15,6 +15,8 @@ and what puts it in the harness composer's catalog.
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from botocore.exceptions import ClientError
+
 from models.registry import (
     CreateRecordRequest,
     DeployedTarget,
@@ -42,6 +44,19 @@ logger = logging.getLogger(__name__)
 # Only settled deployments are worth registering; CREATING has no usable endpoint
 # yet and CREATE_FAILED never will. Runtimes report READY, harnesses ACTIVE.
 _READY_STATUSES = {"READY", "ACTIVE"}
+
+def _next_version(version: Optional[str]) -> str:
+    """'1.0.0' -> '1.0.1', '1.0' -> '1.1': the last numeric part plus one."""
+    parts = (version or "1.0.0").split(".")
+    try:
+        parts[-1] = str(int(parts[-1]) + 1)
+    except ValueError:
+        parts.append("1")
+    return ".".join(parts)
+
+
+class LiveRecordExists(Exception):
+    """CreateRegistryRecord conflicted with a record that is not deprecated."""
 
 # Gateway authorizers a harness can actually authenticate against. The only
 # alternative to SigV4 is an OAuth credential provider, which is configured per
@@ -130,7 +145,10 @@ class AgentSyncService:
         # is terminal in AWS, so re-registering means creating a new record — which
         # a bulk sync must not do on its own. Both are built from one registry
         # scan, alongside the deployment listings.
-        agent_records, harnesses, runtimes, gateways, gateway_records = fan_out(
+        (
+            agent_records, harnesses, runtimes, gateways, gateway_records,
+            retired_gateways,
+        ) = fan_out(
             lambda call: call(),
             [
                 self.registry.agent_records,
@@ -138,6 +156,7 @@ class AgentSyncService:
                 self.registry.list_agent_runtimes,
                 self.registry.list_gateways,
                 self.registry.gateway_arns,
+                self.registry.retired_gateway_names,
             ],
         )
 
@@ -246,10 +265,12 @@ class AgentSyncService:
                     or (record.description if record else None),
                     gateway_url=gateway.gateway_url,
                     reason=reason,
-                    # Gateway records are indexed live-only, so there is no separate
-                    # retired state to report: a deprecated record simply leaves the
-                    # gateway unregistered, and re-registering is the normal path.
                     registered=record is not None,
+                    # The same rule as agents: a curator deprecated this gateway's
+                    # record, so a blanket sync leaves it alone and only naming it
+                    # (Re-register) brings it back. Live records are indexed by ARN;
+                    # deprecated ones by the name the record was created under.
+                    retired=record is None and gateway.name in retired_gateways,
                     record_id=record.record_id if record else None,
                     record_name=record.name if record else None,
                     record_status=record.status if record else None,
@@ -262,6 +283,46 @@ class AgentSyncService:
         for target, ours in zip(candidates, fan_out(self._ours, candidates)):
             target.foreign = not ours
         return targets
+
+    def _create_with_free_version(
+        self, request: CreateRecordRequest, owner: Optional[str]
+    ):
+        """
+        CreateRegistryRecord, stepping past versions only deprecated records hold.
+
+        A DEPRECATED record keeps its name and version, and AWS rejects a second
+        record with the same pair (ConflictException). The listings treat a
+        deprecated record as absent, so re-registering a retired gateway, or an
+        agent named explicitly, would otherwise fail on every attempt.
+
+        A conflict is only resolved by a new version when every record holding
+        the name is deprecated. A live one means the target is already in the
+        catalog — most often a second sync that started before the first one's
+        create was listed — and another version would be a duplicate record for
+        the same resource, so that raises LiveRecordExists instead.
+        """
+        try:
+            return self.registry.create_record(request, owner=owner)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConflictException":
+                raise
+        held = self.registry.records_named(request.name)
+        live = next((r for r in held if not is_deprecated(r)), None)
+        if live is not None:
+            raise LiveRecordExists(
+                f"A live record named '{live.name}' already exists "
+                f"(version {live.version or '?'}, {live.status or 'unknown status'}); "
+                "another sync may have just registered it. Refresh the list."
+            )
+        taken = {r.version for r in held if r.version}
+        version = _next_version(request.version)
+        while version in taken:
+            version = _next_version(version)
+        # One more create: a conflict now is a race with another re-registration
+        # and is reported like any other failure rather than retried.
+        return self.registry.create_record(
+            request.model_copy(update={"version": version}), owner=owner
+        )
 
     @staticmethod
     def _record_request(
@@ -435,8 +496,8 @@ class AgentSyncService:
                 continue
 
             try:
-                record = self.registry.create_record(
-                    self._record_request(target, req.submit_for_approval), owner=owner
+                record = self._create_with_free_version(
+                    self._record_request(target, req.submit_for_approval), owner
                 )
                 response.registered.append(record)
             except Exception as exc:
