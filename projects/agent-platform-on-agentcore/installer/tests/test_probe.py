@@ -581,3 +581,55 @@ def test_first_apply_step_applies_exactly_what_its_probe_plans():
     assert " ".join(shlex.quote(a) for a in flags) in plan_call
     assert any(a.startswith("server_image=public.ecr.aws") for a in flags), \
         "the first apply must not take the images from tfvars"
+
+
+# ── terraform init / version ────────────────────────────────────────────────
+
+def _tf_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(envmod.Env, "tf_dir", property(lambda self: tmp_path))
+    return tmp_path / ".terraform"
+
+
+def test_init_that_failed_at_the_backend_is_not_done(tmp_path, monkeypatch):
+    """init installs modules before the backend: a run that failed there (1.5 +
+    sso_session profile) leaves .terraform/modules/ — reproduced with 1.13 and
+    an unknown profile. That directory alone used to read 완료."""
+    tf = _tf_dir(monkeypatch, tmp_path)
+    (tf / "modules").mkdir(parents=True)
+    (tf / "modules" / "modules.json").write_text("{}")
+    assert run(probe.tf_initialised(ENV, FakeShell({}))).state is State.PENDING
+
+
+def test_init_that_reached_the_backend_and_providers_is_done(tmp_path, monkeypatch):
+    tf = _tf_dir(monkeypatch, tmp_path)
+    (tf / "providers").mkdir(parents=True)
+    (tf / "terraform.tfstate").write_text('{"backend": {"type": "s3"}}')
+    assert run(probe.tf_initialised(ENV, FakeShell({}))).state is State.DONE
+
+
+def _all_tools(monkeypatch):
+    monkeypatch.setattr(probe.shutil, "which", lambda tool: "/usr/bin/" + tool)
+
+
+def test_preflight_stops_at_terraform_1_5(monkeypatch):
+    """bootstrap passes on 1.5 and init then fails on an sso_session profile;
+    saying so at step one saves the user both runs."""
+    _all_tools(monkeypatch)
+    sh = FakeShell({"terraform version": (0, '{"terraform_version": "1.5.7"}'),
+                    "get-caller-identity": (0, "123456789012\n")})
+    outcome = run(probe.tools_present(ENV, sh))
+    assert outcome.state is State.PENDING
+    assert "1.5.7" in outcome.detail and "1.6" in outcome.detail
+
+
+@pytest.mark.parametrize("answer", [
+    (0, '{"terraform_version": "1.6.0"}'),
+    (0, '{"terraform_version": "1.14.0-beta1"}'),
+    (1, "terraform: broken"),          # unreadable: init will say what is wrong
+    (0, "not json"),
+])
+def test_preflight_passes_a_new_or_unreadable_terraform(monkeypatch, answer):
+    _all_tools(monkeypatch)
+    sh = FakeShell({"terraform version": answer,
+                    "get-caller-identity": (0, "123456789012\n")})
+    assert run(probe.tools_present(ENV, sh)).state is State.DONE

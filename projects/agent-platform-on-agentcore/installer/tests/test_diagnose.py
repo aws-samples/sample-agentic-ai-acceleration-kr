@@ -68,3 +68,16 @@ def test_uninitialised_directory_points_at_terraform_init():
         "configuration but no version is selected"
     )
     assert "terraform init" in out
+
+
+def test_terraform_1_5_sso_backend_error_asks_for_1_6():
+    out = diagnose.explain(
+        'error configuring S3 Backend: Error creating AWS session: profile "default" is '
+        "configured to use SSO but is missing required configuration: sso_region, sso_start_url"
+    )
+    assert out is not None and "1.6" in out and "hashicorp/tap/terraform" in out
+
+
+def test_required_version_refusal_asks_for_1_6():
+    out = diagnose.explain("Error: Unsupported Terraform Core version")
+    assert out is not None and "1.6" in out

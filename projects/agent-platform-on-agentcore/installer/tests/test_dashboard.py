@@ -485,3 +485,40 @@ async def test_settings_save_does_not_undo_destroy_reset(
         assert saved["alert_email"] == '"pending@example.com"'
         for name in ("server_image", "web_image"):
             assert saved[name] == hcl.render_value(expected[name], "string")
+
+
+@pytest.mark.parametrize("user_email, saved", [
+    ("ADMIN@example.com ", False),   # Cognito usernames: the same address twice
+    ("admin+user@example.com", True),
+])
+@pytest.mark.asyncio
+async def test_settings_refuses_the_admin_email_as_the_user_email(
+    tmp_path, monkeypatch, user_email, saved
+):
+    from installer.core import files, hcl, values
+
+    path = tmp_path / "terraform.tfvars"
+    path.write_text(
+        'admin_email = "admin@example.com"\n'
+        'admin_password = "ExamplePass1!"\n'
+        'user_email = "user@example.com"\n'
+        'user_password = "ExamplePass1!"\n'
+    )
+    monkeypatch.setattr(values, "_tfvars_path", lambda env: path)
+    monkeypatch.setattr(files, "is_git_ignored", lambda path: True)
+
+    app = _app({})
+    app.dry_run = False
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("s")
+        await pilot.pause()
+        app.screen.query_one("#in-user_email").value = user_email
+        await app.screen.action_save()
+        await pilot.pause()
+        status = str(app.screen.query_one("#save-status").render())
+    stored = hcl.read_values(path.read_text())["user_email"].strip('"')
+    if saved:
+        assert stored == user_email
+    else:
+        assert "admin_email 과 다른 주소" in status
+        assert stored == "user@example.com"
