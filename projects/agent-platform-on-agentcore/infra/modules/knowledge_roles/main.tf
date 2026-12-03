@@ -76,6 +76,13 @@ data "aws_iam_policy_document" "kb_service" {
           "arn:aws:s3:::${bucket}/*",
         ]
       ])
+      # Granted by name, so only this account's bucket under that name: a listed
+      # bucket that was deleted and taken by another account stops being read.
+      condition {
+        test     = "StringEquals"
+        variable = "s3:ResourceAccount"
+        values   = [data.aws_caller_identity.current.account_id]
+      }
     }
   }
 }

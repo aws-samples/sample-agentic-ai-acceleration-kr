@@ -195,6 +195,10 @@ def ensure_lambda_role(iam, names, bucket):
             "Effect": "Allow",
             "Action": ["s3:PutObject", "s3:GetObject"],
             "Resource": f"arn:aws:s3:::{bucket}/*",
+            # The name is predictable; only this account's bucket under it counts.
+            # Also covers the window after --delete-bucket, when the Lambda may
+            # still run and the name is free for anyone to take.
+            "Condition": {"StringEquals": {"s3:ResourceAccount": names.account}},
         },
     ]
     _put_role_policy(iam, names.lambda_role, f"{names.lambda_role}-policy", statements)
@@ -312,8 +316,12 @@ def ensure_gateway_role(
 def ensure_bucket(s3, names):
     """Browser screenshots are PNGs; MCP returns text, so they go to S3 instead."""
     bucket = names.bucket
+    # ExpectedBucketOwner: HeadBucket answers 200 to any bucket the caller may read,
+    # including one another account created under this predictable name and opened
+    # with its bucket policy. Adopting that bucket sent every screenshot the browser
+    # tool takes to the other account. With the owner set, S3 answers 403 instead.
     try:
-        s3.head_bucket(Bucket=bucket)
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=names.account)
         log(f"bucket {bucket} exists")
         return bucket
     except ClientError as exc:
@@ -323,7 +331,21 @@ def ensure_bucket(s3, names):
     kwargs = {"Bucket": bucket}
     if names.region != "us-east-1":
         kwargs["CreateBucketConfiguration"] = {"LocationConstraint": names.region}
-    s3.create_bucket(**kwargs)
+    try:
+        s3.create_bucket(**kwargs)
+    except ClientError as exc:
+        # The 403 above is either another account's bucket or ours without
+        # s3:ListBucket; CreateBucket tells the two apart.
+        code = exc.response["Error"]["Code"]
+        if code == "BucketAlreadyExists":
+            raise SystemExit(
+                f"bucket {bucket} belongs to another AWS account; refusing to use it. "
+                "Deploy with a different --project."
+            ) from exc
+        if code != "BucketAlreadyOwnedByYou":
+            raise
+        log(f"bucket {bucket} exists (owned by this account)")
+        return bucket
     s3.put_public_access_block(
         Bucket=bucket,
         PublicAccessBlockConfiguration={
@@ -1044,8 +1066,11 @@ def cmd_down(args):
 
     if args.delete_bucket:
         try:
+            # Owner on every call: --delete-bucket must not empty a bucket another
+            # account owns under this name; S3 answers 403 and nothing is removed.
+            owner = {"ExpectedBucketOwner": names.account}
             paginator = s3.get_paginator("list_object_versions")
-            for page in paginator.paginate(Bucket=names.bucket):
+            for page in paginator.paginate(Bucket=names.bucket, **owner):
                 objects = [
                     {"Key": o["Key"], "VersionId": o["VersionId"]}
                     for key in ("Versions", "DeleteMarkers")
@@ -1053,9 +1078,9 @@ def cmd_down(args):
                 ]
                 if objects:
                     s3.delete_objects(
-                        Bucket=names.bucket, Delete={"Objects": objects}
+                        Bucket=names.bucket, Delete={"Objects": objects}, **owner
                     )
-            s3.delete_bucket(Bucket=names.bucket)
+            s3.delete_bucket(Bucket=names.bucket, **owner)
             log(f"deleted bucket {names.bucket}")
         except ClientError as exc:
             log(f"bucket not deleted: {exc}")

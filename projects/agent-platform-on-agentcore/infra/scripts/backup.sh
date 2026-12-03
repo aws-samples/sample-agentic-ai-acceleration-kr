@@ -9,6 +9,9 @@
 # Not included: password resets (Cognito passwords cannot be exported),
 # AgentCore Memory events (no official import), registry records (recreated
 # with new IDs after registry destroy).
+#
+#   environment: PROJECT (default bap), BUCKET_SUFFIX (the stack's bucket_suffix
+#                tfvar, if it set one)
 set -uo pipefail
 
 export AWS_REGION="${AWS_REGION:-ap-northeast-1}"
@@ -21,6 +24,9 @@ out="${1:-$HOME/ap-backup-$stamp}"
 mkdir -p "$out"/{dynamodb,s3,terraform,cognito,agentcore}
 
 log() { printf '\033[0;34m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
+# The names are predictable and the S3 ones carry no account id, so a bucket under
+# that name may belong to another account and still be readable. Read only ours.
+owned() { aws s3api head-bucket --bucket "$1" --expected-bucket-owner "$acct" >/dev/null 2>&1; }
 
 log "Output: $out (account $acct, region $AWS_REGION, project $project)"
 
@@ -35,15 +41,17 @@ done
 
 # S3
 for b in artifacts knowledge skills; do
-  bkt="$project-$b-$AWS_REGION"
+  bkt="$project-$b-$AWS_REGION${BUCKET_SUFFIX:-}"
   log "S3 $bkt → $out/s3/$b"
+  owned "$bkt" || { log "  (not found, or not owned by account $acct — skipped)"; continue; }
   aws s3 sync "s3://$bkt" "$out/s3/$b" --quiet 2>/dev/null || log "  (bucket not found or empty)"
 done
 
 # Terraform state
 log "Terraform state"
 tf_state_bucket="$project-tfstate-$acct"
-aws s3 sync "s3://$tf_state_bucket/" "$out/terraform/tfstate/" --quiet 2>/dev/null || true
+owned "$tf_state_bucket" || log "  ($tf_state_bucket not found, or not owned by account $acct — skipped)"
+owned "$tf_state_bucket" && aws s3 sync "s3://$tf_state_bucket/" "$out/terraform/tfstate/" --quiet 2>/dev/null || true
 
 # Cognito
 log "Cognito users"

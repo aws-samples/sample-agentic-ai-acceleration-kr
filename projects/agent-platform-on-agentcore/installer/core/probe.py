@@ -212,9 +212,23 @@ async def state_backend(env: Env, sh: Shell) -> ProbeOutcome:
     if account is None:
         return ProbeOutcome(State.UNKNOWN, f"계정 ID 를 읽을 수 없습니다: {raw.strip()[:200]}")
 
+    bucket = f"{project}-tfstate-{account}"
+    # --expected-bucket-owner: HeadBucket answers 200 to any bucket the caller may
+    # read, including one another account created under this predictable name and
+    # opened with its bucket policy. Without the owner check that bucket read 완료,
+    # backend.hcl pointed at it, and every state write (tfvars secrets included)
+    # went to the other account. S3 answers 403 when the owner differs.
     bucket_code, bucket_out = await sh.capture(
-        _aws(env, "s3api", "head-bucket", "--bucket", f"{project}-tfstate-{account}")
+        _aws(env, "s3api", "head-bucket", "--bucket", bucket,
+             "--expected-bucket-owner", account)
     )
+    if bucket_code != 0 and ("(403)" in bucket_out or "Forbidden" in bucket_out):
+        return ProbeOutcome(
+            State.UNKNOWN,
+            f"{bucket} 이 이 계정({account}) 소유가 아니거나 읽을 권한이 없습니다. "
+            "다른 계정의 버킷이면 이 이름으로는 배포할 수 없으니 설정 화면(s) Advanced 탭에서 "
+            "`project` 접두사를 바꾸십시오.",
+        )
     if bucket_code != 0:
         # head-bucket answers a bare "Not Found" with no error code, so absence
         # is recognised by _NOT_FOUND matching that string.
