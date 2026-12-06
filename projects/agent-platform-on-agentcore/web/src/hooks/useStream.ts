@@ -661,7 +661,15 @@ export function useStream<T = any>(options: UseStreamOptions) {
                         ...prev,
                         values: {
                           ...prev.values,
-                          mcpApps: [...existingMcpApps, entry],
+                          // One view per tool call: a thread read back from
+                          // storage already holds its apps, and attaching to a
+                          // run in flight replays the signal.
+                          mcpApps: [
+                            ...existingMcpApps.filter(
+                              (a: any) => a?.toolCallId !== entry.toolCallId,
+                            ),
+                            entry,
+                          ],
                         } as T,
                       };
                     });

@@ -37,8 +37,8 @@ web_search_backend = "agentcore"
 # enable_model_cost_aip = false
 
 # MCP servers on AgentCore Runtime to attach to the MCP gateway (target name =>
-# runtime ARN). Set after deploying mcp-apps-server; see DEPLOYMENT.md.
-# runtime_mcp_servers = { "platform-status" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/bap_platform_status-..." }
+# runtime ARN). See DEPLOYMENT.md.
+# runtime_mcp_servers = { "my-server" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/my_server-..." }
 
 # ── Network / TLS ────────────────────────────────────────────────────────────
 # Restrict who can reach the ALB (80/8081, and 443/8443 with TLS). Default open.

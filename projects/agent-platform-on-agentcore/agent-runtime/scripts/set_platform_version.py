@@ -16,7 +16,7 @@ it, so there is no downtime, but a V2 update prepares a snapshot and takes
 minutes to reach READY. Calling update/delete before that raises
 ConflictException, hence the waits on both sides.
 
-Usage (deploy.sh calls this after launch; mcp-apps-server/README documents it):
+Usage (deploy.sh calls this after launch):
     python scripts/set_platform_version.py --name bap_default --region ap-northeast-1
     python scripts/set_platform_version.py --name bap_default --region ap-northeast-1 --wait-only
 """

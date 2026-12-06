@@ -354,18 +354,18 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므�
 - MCP Apps(SEP-1865)는 MCP 서버가 제공하는 HTML UI 를 호스트가 렌더링하는 MCP 공식
   확장입니다. 앱은 `_meta.ui.resourceUri` 를 선언한 툴의 호출에 붙고, 규격대로 ALB 의
   별도 리스너(다른 출처)의 샌드박스 iframe 에서 앱마다 계산한 CSP 로 렌더링됩니다.
-- 데모 서버 `mcp-apps-server/` 는 CloudWatch 지표(모델별 토큰, 에이전트·툴별 호출과
-  지연)를 차트로 보여 주는 플랫폼 텔레메트리 앱을 제공하며, AgentCore Runtime 에 배포해
-  게이트웨이 타깃으로 붙입니다.
+- 규격을 따르는 MCP 서버면 무엇이든 붙습니다. 공개 서버인 Excalidraw
+  (`https://mcp.excalidraw.com/mcp`)와 draw.io(`https://mcp.draw.io/mcp`)로 확인했습니다.
+  Registry 에 MCP 레코드로 등록하고 에이전트에 붙이면 됩니다([`DEPLOYMENT.md`](DEPLOYMENT.md)).
 
 <table>
   <tr>
     <td width="50%"><img src="docs/images/mcp-apps-sequence.png" alt="툴 호출에서 iframe 마운트까지의 메시지 흐름"></td>
-    <td width="50%"><img src="docs/images/chat-mcp-app-telemetry.png" alt="채팅 안에 렌더링된 플랫폼 텔레메트리 앱"></td>
+    <td width="50%"><img src="docs/images/chat-mcp-app-drawio.png" alt="채팅 안에 렌더링된 draw.io 앱"></td>
   </tr>
   <tr>
     <td align="center"><sub>툴 호출에서 iframe 마운트까지의 메시지 흐름</sub></td>
-    <td align="center"><sub>채팅 안에 렌더링된 플랫폼 텔레메트리 앱</sub></td>
+    <td align="center"><sub>채팅 안에 렌더링된 draw.io 앱</sub></td>
   </tr>
 </table>
 
@@ -531,7 +531,6 @@ sequenceDiagram
 | `web/` | 채팅 UI, Registry·Harness·Knowledge·Insights·Organization·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
 | `server/` | 인증·권한, 스트리밍 정규화, Registry·Harness·Knowledge Base·MCP·Insights·조직(팀 프로비저닝) API | FastAPI, boto3 |
 | `agent-runtime/` | AgentCore Runtime 기본 에이전트와 배포 스크립트 | Strands Agents SDK |
-| `mcp-apps-server/` | MCP Apps 데모 서버(플랫폼 텔레메트리 앱) | MCP Python SDK (streamable-http), Chart.js |
 | `infra/` | 전체 AWS 인프라와 내장 툴 게이트웨이 배포 스크립트 | Terraform, boto3 |
 | `installer/` | 배포 자동화 TUI (`./install.sh`) | Python 3.13, Textual |
 
@@ -609,7 +608,6 @@ terraform destroy                          # 2단계
 - 인프라 배포: [`infra/README.md`](infra/README.md)
 - 백엔드 아키텍처: [`server/ARCHITECTURE.md`](server/ARCHITECTURE.md)
 - 에이전트 런타임: [`agent-runtime/README.md`](agent-runtime/README.md)
-- MCP Apps 데모 서버: [`mcp-apps-server/README.md`](mcp-apps-server/README.md)
 - Lambda 툴 게이트웨이: [`infra/modules/mcp_gateway/README.md`](infra/modules/mcp_gateway/README.md)
 - 내장 툴 게이트웨이: [`infra/builtin_tools_gateway/README.md`](infra/builtin_tools_gateway/README.md)
 - 게이트웨이 정책(AgentCore Policy): [`infra/modules/gateway_policies/README.md`](infra/modules/gateway_policies/README.md)

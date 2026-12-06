@@ -14,8 +14,7 @@ docs/superpowers/
 installer/.venv/
 installer/.logs/
 
-# Python build artifacts. Without this a stray .pyc gets committed, as
-# mcp-apps-server/__pycache__ was.
+# Python build artifacts. Without this a stray .pyc gets committed.
 __pycache__/
 *.py[cod]
 

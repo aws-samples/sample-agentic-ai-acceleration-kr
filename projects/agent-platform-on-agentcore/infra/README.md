@@ -11,8 +11,7 @@ Terraform 환경은 `envs/standalone` 하나다. 전체 스택을 `project` 접�
 (아래 1번의 경고 참고).
 
 AgentCore 런타임은 이 Terraform이 만들지 않는다. 인프라만 여기서 관리하고,
-런타임은 `agent-runtime/scripts/deploy.sh`(에이전트)와 `agentcore launch`
-(`mcp-apps-server`)가 `bap_*` 이름으로 배포한다.
+런타임은 `agent-runtime/scripts/deploy.sh` 가 `bap_*` 이름으로 배포한다.
 
 MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실행 역할 SigV4로
 게이트웨이를 호출하며, `deploy.sh`가 실행 역할에
