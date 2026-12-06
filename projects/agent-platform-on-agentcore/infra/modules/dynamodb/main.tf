@@ -255,3 +255,34 @@ resource "aws_dynamodb_table" "runs" {
     enabled        = true
   }
 }
+
+# One item per hosted app: its record, its versions and the revision the conditional
+# writes check. The server reads with GetItem and Scan only (no index, no Query), so
+# there is no secondary index. Created only with app hosting on.
+resource "aws_dynamodb_table" "apps" {
+  count                       = var.enable_apps_table ? 1 : 0
+  deletion_protection_enabled = !var.allow_destroy
+  point_in_time_recovery {
+    enabled = true
+  }
+  # Explicit, unlike the tables above, which rely on the default encryption at rest
+  # (AWS owned key). This one is encrypted under the AWS managed key for DynamoDB.
+  server_side_encryption {
+    enabled = true
+  }
+
+  name         = var.apps_table_name
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "app_id"
+
+  # Used tickets (`ticket#<id>` rows) carry `expires`; app records do not.
+  ttl {
+    attribute_name = "expires"
+    enabled        = true
+  }
+
+  attribute {
+    name = "app_id"
+    type = "S"
+  }
+}

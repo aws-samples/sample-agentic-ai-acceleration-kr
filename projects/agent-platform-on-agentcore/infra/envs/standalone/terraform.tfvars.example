@@ -100,3 +100,21 @@ web_search_backend = "agentcore"
 # registry_allow_self_approval = false   # default. true lets the registrant approve their own record
 # enable_waf                   = false   # default. true adds a WAF web ACL to the ALB (billed)
 # waf_rate_limit               = 2000    # requests per IP per five minutes
+
+# ── App hosting (static web bundles on CloudFront + S3) ─────────────────────
+# Off by default. Apps are served at <app>.<app_hosting_domain>, opened only to
+# people the platform lets in (docs/app-hosting.md). The domain must host nothing
+# else and must not be under the platform's host. The platform must be on https
+# (public_host + certificate_arn above).
+# With the domain's Route 53 zone in this account, these three lines are all:
+# enable_app_hosting          = true
+# app_hosting_domain          = "apps.example.com"
+# app_hosting_zone_id         = "Z..."             # certificate (us-east-1) and wildcard record are created here
+# Zone elsewhere: leave the zone id out, bring a certificate, create the DNS record yourself.
+# app_hosting_certificate_arn = "arn:aws:acm:us-east-1:<account>:certificate/<id>"
+# app_hosting_platform_url    = ""                # empty = https://<public_host>
+# app_hosting_session_seconds = 900               # 60-3600: how long a pass lasts before the browser quietly fetches a new one
+# app_hosting_signing_key_generation = 1          # raise by one to rotate the cookie-signing key
+# app_hosting_max_apps        = 20
+# app_hosting_max_apps_per_user = 3
+# app_hosting_self_approval   = false

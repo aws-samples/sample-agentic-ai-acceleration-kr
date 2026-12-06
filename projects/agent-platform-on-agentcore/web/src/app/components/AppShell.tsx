@@ -10,8 +10,9 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
-import { BarChart3, Building2, Settings } from "lucide-react";
+import { AppWindow, BarChart3, Building2, Settings } from "lucide-react";
 import { getConfig, saveConfig, StandaloneConfig } from "@/lib/config";
+import { getCapabilities } from "@/lib/capabilities";
 import { fetchNavVisibility, type MenuKey } from "@/lib/settings";
 import { ThreadList } from "@/app/components/ThreadList";
 import {
@@ -166,6 +167,8 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
   // read returns, so the sidebar never flashes a menu that then disappears —
   // the wrong way round would be worse. Admins are never filtered by it.
   const [hiddenMenus, setHiddenMenus] = useState<MenuKey[] | null>(null);
+  // The "앱" menu exists only where the server runs hosted apps.
+  const [appHostingEnabled, setAppHostingEnabled] = useState(false);
 
   // The thread list registers its refetch here so the chat can trigger it
   // through context. A ref keeps `revalidateThreads` stable, so handing it to
@@ -192,6 +195,21 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
     if (typeof window !== "undefined") {
       setNavCollapsed(localStorage.getItem(NAV_COLLAPSED_KEY) === "1");
     }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    getCapabilities()
+      .then((caps) => {
+        if (live) setAppHostingEnabled(caps.appHostingEnabled === true);
+      })
+      .catch(() => {
+        // Without the flag the menu stays hidden, which is the safe default.
+        if (live) setAppHostingEnabled(false);
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -230,6 +248,11 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
     { key: "knowledge", label: "Knowledge", icon: BookOpen, href: "/knowledge" },
     { key: "registry", label: "Registry", icon: Library, href: "/registry" },
     { key: "harness", label: "Agent Harness", icon: Blocks, href: "/harness" },
+    // Hosted apps: people publish their static web apps here. The server says
+    // whether this deployment has the feature; absent means off.
+    ...(appHostingEnabled
+      ? [{ key: "apps", label: "앱", icon: AppWindow, href: "/apps" }]
+      : []),
     {
       key: "insights",
       label: "Insights",

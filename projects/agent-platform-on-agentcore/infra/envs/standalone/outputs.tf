@@ -146,3 +146,38 @@ output "policy_engine_arn" {
 output "policy_engine_id" {
   value = var.enable_gateway_policy ? module.policy_engine[0].engine_id : ""
 }
+
+output "app_hosting_bucket" {
+  description = "Set this as APPS_BUCKET for local server runs. Empty when enable_app_hosting = false."
+  value       = var.enable_app_hosting ? module.app_hosting[0].bucket_name : ""
+}
+
+output "app_hosting_table" {
+  description = "Set this as APPS_TABLE for local server runs. Empty when enable_app_hosting = false."
+  value       = var.enable_app_hosting ? module.dynamodb.apps_table_name : ""
+}
+
+output "app_hosting_distribution_domain" {
+  description = "Point *.<app_hosting_domain> at this (unless app_hosting_zone_id made the record). Empty when app hosting is off."
+  value       = var.enable_app_hosting ? module.app_hosting[0].distribution_domain : ""
+}
+
+output "app_hosting_site_bucket" {
+  description = "Set this as APP_HOSTING_SITE_BUCKET for local server runs."
+  value       = var.enable_app_hosting ? module.app_hosting[0].site_bucket_name : ""
+}
+
+output "app_hosting_kvs_arn" {
+  description = "Set this as APP_HOSTING_KVS_ARN for local server runs."
+  value       = var.enable_app_hosting ? module.app_hosting[0].kvs_arn : ""
+}
+
+output "app_hosting_key_pair_id" {
+  description = "Set this as APP_HOSTING_KEY_PAIR_ID for local server runs."
+  value       = var.enable_app_hosting ? module.app_hosting[0].key_pair_id : ""
+}
+
+output "app_hosting_signing_secret_arn" {
+  description = "Set this as APP_HOSTING_SIGNING_SECRET_ARN for local server runs. The key stays in Secrets Manager."
+  value       = var.enable_app_hosting ? module.app_hosting[0].signing_secret_arn : ""
+}

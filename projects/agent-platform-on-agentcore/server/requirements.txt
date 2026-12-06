@@ -2,8 +2,9 @@ fastapi>=0.121.0
 uvicorn[standard]>=0.38.0
 pydantic>=2.12.0
 python-multipart>=0.0.20
-boto3>=1.43.51
-botocore>=1.43.51
+boto3>=1.44.19
+# [crt]: the CloudFront KeyValueStore data plane signs with SigV4A (app hosting).
+botocore[crt]>=1.44.19
 python-dotenv>=1.2.0
 pyyaml>=6.0
 strands-agents>=1.21.0

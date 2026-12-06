@@ -2,6 +2,7 @@
 from fastapi import APIRouter
 
 from core.config import ALLOWED_MODELS, HARNESS_EXECUTION_ROLE_ARN
+from core.dependencies import app_hosting_service
 from services.registry_service import registry_enabled
 
 router = APIRouter(prefix="/api/config", tags=["config"])
@@ -23,4 +24,6 @@ def get_config() -> dict:
         # operator's order. The server refuses any other, so the override popover
         # offers exactly this list. Empty = no model override is offered.
         "allowedModels": list(ALLOWED_MODELS),
+        # Whether the Apps menu exists at all in this deployment.
+        "appHostingEnabled": app_hosting_service.configured,
     }

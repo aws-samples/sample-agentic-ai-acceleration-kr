@@ -367,7 +367,7 @@ variable "hibernate" {
 }
 
 variable "allow_destroy" {
-  description = "Disable DynamoDB deletion protection before running destroy. Apply this first: `terraform apply -var allow_destroy=true`, then `terraform destroy`."
+  description = "Disable DynamoDB deletion protection (and let the app-hosting bundles bucket be emptied) before running destroy. Apply this first: `terraform apply -var allow_destroy=true`, then `terraform destroy`."
   type        = bool
   default     = false
 }
@@ -424,6 +424,104 @@ variable "guardrail_tier" {
   description = "Bedrock Guardrail safeguard tier. STANDARD evaluates Korean (CLASSIC: English, French, Spanish only) and is routed within the region's geography (us/eu/apac guardrail profile)."
   type        = string
   default     = "STANDARD"
+}
+
+# ── App hosting ──────────────────────────────────────────────────────────────
+# Static web bundles people upload, each served on its own host under a domain
+# of yours, behind the platform's sign-in. With the domain's Route 53 zone in
+# this account, two values are enough: app_hosting_domain and
+# app_hosting_zone_id (the certificate and the wildcard record are made for
+# you; the platform's address comes from public_host). Without the zone, bring
+# the certificate and create the DNS record yourself. See infra/README.md.
+
+variable "enable_app_hosting" {
+  description = "Host uploaded static web bundles behind the platform's sign-in. Needs app_hosting_domain and either app_hosting_zone_id or app_hosting_certificate_arn; the platform must be on https. Off leaves the plan unchanged."
+  type        = bool
+  default     = false
+}
+
+variable "app_hosting_domain" {
+  description = "Apps are served at <app>.<this domain>, e.g. apps.example.com. Use a domain that hosts nothing else: every app can set cookies for it."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.app_hosting_domain == "" || can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.app_hosting_domain))
+    error_message = "app_hosting_domain must be a lowercase host name such as apps.example.com (no scheme, no wildcard)."
+  }
+}
+
+variable "app_hosting_certificate_arn" {
+  description = "ACM certificate covering *.<app_hosting_domain>, in us-east-1 (CloudFront takes no other region). Empty = issue one through app_hosting_zone_id."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.app_hosting_certificate_arn == "" || can(regex("^arn:aws[a-z-]*:acm:us-east-1:", var.app_hosting_certificate_arn))
+    error_message = "app_hosting_certificate_arn must be an ACM certificate in us-east-1."
+  }
+}
+
+variable "app_hosting_platform_url" {
+  description = "Where people reach this platform, e.g. https://platform.example.com. An app sends the browser there to be let in. Empty = https://<public_host>."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.app_hosting_platform_url == "" || can(regex("^https://[^/]+/?$", var.app_hosting_platform_url))
+    error_message = "app_hosting_platform_url must be https://<host> with no path."
+  }
+}
+
+variable "app_hosting_zone_id" {
+  description = "Route 53 hosted zone holding app_hosting_domain. Set: the wildcard record and (without app_hosting_certificate_arn) the certificate are created there. Empty = bring a certificate and point *.<domain> at the app_hosting_distribution_domain output yourself."
+  type        = string
+  default     = ""
+}
+
+variable "app_hosting_session_seconds" {
+  description = "How long a pass to an app lasts (60-3600) before the browser quietly fetches a new one. Also the longest an already-open app stays open if revoking passes fails."
+  type        = number
+  default     = 900
+
+  validation {
+    condition     = var.app_hosting_session_seconds >= 60 && var.app_hosting_session_seconds <= 3600
+    error_message = "app_hosting_session_seconds must be between 60 and 3600."
+  }
+}
+
+variable "app_hosting_max_apps" {
+  description = "Most hosted apps the platform will hold at once."
+  type        = number
+  default     = 20
+
+  validation {
+    condition     = var.app_hosting_max_apps >= 1
+    error_message = "app_hosting_max_apps must be at least 1."
+  }
+}
+
+variable "app_hosting_max_apps_per_user" {
+  description = "Most hosted apps one person may own."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.app_hosting_max_apps_per_user >= 1
+    error_message = "app_hosting_max_apps_per_user must be at least 1."
+  }
+}
+
+variable "app_hosting_signing_key_generation" {
+  description = "Raise by one to rotate the key that signs app passes. Everyone is sent through the platform once."
+  type        = number
+  default     = 1
+}
+
+variable "app_hosting_self_approval" {
+  description = "Let the person who uploaded an app also approve it. false (default) means a second person must approve."
+  type        = bool
+  default     = false
 }
 
 variable "enable_waf" {

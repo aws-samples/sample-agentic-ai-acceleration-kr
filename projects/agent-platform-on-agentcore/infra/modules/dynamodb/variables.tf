@@ -43,3 +43,15 @@ variable "runs_table_name" {
   type        = string
   description = "Chat runs in flight, one lease row per thread (server/services/run_leases.py)."
 }
+
+variable "enable_apps_table" {
+  description = "Create the app hosting table (server/repositories/app_repository.py). A plain bool so the count is known at plan time."
+  type        = bool
+  default     = false
+}
+
+variable "apps_table_name" {
+  description = "App hosting records: one item per hosted app."
+  type        = string
+  default     = ""
+}
