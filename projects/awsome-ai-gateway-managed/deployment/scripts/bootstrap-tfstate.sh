@@ -38,18 +38,16 @@ echo "    lock table    : ${TFLOCK_TABLE}"
 echo ""
 echo "✓ AWS Account: ${ACCOUNT_ID}"
 
-# 1) S3 버킷 생성 (없을 때만)
-# head-bucket 의 exit code 만으로는 판단할 수 없다 — 실측(aws-cli 2.28.22):
-#   내 버킷=0, 남의 버킷=254(403), 없는 버킷=254(404) → 403 과 404 가 같은 코드다.
-# 옛 구현(`if aws s3api head-bucket ... 2>/dev/null`)은 403 을 "없음"으로 오판해
-# 남이 선점한 이름에 create-bucket 을 시도했고, 사용자에게는 원인과 무관한
-# BucketAlreadyExists 만 남았다. stderr 의 HTTP 코드를 보고 세 경우를 분리한다.
-HEAD_RC=0
-HEAD_ERR=$(aws s3api head-bucket --bucket "${TFSTATE_BUCKET}" 2>&1 >/dev/null) || HEAD_RC=$?
-if [ "${HEAD_RC}" -eq 0 ]; then
-    echo "✓ S3 bucket ${TFSTATE_BUCKET} 이미 존재"
-elif printf '%s' "${HEAD_ERR}" | grep -Eq '\(404\)|NoSuchBucket|Not Found'; then
-    echo "==> S3 bucket 생성: ${TFSTATE_BUCKET}"
+# 1) S3 버킷 생성 (없을 때만) — 이 계정 소유일 때만 사용
+# head-bucket 은 "읽을 수 있는" 버킷이면 소유자와 무관하게 200 을 준다. 버킷 이름이
+# 계정 ID 로 예측 가능하므로, 다른 계정이 같은 이름을 먼저 만들고 bucket policy 로 열어
+# 두면 예전 구현은 그것을 "이미 존재"로 보고 Terraform state 를 그 계정에 넘길 수 있었다.
+# --expected-bucket-owner 를 주면 S3 가 소유자를 확인해, 남의 버킷이면 403 을 준다.
+#
+# exit code 만으로는 403/404 를 구분할 수 없다 (aws-cli 2.28.22 실측: 둘 다 254) —
+# stderr 의 HTTP 코드로 나눈다. 403 은 "남의 버킷" 또는 "내 버킷인데 s3:ListBucket 권한 없음"
+# 두 경우가 있어서, create-bucket 응답(BucketAlreadyExists / BucketAlreadyOwnedByYou)으로 가른다.
+create_tfstate_bucket() {
     # LocationConstraint 를 거부하는 리전은 us-east-1 뿐이고, 나머지는 모두 요구한다.
     # CLI 가 --region 으로부터 자동 보완하지 않는다 — 실측: ap-northeast-2 에서 생략하면
     # IllegalLocationConstraintException, us-east-1 에서 지정하면 InvalidLocationConstraint.
@@ -61,29 +59,63 @@ elif printf '%s' "${HEAD_ERR}" | grep -Eq '\(404\)|NoSuchBucket|Not Found'; then
             --region "${AWS_REGION}" \
             --create-bucket-configuration LocationConstraint="${AWS_REGION}"
     fi
-elif printf '%s' "${HEAD_ERR}" | grep -Eq '\(403\)|AccessDenied|Forbidden'; then
-    echo "❌ S3 bucket ${TFSTATE_BUCKET} 는 이미 존재하지만 이 계정(${ACCOUNT_ID}) 으로 접근할 수 없습니다 (403)."
-    echo "   S3 버킷 이름은 전역 고유이므로 다른 계정이 선점한 이름일 수 있습니다."
-    echo "   남의 버킷에 versioning/암호화/lifecycle 을 덮어쓰지 않기 위해 여기서 중단합니다."
-    echo "   해결: 전역 고유한 이름을 지정해 다시 실행 —"
-    echo "     TFSTATE_BUCKET=llm-gateway-vanilla-tfstate-${ACCOUNT_ID} ./scripts/bootstrap-tfstate.sh"
-    echo "   (내 계정 소유인데도 403 이면 s3:ListBucket/HeadBucket 권한부터 확인)"
+}
+
+refuse_foreign_bucket() {
+    echo "❌ S3 bucket ${TFSTATE_BUCKET} 는 다른 AWS 계정 소유입니다 (이 계정: ${ACCOUNT_ID})."
+    echo "   S3 버킷 이름은 전역 고유이므로 다른 계정이 이 이름을 먼저 만들었을 수 있습니다."
+    echo "   Terraform state 를 남의 버킷에 쓰지 않도록 여기서 중단합니다."
+    echo "   해결: 전역 고유한 다른 이름을 지정해 다시 실행 —"
+    echo "     TFSTATE_BUCKET=llm-gateway-vanilla-tfstate-${ACCOUNT_ID}-<임의 접미사> ./scripts/bootstrap-tfstate.sh"
     exit 1
+}
+
+HEAD_RC=0
+HEAD_ERR=$(aws s3api head-bucket --bucket "${TFSTATE_BUCKET}" \
+    --expected-bucket-owner "${ACCOUNT_ID}" 2>&1 >/dev/null) || HEAD_RC=$?
+if [ "${HEAD_RC}" -eq 0 ]; then
+    echo "✓ S3 bucket ${TFSTATE_BUCKET} 이미 존재 (이 계정 소유 확인)"
+elif printf '%s' "${HEAD_ERR}" | grep -Eq '\(404\)|NoSuchBucket|Not Found'; then
+    echo "==> S3 bucket 생성: ${TFSTATE_BUCKET}"
+    # head-bucket 과 create-bucket 사이에 남이 이름을 가져가면 BucketAlreadyExists 로
+    # 실패하고 set -e 로 중단된다 — 남의 버킷을 쓰는 일은 없다.
+    CREATE_ERR=$(create_tfstate_bucket 2>&1 >/dev/null) || {
+        printf '%s' "${CREATE_ERR}" | grep -q 'BucketAlreadyExists' && refuse_foreign_bucket
+        echo "❌ S3 bucket 생성 실패: ${CREATE_ERR}"
+        exit 1
+    }
+elif printf '%s' "${HEAD_ERR}" | grep -Eq '\(403\)|AccessDenied|Forbidden'; then
+    CREATE_RC=0
+    CREATE_ERR=$(create_tfstate_bucket 2>&1 >/dev/null) || CREATE_RC=$?
+    if [ "${CREATE_RC}" -eq 0 ] || printf '%s' "${CREATE_ERR}" | grep -q 'BucketAlreadyOwnedByYou'; then
+        # us-east-1 은 이미 내 소유인 버킷에 create-bucket 하면 성공(200)으로 답한다.
+        echo "✓ S3 bucket ${TFSTATE_BUCKET} 이미 존재 (이 계정 소유 — s3:ListBucket 권한은 없음)"
+    elif printf '%s' "${CREATE_ERR}" | grep -q 'BucketAlreadyExists'; then
+        refuse_foreign_bucket
+    else
+        echo "❌ S3 bucket ${TFSTATE_BUCKET} 소유자를 확인할 수 없습니다."
+        echo "   head-bucket: ${HEAD_ERR}"
+        echo "   create-bucket: ${CREATE_ERR}"
+        exit 1
+    fi
 else
     echo "❌ S3 bucket ${TFSTATE_BUCKET} 상태를 판별할 수 없습니다 (head-bucket rc=${HEAD_RC})."
     echo "   ${HEAD_ERR}"
     exit 1
 fi
 
+# 아래의 모든 설정 호출에도 소유자를 붙인다 — 확인 이후 버킷이 바뀌었으면 S3 가 거부한다.
 # 2) Versioning (이전 state 복원용)
 aws s3api put-bucket-versioning \
     --bucket "${TFSTATE_BUCKET}" \
+    --expected-bucket-owner "${ACCOUNT_ID}" \
     --versioning-configuration Status=Enabled
 echo "✓ Versioning 활성화"
 
 # 3) Server-side 암호화
 aws s3api put-bucket-encryption \
     --bucket "${TFSTATE_BUCKET}" \
+    --expected-bucket-owner "${ACCOUNT_ID}" \
     --server-side-encryption-configuration '{
       "Rules": [{
         "ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"},
@@ -95,6 +127,7 @@ echo "✓ SSE-S3 암호화 설정"
 # 4) Public access 완전 차단
 aws s3api put-public-access-block \
     --bucket "${TFSTATE_BUCKET}" \
+    --expected-bucket-owner "${ACCOUNT_ID}" \
     --public-access-block-configuration \
         "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
 echo "✓ Public access 차단"
@@ -102,6 +135,7 @@ echo "✓ Public access 차단"
 # 5) Lifecycle — 오래된 버전 정리
 aws s3api put-bucket-lifecycle-configuration \
     --bucket "${TFSTATE_BUCKET}" \
+    --expected-bucket-owner "${ACCOUNT_ID}" \
     --lifecycle-configuration '{
       "Rules": [{
         "ID": "expire-old-versions",
