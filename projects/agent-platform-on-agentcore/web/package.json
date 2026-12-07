@@ -34,7 +34,7 @@
     "docx-preview": "^0.3.7",
     "lucide-react": "^0.539.0",
     "mermaid": "^11.16.0",
-    "next": "16.2.10",
+    "next": "16.4.5",
     "nuqs": "^2.4.1",
     "pdfjs-dist": "^4.10.38",
     "pptx-preview": "^1.0.7",
@@ -72,5 +72,9 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.37.0"
   },
-  "packageManager": "yarn@1.22.22"
+  "packageManager": "yarn@1.22.22",
+  "resolutions": {
+    "postcss-selector-parser": "6.1.5",
+    "prismjs": "1.30.0"
+  }
 }
