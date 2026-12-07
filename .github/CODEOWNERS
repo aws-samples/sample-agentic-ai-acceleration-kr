@@ -1,0 +1,11 @@
+# Owners are requested as reviewers automatically on every PR that touches their
+# project, including Dependabot PRs. Later lines take precedence over earlier ones.
+# An owner must have write access to the repository.
+
+/projects/awsome-ai-gateway/            @ren-ai-ssance @gonsoomoon-ml
+/projects/awsome-ai-gateway-managed/    @ren-ai-ssance @gonsoomoon-ml
+/projects/agentic-text-to-sql-on-aws/   @saygenie
+/projects/agent-platform-on-agentcore/  @hi-space
+/projects/agentops-kit/                 @hi-space @hsr87
+/projects/claude-code-to-agentcore/     @hsr87
+/projects/knowledge-graph-agent-on-aws/ @cdanielsoh
