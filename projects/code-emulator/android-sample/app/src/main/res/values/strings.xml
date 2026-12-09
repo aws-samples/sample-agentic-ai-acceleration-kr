@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Android Sample</string>
+    <string name="count_zero">Count: 0</string>
+    <string name="count_format">Count: %1$d</string>
+    <string name="increment">Increment</string>
+</resources>

@@ -1,0 +1,8 @@
+.lab_data/
+__pycache__/
+.pytest_cache/
+.venv/
+android-sample/build/
+android-sample/app/build/
+android-sample/.gradle/
+android-sample/local.properties
