@@ -9,6 +9,12 @@ capacity provider를 `cpuOptions.nestedVirtualization=ENABLED`로 만들면 그 
 - 같은 `runtimeSessionId`로 호출한 빌더 런타임이 같은 인스턴스와 세션 볼륨(`/mnt/work`)을 공유해 Gradle 빌드 결과(APK)를 에뮬레이터에 넘기기
 - 한 인스턴스에서 에뮬레이터 두 대 실행
 
+## 데모 영상
+
+[![Testing Android Apps on AWS AgentCore](https://img.youtube.com/vi/DAwixUrpgR4/hqdefault.jpg)](https://www.youtube.com/watch?v=DAwixUrpgR4)
+
+AgentCore Runtime Instances에서 Android 에뮬레이터로 앱을 테스트하는 과정을 보여 줍니다([YouTube](https://www.youtube.com/watch?v=DAwixUrpgR4)).
+
 ## 구성
 
 ```
