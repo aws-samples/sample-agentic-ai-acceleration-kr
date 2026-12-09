@@ -23,6 +23,7 @@ import {
   FALLBACK_FRAME_HEIGHT,
   MAX_FRAME_VIEWPORT_RATIO,
   clampFrameHeight,
+  isStandInResult,
   messageText,
   parsePartialJson,
 } from "@/lib/mcp-apps/frame";
@@ -112,7 +113,10 @@ interface McpAppViewProps {
   toolResult?: unknown;
   /** 사용자가 스트림을 끊어 이 툴 호출이 취소됐다. */
   toolCancelled?: boolean;
-  /** 앱이 ui/message로 대화에 넣는 텍스트. true면 들어갔다. 없으면 호스트가 거부한다. */
+  /**
+   * 앱이 ui/message로 보낸 텍스트. 대화에 바로 보내지 않고 입력창에 넣는다 — 사용자가 직접
+   * 전송한다. true면 입력창에 들어갔다. 없으면 호스트가 거부한다.
+   */
   onAppMessage?: (text: string) => boolean;
   /** 앱이 ui/update-model-context로 보내는 보조 컨텍스트. 매번 덮어쓴다. */
   onModelContext?: (context: Record<string, unknown>) => void;
@@ -151,6 +155,9 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
   const [sandboxOrigin, setSandboxOrigin] = useState<string | null>(null);
   const htmlRef = useRef<string | null>(null);
   const permissionsRef = useRef<string>("");
+  // 같은 값을 바깥 iframe 의 `allow` 에도 쓴다. 권한은 프레임마다 위임해야 해서, 안쪽
+  // 프레임에만 주면 브라우저가 바깥에서 막는다 (Excalidraw·draw.io 의 clipboard-write).
+  const [allow, setAllow] = useState("");
   // hostContext.toolInfo 에 넣을 툴 정의. 릴레이에서 비동기로 오므로 늦으면 갱신으로 보낸다.
   const toolInfoRef = useRef<Record<string, unknown> | null>(null);
   // 폴백 fetch가 한 번만 돌게 하는 표시와, 그때 쓸 최신 인자.
@@ -254,6 +261,7 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
         permissionsRef.current = buildAllowAttribute(
           uiMeta.permissions as Record<string, unknown> | undefined,
         );
+        setAllow(permissionsRef.current);
         setPrefersBorder(uiMeta.prefersBorder === true);
         setCsp(encodeURIComponent(JSON.stringify(uiMeta.csp ?? {})));
       })
@@ -318,7 +326,12 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
       {
         openLinks: {},
         serverTools: {},
+        serverResources: {},
         logging: {},
+        // 아래 핸들러가 받는 것만 선언한다. 선언이 없으면 앱은 통로가 없다고 보고
+        // 쓰지 않는다 (draw.io 가 "model-context no channel" 을 남겼다).
+        message: { text: {} },
+        updateModelContext: { text: {}, structuredContent: {} },
       },
       {
         hostContext: readHostContext(),
@@ -356,12 +369,16 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
       if (url.protocol !== "https:" && url.protocol !== "http:") {
         throw new Error("http(s) URL만 열 수 있습니다.");
       }
+      // 앱이 보낸 링크는 목적지를 사용자가 확인한 뒤에만 연다.
+      if (!window.confirm(`다음 사이트를 새 탭에서 열까요?\n${url.host}`)) {
+        throw new Error("사용자가 링크 열기를 취소했습니다.");
+      }
       window.open(url.href, "_blank", "noopener,noreferrer");
       return {};
     };
 
-    // onmessage — 앱이 대화에 메시지를 넣는다 (규격 SHOULD). 호스트가 받을 수 없는
-    // 상태(응답 중)면 isError 로 알린다 — 예외로 던지면 앱이 원인을 구분하지 못한다.
+    // onmessage — 앱이 메시지를 입력창에 넣는다 (규격 SHOULD). 전송은 사용자가 한다.
+    // 호스트가 받을 수 없는 상태(응답 중)면 isError 로 알린다 — 예외로 던지면 앱이 원인을 구분하지 못한다.
     bridge.onmessage = async (params: any) => {
       const handler = onAppMessageRef.current;
       if (!handler) throw new Error("이 호스트는 앱 메시지를 지원하지 않습니다.");
@@ -395,6 +412,10 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
       // 출처는 스킴+호스트+포트까지 비교한다 (경로 제외).
       const expectedOrigin = new URL(sandboxOrigin).origin;
       if (event.origin !== expectedOrigin) return;
+      // 이 View 의 프레임이 보낸 것만 받는다. 샌드박스 출처는 앱마다 같아서, 출처만
+      // 보면 한 대화의 다른 앱이 준비됐을 때 이 프레임에도 HTML 을 한 번 더 써서
+      // 깨뜨린다 (draw.io 다음에 Excalidraw 를 띄워 실측).
+      if (event.source !== frame.contentWindow) return;
       if (event.data?.method === "ui/notifications/sandbox-proxy-ready") {
         frame.contentWindow?.postMessage(
           {
@@ -506,12 +527,15 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
     flushRef.current?.();
   }, [toolInput, toolStatus]);
 
+  // 스트림이 실제 결과를 실었을 때만 쓴다. 안내문이면 아래 폴백이 가져온다.
+  const streamedResult = isStandInResult(toolResult) ? undefined : toolResult;
+
   useEffect(() => {
-    if (toolResult !== undefined) {
-      pendingRef.current.result = asCallToolResult(toolResult);
+    if (streamedResult !== undefined) {
+      pendingRef.current.result = asCallToolResult(streamedResult);
       flushRef.current?.();
     }
-  }, [toolResult]);
+  }, [streamedResult]);
 
   // 사용자가 스트림을 끊었다 → 결과 대신 `tool-cancelled`. 폴백 fetch 도 하지 않는다:
   // 취소한 툴을 호스트가 몰래 다시 실행하는 것이 되기 때문이다.
@@ -523,7 +547,8 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
   }, [toolCancelled, toolResult]);
 
   /**
-   * 스트림이 툴 결과를 주지 않을 때 호스트가 직접 가져온다.
+   * 스트림이 툴 결과를 주지 않을 때 호스트가 직접 가져온다. harness 가 큰 결과 대신
+   * 안내문을 실은 경우(`isStandInResult`)도 여기로 온다.
    *
    * 규격은 호스트가 `ui/notifications/tool-result`를 보내야 한다고 정하는데, Strands
    * 런타임의 스트림에는 툴 결과가 아예 없다 — 실측한 이벤트 종류는 messageStart /
@@ -539,7 +564,7 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
    * 스트림이 결과를 싣게 되면 위 effect가 먼저 채우고 이 경로는 건너뛴다.
    */
   useEffect(() => {
-    if (toolResult !== undefined || toolCancelled) return;
+    if (streamedResult !== undefined || toolCancelled) return;
     if (!recordId || !toolName) return;
     if (toolStatus === "pending") return;
     // 한 앱 인스턴스당 한 번만 가져온다. `toolInput`은 객체라 렌더마다 신원이 바뀌고,
@@ -568,7 +593,7 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
       // (React 개발 모드의 이중 마운트가 정확히 이 경로를 밟는다).
       fetchedResultRef.current = false;
     };
-  }, [recordId, toolName, toolResult, toolStatus, toolCancelled]);
+  }, [recordId, toolName, streamedResult, toolStatus, toolCancelled]);
 
   if (error) {
     return (
@@ -601,6 +626,7 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
         title={`MCP App: ${toolName}`}
         src={`${sandboxOrigin}/sandbox?csp=${csp}`}
         sandbox="allow-scripts allow-same-origin"
+        allow={allow || undefined}
         style={{ width: "100%", height: "100%", border: "none" }}
       />
     </div>

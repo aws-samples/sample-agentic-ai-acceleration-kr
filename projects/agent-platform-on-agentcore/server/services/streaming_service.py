@@ -21,7 +21,7 @@ from services.registry_service import (
 )
 from services.thread_service import ThreadService, ThreadForbidden
 from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
-from services.agent_access import bind_execution, is_record_verdict
+from services.agent_access import bind_execution, deployed_id_usable, is_record_verdict
 from services.policy_denial import is_policy_denial, resolve_turn_team
 from core.auth import AuthUser
 from agents.agentcore_client import AgentCoreClient
@@ -434,6 +434,45 @@ class StreamingService:
         # were discarded. None means the usage table is unconfigured, which the
         # stream must not care about.
         self.usage_service = usage_service
+
+    def _remember_app(self, thread_id: str, app: Dict[str, Any]) -> None:
+        """Keep an app mount with the thread, so a reopened conversation shows it.
+
+        The mount signal lives only in the stream, and a thread read back from
+        storage had its tool calls but no apps (measured 2026-12-06 with draw.io and
+        Excalidraw). The browser already renders whatever `values.mcpApps` holds,
+        in the shape it builds from the live signal, so that is what is stored. One
+        entry per tool call: a replayed or repeated signal replaces its own.
+
+        Never raises: losing the restore must not cost the turn.
+        """
+        tool_call_id = app.get("toolCallId")
+        if not tool_call_id:
+            return
+        entry = {
+            key: app.get(key)
+            for key in ("recordId", "toolCallId", "toolName", "resourceUri", "messageId")
+        }
+        try:
+            thread = self.thread_service.get_thread(thread_id)
+            if not thread:
+                return
+            stored = thread.values.get("mcpApps")
+            apps = [
+                a
+                for a in (stored if isinstance(stored, list) else [])
+                if isinstance(a, dict) and a.get("toolCallId") != tool_call_id
+            ]
+            apps.append(entry)
+            thread.values["mcpApps"] = apps
+            self.thread_service.repository.update(thread_id, thread)
+        except Exception:
+            logger.warning(
+                "Could not store the app of tool call %s on thread %s",
+                tool_call_id,
+                thread_id,
+                exc_info=True,
+            )
 
     def _resolve_app_record(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """앱 마운트 신호에 그 앱을 제공하는 MCP 레코드 id를 채운다.
@@ -884,10 +923,16 @@ class StreamingService:
         records cannot exist at all — local runtimes are addressed by ARN alone
         there, and that path must keep working.
         """
-        # A deployed-resource fallback agent has no registry record to check; its
-        # ARN binding is the authorisation. Recognised by the synthetic id prefix.
+        # A deployed-resource fallback agent has no registry record to check.
+        # That is only acceptable where the fallback is what the listing serves
+        # (registry off or unreachable, or the default runtime): on a working
+        # registry the prefix would otherwise let any READY harness skip review.
         if record_id.startswith("deployed:"):
-            return
+            if deployed_id_usable(record_id, self.registry_service):
+                return
+            raise AgentNotApproved(
+                f"Agent {name or record_id} is not registered; it cannot be used until it is approved"
+            )
         try:
             # The approved revision when one exists, even if the latest revision
             # is a DRAFT opened by an edit — AWS keeps serving the approved one
@@ -1514,6 +1559,9 @@ class StreamingService:
                         signalled_tool_calls.add(
                             event["event"]["mcpApp"].get("toolCallId")
                         )
+                        await _off_loop(
+                            self._remember_app, thread_id, event["event"]["mcpApp"]
+                        )
 
                     # Strands Agent format: {"event": {"messageStart": {...}, ...}}
                     # Yield event as SSE immediately (non-blocking) - don't delay streaming!
@@ -1540,6 +1588,9 @@ class StreamingService:
                     if app_signal:
                         signalled_tool_calls.add(
                             app_signal["event"]["mcpApp"]["toolCallId"]
+                        )
+                        await _off_loop(
+                            self._remember_app, thread_id, app_signal["event"]["mcpApp"]
                         )
                         yield f"data: {json.dumps(app_signal, default=str)}\n\n"
 

@@ -103,3 +103,36 @@ def test_a_name_that_exists_nowhere_is_still_not_found(session):
         relay_for().call_app_tool_checked("apps", "gw___nope", {})
 
     assert session.called == []
+
+
+class NamedRegistry:
+    """레코드 이름이 `status` 인 레지스트리 — harness 가 툴에 붙이는 접두사다."""
+
+    def get_record(self, record_id):
+        return type("Detail", (), {"name": "status"})()
+
+
+def named_relay():
+    relay = McpAppsRelay(registry=NamedRegistry())
+    relay.resolve_endpoint = lambda record_id: "https://mcp.example/apps/mcp"
+    return relay
+
+
+def test_a_remote_mcp_prefixed_name_reaches_the_server_tool(session):
+    """harness 의 원격 MCP 도구는 `<레코드 이름>_<tool>` 로 부른다 (Excalidraw, draw.io 실측)."""
+    named_relay().call_app_tool_checked("apps", "status_get_platform_status", {})
+
+    assert session.called == [("get_platform_status", {})]
+
+
+def test_a_remote_mcp_prefix_does_not_open_a_model_only_tool(session):
+    with pytest.raises(PermissionError):
+        named_relay().call_app_tool_checked("apps", "status_secret_status", {})
+
+
+def test_another_prefix_is_not_this_servers_tool(session):
+    """접두사가 이 레코드의 이름이 아니면 끝이 같아도 찾지 않는다."""
+    with pytest.raises(ValueError):
+        named_relay().call_app_tool_checked("apps", "other_get_platform_status", {})
+
+    assert session.called == []

@@ -343,3 +343,24 @@ def test_existing_role_outside_platform_path_is_refused():
     with pytest.raises(ProvisionError):
         provisioner(iam=iam).deprovision(team())
     assert "bap-harness-fin-ops" in iam.roles  # left alone
+
+
+def test_refresh_rewrites_ready_platform_roles_only_and_reports_failures():
+    class FailingIam(Iam):
+        def put_role_policy(self, RoleName, PolicyName, PolicyDocument):
+            if RoleName.endswith("-bad"):
+                raise err("AccessDenied")
+            return super().put_role_policy(RoleName, PolicyName, PolicyDocument)
+
+    iam = FailingIam()
+    p = provisioner(iam=iam)
+    arn = "arn:aws:iam::123456789012:role/bap/teams/x"
+    failed = p.refresh_role_policies([
+        team(name="ok", execution_role_arn=arn, status="ready"),
+        team(name="bad", execution_role_arn=arn, status="ready"),
+        team(name="pending", execution_role_arn=arn),
+        team(name="external", execution_role_arn=arn, status="ready", managed_by="terraform"),
+        team(name="roleless", status="ready"),
+    ])
+    assert failed == ["bad"]
+    assert list(iam.inline) == [role_name("bap", "ok")]

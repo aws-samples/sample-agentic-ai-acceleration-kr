@@ -5,11 +5,17 @@ The gateway invokes this function once per tool call. The tool name arrives in
 the `bedrockAgentCoreToolName` client context (prefixed with the target name),
 and the tool arguments are the event body.
 """
+import functools
 import hashlib
+import http.client
+import ipaddress
 import json
 import logging
 import re
+import socket
+import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from html.parser import HTMLParser
@@ -20,6 +26,21 @@ logger.setLevel(logging.INFO)
 
 HTTP_TIMEOUT_SECONDS = 20
 MAX_PAGE_CHARS = 20000
+MAX_BODY_BYTES = 2_000_000
+# Redirects are followed by hand so every hop is checked; this bounds the chain.
+MAX_REDIRECTS = 3
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+
+def _tls_context():
+    """Certificate-verifying context; the default still accepts TLS 1.0 and
+    1.1 on older runtimes, so the floor is set here."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+_TLS = _tls_context()
 
 
 def _current_time(args):
@@ -115,25 +136,141 @@ class _TextExtractor(HTMLParser):
                 self.parts.append(text)
 
 
+class _FetchError(Exception):
+    """A URL that must not be fetched. The message is returned to the caller."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Stops urllib following redirects itself, so _fetch_url sees each hop."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connects to the address that was checked, not to whatever the name
+    resolves to a moment later (DNS rebinding). Host header stays the name."""
+
+    def __init__(self, *args, pinned, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pinned = pinned
+
+    def connect(self):
+        self.sock = socket.create_connection((self._pinned, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """As above; the certificate is still verified against the host name."""
+
+    def __init__(self, *args, pinned, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._pinned = pinned
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned, self.port), self.timeout)
+        self.sock = _TLS.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    def __init__(self, pinned):
+        urllib.request.HTTPSHandler.__init__(self, context=_TLS)
+        self._pinned = pinned
+
+    def http_open(self, req):
+        return self.do_open(functools.partial(_PinnedHTTPConnection, pinned=self._pinned), req)
+
+    def https_open(self, req):
+        return self.do_open(functools.partial(_PinnedHTTPSConnection, pinned=self._pinned), req)
+
+
+def _is_blocked_address(ip):
+    """True for any address a fetch from inside this Lambda must not reach.
+
+    The explicit list covers the usual SSRF targets (the instance metadata
+    service is link-local; VPC addresses are private). `is_global` is the
+    catch-all for ranges the list does not name, such as the shared address
+    space 100.64.0.0/10.
+    """
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or not ip.is_global
+    )
+
+
+def _ensure_public_url(url):
+    """Raise _FetchError unless url is http(s) and every address its host
+    resolves to is public. Returns one of those addresses to connect to."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise _FetchError("only http and https URLs can be fetched")
+    host = parts.hostname
+    if not host:
+        raise _FetchError("the URL has no host")
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        raise _FetchError("the URL has an invalid port")
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise _FetchError(f"could not resolve {host}")
+    if not infos:
+        raise _FetchError(f"could not resolve {host}")
+    for info in infos:
+        # IPv6 results can carry a zone id ("fe80::1%eth0"); drop it before parsing.
+        address = info[4][0].split("%")[0]
+        if _is_blocked_address(ipaddress.ip_address(address)):
+            raise _FetchError(f"{host} resolves to a non-public address")
+    return infos[0][4][0].split("%")[0]
+
+
+def _get_following_redirects(url):
+    """GET url, checking each hop. Returns (final_url, headers, body bytes)."""
+    for _hop in range(MAX_REDIRECTS + 1):
+        # A fresh opener per hop, bound to the address just checked: urllib
+        # would otherwise resolve the name a second time when it connects.
+        opener = urllib.request.build_opener(_NoRedirect, _PinnedHandler(_ensure_public_url(url)))
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "bap-tools/1.0"},
+        )
+        try:
+            with opener.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+                return url, response.headers, response.read(MAX_BODY_BYTES)
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location") if exc.headers else None
+            if exc.code in _REDIRECT_CODES and location:
+                # Relative Location values resolve against the hop that sent them.
+                url = urllib.parse.urljoin(url, location)
+                continue
+            raise
+    raise _FetchError(f"more than {MAX_REDIRECTS} redirects")
+
+
 def _fetch_url(args):
     url = (args.get("url") or "").strip()
     if not re.match(r"^https?://", url):
         return {"error": "'url' must be an absolute http(s) URL."}
 
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "bap-tools/1.0"},
-    )
-
     try:
-        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-            content_type = response.headers.get("Content-Type", "")
-            charset = response.headers.get_content_charset() or "utf-8"
-            raw = response.read(2_000_000)
+        final_url, headers, raw = _get_following_redirects(url)
+    except _FetchError as exc:
+        return {"error": f"Refusing to fetch {url}: {exc}"}
     except urllib.error.HTTPError as exc:
         return {"error": f"Fetch failed ({exc.code}) for {url}"}
     except Exception as exc:
         return {"error": f"Fetch failed: {exc}"}
+
+    url = final_url
+    content_type = headers.get("Content-Type", "")
+    charset = headers.get_content_charset() or "utf-8"
 
     decoded = raw.decode(charset, errors="replace")
 

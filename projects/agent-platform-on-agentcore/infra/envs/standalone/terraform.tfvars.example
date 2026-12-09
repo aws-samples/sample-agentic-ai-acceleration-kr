@@ -17,8 +17,9 @@ web_search_backend = "agentcore"
 # one from the registry.
 # agent_runtime_arn = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/..."
 
-# Approve registry records on creation. false forces DRAFT → request → admin approval.
-# registry_auto_approval = true
+# Approve registry records on creation. The default is false: records start as DRAFT
+# and an admin approves them. Set true only if every publisher is trusted.
+# registry_auto_approval = false
 
 # 0 parks both ECS services without destroying the environment.
 # desired_count = 1
@@ -37,11 +38,11 @@ web_search_backend = "agentcore"
 # enable_model_cost_aip = false
 
 # MCP servers on AgentCore Runtime to attach to the MCP gateway (target name =>
-# runtime ARN). Set after deploying mcp-apps-server; see DEPLOYMENT.md.
-# runtime_mcp_servers = { "platform-status" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/bap_platform_status-..." }
+# runtime ARN). See DEPLOYMENT.md.
+# runtime_mcp_servers = { "my-server" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/my_server-..." }
 
 # ── Network / TLS ────────────────────────────────────────────────────────────
-# Restrict who can reach the ALB (80/8081, and 443/8443 with TLS). Default open.
+# Restrict who can reach the ALB (80 and 8081 without TLS; 443 and 8443 with TLS). Default open.
 # alb_ingress_cidrs = ["203.0.113.0/24"]
 
 # Terminate TLS on the ALB. Name an ACM certificate in this region and the DNS
@@ -83,8 +84,8 @@ web_search_backend = "agentcore"
 # gateway. Teams (Cognito group, execution role, Cedar permits) are created on
 # the Organization page (/org), not here. The engine uses the hashicorp/time
 # provider: an existing checkout must run `terraform init` once before `plan`.
-# enable_gateway_policy = true
-# policy_mode           = "LOG_ONLY"   # ENFORCE denies; LOG_ONLY only records
+# enable_gateway_policy = true         # default. false = no engine; team tool lists are then not enforced
+# policy_mode           = "ENFORCE"    # default: denies. "LOG_ONLY" only records, for a dry run
 # Roles that call the gateway but are not <project>-agent-runtime (e.g. a runtime
 # deployed with the toolkit's AmazonBedrockAgentCoreSDKRuntime-* role). Under
 # ENFORCE a caller without a permit sees no tools at all.
@@ -93,3 +94,27 @@ web_search_backend = "agentcore"
 # demo_tools = true
 # Teams (made on /org) whose role may approve_expense below the amount cap.
 # demo_expense_teams = ["finance"]
+
+# ── Guardrail, approval, WAF ─────────────────────────────────────────────────
+# harness_guardrail            = true    # default. The stack's Bedrock Guardrail on every harness model call
+# registry_allow_self_approval = false   # default. true lets the registrant approve their own record
+# enable_waf                   = false   # default. true adds a WAF web ACL to the ALB (billed)
+# waf_rate_limit               = 2000    # requests per IP per five minutes
+
+# ── App hosting (static web bundles on CloudFront + S3) ─────────────────────
+# Off by default. Apps are served at <app>.<app_hosting_domain>, opened only to
+# people the platform lets in (docs/app-hosting.md). The domain must host nothing
+# else and must not be under the platform's host. The platform must be on https
+# (public_host + certificate_arn above).
+# With the domain's Route 53 zone in this account, these three lines are all:
+# enable_app_hosting          = true
+# app_hosting_domain          = "apps.example.com"
+# app_hosting_zone_id         = "Z..."             # certificate (us-east-1) and wildcard record are created here
+# Zone elsewhere: leave the zone id out, bring a certificate, create the DNS record yourself.
+# app_hosting_certificate_arn = "arn:aws:acm:us-east-1:<account>:certificate/<id>"
+# app_hosting_platform_url    = ""                # empty = https://<public_host>
+# app_hosting_session_seconds = 900               # 60-3600: how long a pass lasts before the browser quietly fetches a new one
+# app_hosting_signing_key_generation = 1          # raise by one to rotate the cookie-signing key
+# app_hosting_max_apps        = 20
+# app_hosting_max_apps_per_user = 3
+# app_hosting_self_approval   = false

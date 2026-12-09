@@ -5,9 +5,11 @@ resources/read 경로만 raw MCP SDK를 쓴다.
 """
 import base64
 import logging
+import re
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 import anyio
 from mcp.client.session import SUPPORTED_PROTOCOL_VERSIONS
@@ -106,13 +108,35 @@ AGENTCORE_HOST_SUFFIX = ".amazonaws.com"
 AGENTCORE_SERVICE = "bedrock-agentcore"
 
 
+def _host_and_path(url: str) -> tuple:
+    """(lowercased host, path) of an https URL, or ("", "") for anything else.
+
+    The signing gate must read the *host*: a substring test on the whole URL
+    also matched `https://attacker.example/.gateway.bedrock-agentcore.us-west-2
+    .amazonaws.com/mcp`, and the request to that host then carried this task's
+    access key id and session token in its SigV4 headers.
+    """
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return "", ""
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return "", ""
+    return (parsed.hostname or "").lower(), parsed.path or ""
+
+
+_RUNTIME_HOST = re.compile(r"^bedrock-agentcore\.[a-z0-9-]+\.amazonaws\.com$")
+_GATEWAY_HOST = re.compile(r"^[a-z0-9-]+\.gateway\.bedrock-agentcore\.[a-z0-9-]+\.amazonaws\.com$")
+
+
 def _is_agentcore_runtime_url(url: str) -> bool:
     """AgentCore Runtime의 MCP 엔드포인트인가.
 
     형식: https://bedrock-agentcore.{region}.amazonaws.com/runtimes/{arn}/invocations
     이 엔드포인트는 SigV4를 요구하므로 서명 없이는 403이 된다.
     """
-    return AGENTCORE_SERVICE in url and "/runtimes/" in url and AGENTCORE_HOST_SUFFIX in url
+    host, path = _host_and_path(url)
+    return bool(_RUNTIME_HOST.match(host)) and path.startswith("/runtimes/")
 
 
 def _is_agentcore_gateway_url(url: str) -> bool:
@@ -125,12 +149,14 @@ def _is_agentcore_gateway_url(url: str) -> bool:
     게이트웨이도 같은 모양이라 여기서는 구분할 수 없다. 그쪽은 서명을 무시하고
     Authorization 헤더를 보므로, 서명을 붙여도 실패 이유가 달라지지 않는다.
     """
-    return f".gateway.{AGENTCORE_SERVICE}." in url and AGENTCORE_HOST_SUFFIX in url
+    host, _ = _host_and_path(url)
+    return bool(_GATEWAY_HOST.match(host))
 
 
 def _signing_region(url: str) -> str:
     """서명에 쓸 리전을 엔드포인트 호스트에서 뽑는다."""
-    return url.split(f"{AGENTCORE_SERVICE}.", 1)[1].split(".", 1)[0]
+    host, _ = _host_and_path(url)
+    return host.split(f"{AGENTCORE_SERVICE}.", 1)[1].split(".", 1)[0]
 
 
 def _sigv4_client_factory(url: str):
@@ -181,7 +207,9 @@ def _sigv4_client_factory(url: str):
             headers=headers,
             auth=_SigV4(),
             timeout=timeout or httpx.Timeout(120.0),
-            follow_redirects=True,
+            # Never follow a redirect with a signed request: the auth hook would
+            # sign for whatever host the response named.
+            follow_redirects=False,
         )
 
     return factory

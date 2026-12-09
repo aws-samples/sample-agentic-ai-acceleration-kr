@@ -220,6 +220,16 @@ BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "global.anthropic.claude-sonnet
 # Use inference-profile ids (global.anthropic.…): Claude 5 foundation-model ids
 # are rejected by ConverseStream with an on-demand-throughput error.
 ALLOWED_MODELS = _csv("ALLOWED_MODELS")
+
+# Bedrock Guardrail applied to every harness model call (id or ARN). The agent
+# runtime carries its own GUARDRAIL_ID; a harness runs on AWS's side, so the
+# server puts it in the model block it sends. Empty = harness calls unfiltered.
+HARNESS_GUARDRAIL_ID = os.getenv("HARNESS_GUARDRAIL_ID", "").strip()
+HARNESS_GUARDRAIL_VERSION = os.getenv("HARNESS_GUARDRAIL_VERSION", "").strip() or "DRAFT"
+
+# Registry approval needs a second person by default (routes/registry.py). A
+# deployment with one curator sets this, accepting that it has no review.
+REGISTRY_ALLOW_SELF_APPROVAL = os.getenv("REGISTRY_ALLOW_SELF_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on")
 # The retired basic-chat path pinned this synthetic id onto its threads. Kept
 # only to recognise those threads: the next turn moves them onto the default
 # agent's record (services/agent_access.py). The usage rows that path wrote
@@ -377,3 +387,31 @@ COLLECTOR_INTERVAL_SECONDS = int(os.getenv("COLLECTOR_INTERVAL_SECONDS", "300"))
 # Empty means session-level runtime attribution is off and the page says so.
 USAGE_LOG_GROUP = os.getenv("USAGE_LOG_GROUP", "")
 USAGE_LOG_DESTINATION_ARN = os.getenv("USAGE_LOG_DESTINATION_ARN", "")
+
+# ── App hosting (static web bundles behind the platform's sign-in) ───────────
+# Off unless every value is present: a hosted app is only ever served through
+# the signed-cookie gate, and each of these is part of it.
+#   APP_HOSTING_ENABLED             the switch (terraform: enable_app_hosting)
+#   APPS_TABLE / APPS_BUCKET        the records and the validated bundles (zips)
+#   APP_HOSTING_DOMAIN              apps are served at <app>.<this domain>
+#   APP_HOSTING_SITE_BUCKET         unpacked content, read only by CloudFront
+#   APP_HOSTING_KVS_ARN             CloudFront KeyValueStore: host label -> content prefix
+#   APP_HOSTING_KEY_PAIR_ID         CloudFront public key id the cookies name
+#   APP_HOSTING_SIGNING_SECRET_ARN  the private key (PEM) that signs them
+#   APP_HOSTING_SESSION_SECONDS     how long a pass lasts (60-3600); also the longest
+#                                   an already-open app stays open if revoking fails
+APP_HOSTING_ENABLED = os.getenv("APP_HOSTING_ENABLED", "false").lower() == "true"
+APPS_TABLE = os.getenv("APPS_TABLE", "").strip()
+APPS_BUCKET = os.getenv("APPS_BUCKET", "").strip()
+APP_HOSTING_DOMAIN = os.getenv("APP_HOSTING_DOMAIN", "").strip().lower()
+APP_HOSTING_SITE_BUCKET = os.getenv("APP_HOSTING_SITE_BUCKET", "").strip()
+APP_HOSTING_KVS_ARN = os.getenv("APP_HOSTING_KVS_ARN", "").strip()
+APP_HOSTING_KEY_PAIR_ID = os.getenv("APP_HOSTING_KEY_PAIR_ID", "").strip()
+APP_HOSTING_SIGNING_SECRET_ARN = os.getenv("APP_HOSTING_SIGNING_SECRET_ARN", "").strip()
+APP_HOSTING_SESSION_SECONDS = int(os.getenv("APP_HOSTING_SESSION_SECONDS", "900"))
+APP_HOSTING_MAX_APPS = int(os.getenv("APP_HOSTING_MAX_APPS", "20"))
+APP_HOSTING_MAX_APPS_PER_USER = int(os.getenv("APP_HOSTING_MAX_APPS_PER_USER", "3"))
+# Whether an admin may put their own app in front of the whole organisation
+# without a second admin. Off: four eyes on every org-wide publish.
+APP_HOSTING_SELF_APPROVAL = os.getenv("APP_HOSTING_SELF_APPROVAL", "false").lower() == "true"
+APP_HOSTING_RECONCILE_SECONDS = int(os.getenv("APP_HOSTING_RECONCILE_SECONDS", "300"))

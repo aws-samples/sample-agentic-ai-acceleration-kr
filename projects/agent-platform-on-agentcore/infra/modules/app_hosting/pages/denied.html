@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>권한 확인</title>
+<style>body{font:15px/1.6 system-ui,sans-serif;color:#222;display:grid;place-items:center;min-height:90vh;margin:0}main{text-align:center;padding:24px}a{color:#0b57d0}</style>
+</head>
+<body>
+<main>
+<p id="message">권한을 확인하는 중입니다…</p>
+<p id="back" hidden><a href="${platform_url}/apps">앱 목록으로</a></p>
+</main>
+<script>
+(function () {
+  var platform = "${platform_url}";
+  // Shown for every request without a valid pass. Normally: go to the platform,
+  // which decides and sends the browser back with a ticket. If that has just
+  // been tried and we are here again, stop instead of going round in circles.
+  var key = "__gate_tries", now = Date.now(), tries = [];
+  try {
+    tries = JSON.parse(sessionStorage.getItem(key) || "[]").filter(function (t) { return now - t < 60000; });
+  } catch (e) { tries = []; }
+  if (tries.length >= 3) {
+    document.getElementById("message").textContent = "이 앱을 열 수 없습니다.";
+    document.getElementById("back").hidden = false;
+    return;
+  }
+  tries.push(now);
+  try { sessionStorage.setItem(key, JSON.stringify(tries)); } catch (e) {}
+  // A value only this browser holds, on this host. The platform ties the ticket
+  // to it, so a ticket link handed to someone else opens nothing for them.
+  // `__Host-` keeps other apps from setting or overwriting it.
+  var bytes = new Uint8Array(24), nonce = "";
+  crypto.getRandomValues(bytes);
+  for (var i = 0; i < bytes.length; i++) nonce += ("0" + bytes[i].toString(16)).slice(-2);
+  document.cookie = "__Host-gate=" + nonce + "; Secure; Path=/; SameSite=Lax; Max-Age=300";
+  location.replace(platform + "/apps/open?host=" + encodeURIComponent(location.host) +
+    "&path=" + encodeURIComponent(location.pathname + location.search + location.hash) +
+    "&n=" + nonce);
+})();
+</script>
+</body>
+</html>

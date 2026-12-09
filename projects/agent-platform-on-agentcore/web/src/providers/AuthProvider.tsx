@@ -24,6 +24,7 @@ import {
   loadTokens,
   onSessionChange,
   refreshSession,
+  revokeCognitoSession,
   saveTokens,
   userFromIdToken,
 } from "@/lib/auth";
@@ -43,7 +44,8 @@ interface AuthContextValue {
   loginWithProvider: (providerId: string, returnTo?: string) => Promise<void>;
   /** Adopt tokens from /auth/callback and resolve the profile from the server. */
   establishSession: (tokens: AuthTokens) => Promise<void>;
-  logout: () => void;
+  /** Ends the session. Resolves once the server has been told (or timed out). */
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -130,7 +132,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(userFromIdToken(next.idToken, next.providerId));
   }, []);
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    // A Cognito session also lives on the server: revoke its refresh token there
+    // before the local copy goes. OIDC sessions end at the IdP, not here.
+    const current = loadTokens();
+    if (current?.refreshToken && !isOidcSession(current)) {
+      await revokeCognitoSession(current.refreshToken);
+    }
     clearTokens();
     setTokens(null);
     setUser(null);

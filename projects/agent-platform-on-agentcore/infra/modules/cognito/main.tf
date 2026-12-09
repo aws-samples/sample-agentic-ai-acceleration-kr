@@ -62,6 +62,10 @@ resource "aws_cognito_user_pool_client" "this" {
     "ALLOW_USER_SRP_AUTH",
   ]
 
+  # ENABLED makes a sign-in for an unknown email fail the same way a wrong
+  # password does, so the login endpoint cannot be used to enumerate accounts.
+  prevent_user_existence_errors = "ENABLED"
+
   access_token_validity  = 60
   id_token_validity      = 60
   refresh_token_validity = 30

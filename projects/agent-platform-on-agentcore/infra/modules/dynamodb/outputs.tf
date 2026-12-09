@@ -61,3 +61,11 @@ output "runs_table_name" {
 output "runs_table_arn" {
   value = aws_dynamodb_table.runs.arn
 }
+
+output "apps_table_name" {
+  value = one(aws_dynamodb_table.apps[*].name)
+}
+
+output "apps_table_arn" {
+  value = one(aws_dynamodb_table.apps[*].arn)
+}

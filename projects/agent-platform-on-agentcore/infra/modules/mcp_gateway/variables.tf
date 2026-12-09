@@ -27,7 +27,7 @@ variable "web_search_connector_version" {
 
 variable "runtime_mcp_servers" {
   type        = map(string)
-  description = "MCP servers hosted on AgentCore Runtime to attach as gateway targets: target name => runtime ARN (e.g. { \"platform-status\" = \"arn:aws:bedrock-agentcore:...:runtime/bap_platform_status-...\" }). Each becomes an mcpServer target signed with the gateway role. Empty attaches none."
+  description = "MCP servers hosted on AgentCore Runtime to attach as gateway targets: target name => runtime ARN (e.g. { \"my-server\" = \"arn:aws:bedrock-agentcore:...:runtime/my_server-...\" }). Each becomes an mcpServer target signed with the gateway role. Empty attaches none."
   default     = {}
 }
 
@@ -63,8 +63,8 @@ variable "policy_engine_arn" {
 
 variable "policy_mode" {
   type        = string
-  description = "LOG_ONLY records the decision every call would get; ENFORCE applies it. Ignored when policy_engine_arn is empty."
-  default     = "LOG_ONLY"
+  description = "LOG_ONLY records the decision every call would get; ENFORCE applies it. Ignored when policy_engine_arn is empty. Defaults to ENFORCE to match the standalone stack."
+  default     = "ENFORCE"
 
   validation {
     condition     = contains(["LOG_ONLY", "ENFORCE"], var.policy_mode)

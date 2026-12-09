@@ -11,8 +11,7 @@ Terraform 환경은 `envs/standalone` 하나다. 전체 스택을 `project` 접�
 (아래 1번의 경고 참고).
 
 AgentCore 런타임은 이 Terraform이 만들지 않는다. 인프라만 여기서 관리하고,
-런타임은 `agent-runtime/scripts/deploy.sh`(에이전트)와 `agentcore launch`
-(`mcp-apps-server`)가 `bap_*` 이름으로 배포한다.
+런타임은 `agent-runtime/scripts/deploy.sh` 가 `bap_*` 이름으로 배포한다.
 
 MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실행 역할 SigV4로
 게이트웨이를 호출하며, `deploy.sh`가 실행 역할에
@@ -24,18 +23,19 @@ MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실
 | 모듈 | 올리는 것 |
 | --- | --- |
 | `network` | VPC, 퍼블릭/프라이빗 서브넷, NAT 게이트웨이+EIP. `hibernate=true` 면 NAT·EIP·프라이빗 기본 경로를 지운다(아래 park/unpark) |
-| `ecs` | Fargate 클러스터, web/server 서비스·태스크 정의, ALB(:80/:8081, 인증서가 있으면 :443/:8443), Cloud Map 내부 DNS |
+| `ecs` | Fargate 클러스터, web/server 서비스·태스크 정의, ALB(인증서가 없으면 :80/:8081, 있으면 :80→:443 리다이렉트와 :443/:8443), Cloud Map 내부 DNS |
 | `ecr` | web/server 이미지 리포지토리 |
 | `cognito` | User Pool·앱 클라이언트·`admin`/`user` 그룹과 초기 사용자, Hosted UI 도메인(선택) |
 | `dynamodb` | `threads`·`artifacts`·`knowledge-bases`·`usage`·`prefs`·`users`. 전부 삭제 보호+PITR(`allow_destroy` 로 해제) |
 | `s3_artifacts` / `s3_knowledge` / `s3_skills` | 산출물·지식 베이스 원본·스킬 번들 버킷 |
-| `iam` | ECS 태스크 역할: 테이블·버킷, AgentCore, CloudWatch, Cost Explorer, Pricing, Cognito ListUsers |
+| `iam` | ECS 태스크 역할: 테이블·버킷, AgentCore, CloudWatch, Cost Explorer, Pricing, Cognito ListUsers. 웹 컨테이너는 정책이 없는 별도 역할(`web_task`)로 돈다 |
 | `agent_runtime_role` / `harness_role` / `knowledge_roles` | 런타임 실행 역할, harness 실행 역할, KB 서비스·게이트웨이 역할 |
 | `mcp_gateway` | 툴 게이트웨이: AgentCore Web Search 커넥터(`web_search_backend`, 기본 `agentcore`) + Lambda 툴(`fetch_url`·`current_time`·`calculate`·artifact), `AWS_IAM` authorizer |
 | `agent_registry` | AgentCore Agent Registry(boto3 스크립트). `auto_approval` 은 별도 `null_resource` 가 `UpdateRegistry` 로 맞추므로 값을 바꿔도 레지스트리가 재생성되지 않는다(재생성되면 레코드가 전부 지워진다) |
 | `bedrock_guardrail` | 런타임이 `GUARDRAIL_ID` 로 부착하는 Guardrail |
 | `alarms` | ALB 5xx·web healthy host·usage 테이블 쓰기 스로틀 알람 + SNS(`alert_email` 구독) |
 | `observability` | AgentCore Runtime vended USAGE_LOGS 목적지(세션별 런타임 비용) |
+| `app_hosting` | 앱 호스팅(`enable_app_hosting`, 기본 끔): CloudFront 배포·엣지 함수·KeyValueStore, 서명 키(키 그룹 + Secrets Manager), 사이트 버킷, 번들 버킷, 와일드카드 DNS(선택). 앱 레코드 테이블은 `dynamodb`, 서버 권한은 `iam` 에 있다 |
 | `cost_allocation_tags` | `Platform`·`AgentName` 청구 태그 활성화(계정 전역, 아래 참고) |
 
 내장 툴 게이트웨이(웹검색·code interpreter·browser)는 Terraform 밖의 boto3 스크립트
@@ -237,6 +237,43 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
 - 로컬 서버는 `server/.env` 의 `OIDC_ISSUER_URL`·`OIDC_CLIENT_ID`·
   `OIDC_REDIRECT_URIS=http://localhost:3000/auth/callback` 로 같은 앱 등록을 씁니다
   (`server/env.example`).
+
+## 앱 호스팅 (선택)
+
+정적 웹 번들(zip 또는 HTML 한 장)을 올리면 `<앱>.<앱 도메인>` 주소로 띄우고, 플랫폼에 로그인한
+사람 중 허용된 사람에게만 엽니다. 기본은 꺼져 있고, 끄면 계획에 아무 변화가 없습니다.
+구조·열람 규칙·남는 위험은 [docs/app-hosting.md](../docs/app-hosting.md)에 있습니다.
+
+앱 도메인의 Route 53 영역이 이 계정에 있으면 두 값이면 됩니다. 인증서(us-east-1)와 와일드카드 레코드는
+Terraform 이 만들고, 플랫폼 주소는 `public_host` 에서 가져옵니다.
+
+```bash
+# terraform.tfvars
+enable_app_hosting  = true
+app_hosting_domain  = "apps.example.com"   # 플랫폼 호스트의 하위 도메인은 쓰지 않는다
+app_hosting_zone_id = "Z..."               # app_hosting_domain 이 속한 영역
+```
+
+영역이 다른 곳에 있으면 `app_hosting_zone_id` 를 비우고 `app_hosting_certificate_arn`(us-east-1 에서 직접 발급)을
+주고, `*.<앱 도메인>` 을 `app_hosting_distribution_domain` 출력값으로 향하게 직접 만듭니다. 플랫폼은 https 여야
+합니다(`public_host` + `certificate_arn`). 다른 주소로 열면 `app_hosting_platform_url` 로 알려 줍니다.
+
+만들어지는 것:
+
+- CloudFront 배포(`*.<앱 도메인>`), 엣지 함수 둘, KeyValueStore, 응답 헤더 정책
+- 서명 키: 공개 키는 CloudFront 키 그룹, 개인 키는 `<project>-app-hosting-signing-key` (Secrets Manager).
+  개인 키는 `modules/app_hosting/scripts/signing_key.py` 가 `openssl` 로 만들어 바로 Secrets Manager 에 넣으므로
+  Terraform 상태에 들어가지 않습니다. Terraform 을 돌리는 기기에 `openssl` 과 boto3 가 있는 Python
+  (`registry_python_bin`)이 필요합니다. 교체는 `app_hosting_signing_key_generation` 을 1 올리고 apply
+- `<project>-app-sites-<region>`: 풀어 놓은 내용(비공개, CloudFront OAC 만 읽음)
+- `<project>-app-bundles-<region>`: 번들 원본(비공개, TLS 필수, 버저닝). `deleted/` 와 이전 버전은 90일 뒤 만료
+- `<project>-apps`: 앱 레코드 테이블(온디맨드, PITR, 삭제 보호). 사용한 입장권 행은 TTL(`expires`)로 지워집니다
+- 서버 역할 권한: 사이트 버킷 `sites/*`, 이 KeyValueStore, 서명 키 읽기, 번들 버킷, 앱 테이블
+
+앱을 올려도 AWS 리소스는 늘지 않습니다(S3 객체와 KeyValueStore 값뿐). `destroy` 전에 따로 지울 것이
+없습니다. 번들 버킷은 `allow_destroy` 가 꺼져 있으면 비어 있지 않을 때 삭제가 거절됩니다.
+
+서버 이미지에 `botocore[crt]` 가 필요합니다(KeyValueStore 호출이 SigV4A 서명). `server/requirements.txt` 에 있습니다.
 
 ## 운영
 

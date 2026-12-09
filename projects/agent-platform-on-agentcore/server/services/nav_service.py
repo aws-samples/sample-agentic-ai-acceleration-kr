@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # The menus a plain user can see, in sidebar order. Chats is not here: it is the
 # home route and the reason the app exists. The admin-only menus (Insights,
 # Settings) are not here either — a plain user never sees them regardless.
-MENU_KEYS = ("knowledge", "registry", "harness")
+MENU_KEYS = ("knowledge", "registry", "harness", "apps")
 PLATFORM_SUB = "platform"
 NAV_NAME = "nav-visibility"
 

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from core import clock
 from core.auth import AuthUser, require_admin
 from core.config import MCP_GATEWAY_ARN, TEAM_CONDITIONED_ACTIONS, TEAM_SHARED_ACTIONS
-from core.dependencies import audit_service, org_directory_service, team_provisioner, team_service, usage_service
+from core.dependencies import app_hosting_service, audit_service, org_directory_service, team_provisioner, team_service, usage_service
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
 from services.org_directory_service import InviteFailed, NotCognitoUser, UserGone
 from services.org_drift import compute_drift
@@ -321,11 +321,21 @@ def update_team(name: str, body: TeamConfigUpdate, user: AuthUser = Depends(requ
         merged = svc.put(name, body, by=_actor(user))
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    if merged.managed_by == "platform" and merged.status == "ready" and _provisioner().enabled:
+    # An "error" team is re-applied too: skipping it answered 200 and wrote an
+    # audit entry while the Cedar policy still granted what the edit removed.
+    if merged.managed_by == "platform" and merged.status in ("ready", "error") and _provisioner().enabled:
         try:
             merged = svc.save(_provisioner().apply_settings(merged), by=_actor(user))
+            if merged.status == "error":
+                merged = svc.set_status(name, "ready") or merged
         except ProvisionError as exc:
             svc.set_status(name, "error", {"step": exc.step, "message": exc.message})
+            # The stored settings changed and the enforced ones did not: that is
+            # exactly what the ledger is for.
+            _audit().record(user, "team.update", name, result="error",
+                            before=before.model_dump(include=set(body.model_dump(exclude_none=True))),
+                            after=body.model_dump(exclude_none=True),
+                            message=f"{exc.step}: {exc.message}")
             raise HTTPException(status_code=502, detail=f"설정은 저장됐지만 {exc.step} 반영에 실패했습니다: {exc.message}")
     _audit().record(user, "team.update", name, before=before.model_dump(include=set(body.model_dump(exclude_none=True))),
                     after=body.model_dump(exclude_none=True))
@@ -359,6 +369,16 @@ def delete_team(name: str, user: AuthUser = Depends(require_admin)) -> None:
         raise HTTPException(status_code=503, detail="레지스트리를 읽지 못해 이 팀의 레코드를 확인할 수 없습니다. 잠시 후 다시 시도하세요.")
     if records:
         raise HTTPException(status_code=409, detail=f"이 팀의 승인 레코드 {len(records)}개가 있습니다. 먼저 팀을 바꾸거나 폐기하세요.")
+    # A hosted app published to this team is opened by the team's membership.
+    # Deleting the team under it would leave the app's audience undefined, and a
+    # later team of the same name would inherit it.
+    try:
+        hosted = app_hosting_service.team_apps(name)
+    except Exception:
+        logger.warning("Hosted-app check failed for team %s", name, exc_info=True)
+        raise HTTPException(status_code=503, detail="이 팀에 공개된 앱을 확인하지 못해 지울 수 없습니다. 잠시 후 다시 시도하세요.")
+    if hosted:
+        raise HTTPException(status_code=409, detail=f"이 팀에 공개된 앱 {len(hosted)}개가 있습니다. 먼저 공개 범위를 바꾸세요.")
     if team.managed_by != "platform":
         # Made outside the server: the role, policies and group are whoever
         # wrote the row's. Only the row goes.
@@ -421,6 +441,7 @@ def remove_member(name: str, sub: str, user: AuthUser = Depends(require_admin)) 
     except NotCognitoUser as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _audit().record(user, "member.remove", name, before={"sub": sub, "email": person.email})
+    _apps_people_changed("member.remove")
 
 
 # ── records ────────────────────────────────────────────────────────────────
@@ -604,6 +625,15 @@ def get_user(sub: str, user: AuthUser = Depends(require_admin)) -> dict:
     return _user_row(_person_or_404(sub), _usage_by_user())
 
 
+def _apps_people_changed(why: str) -> None:
+    """Someone can open fewer hosted apps than a moment ago: passes already
+    handed out are re-decided instead of lasting until they run out."""
+    try:
+        app_hosting_service.people_changed(why)
+    except Exception:
+        logger.warning("Could not revoke hosted-app passes after %s", why, exc_info=True)
+
+
 def _admins_left_without(sub: str) -> int:
     return sum(1 for p in _directory().list_users() if p.role == "admin" and p.sub != sub and p.enabled)
 
@@ -624,20 +654,27 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
         raise HTTPException(status_code=400, detail="자기 자신의 관리자 역할은 내릴 수 없습니다.")
     if body.role == "user" and person.role == "admin" and _admins_left_without(sub) == 0:
         raise HTTPException(status_code=400, detail="마지막 관리자의 역할은 내릴 수 없습니다.")
+    narrowed = False
     try:
         if body.role is not None and body.role != person.role:
             _directory().set_role(person, body.role)
             _audit().record(user, "user.update_role", person.email or sub, before={"role": person.role}, after={"role": body.role})
+            narrowed = narrowed or body.role != "admin"
         if body.teams is not None and sorted(body.teams) != sorted(person.teams):
             _directory().set_teams(person, body.teams)
             _audit().record(user, "user.update_teams", person.email or sub, before={"teams": person.teams}, after={"teams": body.teams})
+            narrowed = narrowed or bool(set(person.teams) - set(body.teams))
         if body.enabled is not None and body.enabled != person.enabled:
             _directory().set_enabled(person, body.enabled)
             _audit().record(user, "user.enable" if body.enabled else "user.disable", person.email or sub)
+            narrowed = narrowed or not body.enabled
     except NotCognitoUser as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except UserGone:
         raise HTTPException(status_code=404, detail="사용자가 없습니다.")
+    finally:
+        if narrowed:
+            _apps_people_changed("user.update")
     return _user_row(_directory().get_user(sub) or person, _usage_by_user())
 
 
@@ -667,6 +704,7 @@ def delete_user(sub: str, user: AuthUser = Depends(require_admin)) -> None:
     except UserGone:
         raise HTTPException(status_code=404, detail="사용자가 없습니다.")
     _audit().record(user, "user.delete", person.email or sub, before=person.model_dump())
+    _apps_people_changed("user.delete")
 
 
 # ── drift / audit / tools ──────────────────────────────────────────────────

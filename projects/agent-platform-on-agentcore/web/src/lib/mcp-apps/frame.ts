@@ -39,6 +39,18 @@ export function messageText(content: unknown): string {
 }
 
 /**
+ * 스트림이 실은 툴 결과가 실제 결과가 아니라 그 자리를 대신하는 안내문인가.
+ *
+ * harness 는 큰 툴 결과를 모델 컨텍스트 밖으로 빼고 `[Offloaded: 4 blocks, ~1,632
+ * tokens] Tool result was offloaded …` 라는 문장을 남긴다 (draw.io 의 create_diagram
+ * 에서 실측, 2026-12-06). 스트림에는 그 문장만 오므로 앱에 그대로 넘기면 앱은 데이터
+ * 대신 안내문을 받는다. 이때는 결과가 없는 것으로 보고 호스트가 릴레이로 가져온다.
+ */
+export function isStandInResult(result: unknown): boolean {
+  return typeof result === "string" && result.trimStart().startsWith("[Offloaded:");
+}
+
+/**
  * 스트리밍 중인 툴 인자(불완전한 JSON 문자열)를 `ui/notifications/tool-input-partial`
  * 에 실을 객체로 만든다. 열린 문자열·배열·객체를 닫아서 파싱을 시도하고, 끝에 걸린
  * 콤마·콜론은 버린다. 못 만들면 null — 부분 알림은 생략해도 되는 것이라 그대로 넘긴다.

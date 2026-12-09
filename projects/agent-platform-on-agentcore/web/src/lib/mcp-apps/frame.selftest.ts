@@ -4,9 +4,18 @@
  *   cd web && npx tsx src/lib/mcp-apps/frame.selftest.ts
  */
 import assert from "node:assert/strict";
-import { clampFrameHeight, messageText, parsePartialJson } from "./frame";
+import { clampFrameHeight, isStandInResult, messageText, parsePartialJson } from "./frame";
 
 const checks: Array<[string, () => void]> = [
+  ["harness 가 큰 결과 대신 남긴 안내문은 결과가 아니다", () => {
+    assert.equal(
+      isStandInResult("[Offloaded: 4 blocks, ~1,632 tokens] Tool result was offloaded to external storage due to size."),
+      true,
+    );
+    assert.equal(isStandInResult("<mxGraphModel/>"), false);
+    assert.equal(isStandInResult({ content: [] }), false);
+    assert.equal(isStandInResult(undefined), false);
+  }],
   ["보고된 높이를 그대로 쓴다 (정수로 올림)", () => {
     assert.equal(clampFrameHeight(240.2, 1000), 241);
   }],

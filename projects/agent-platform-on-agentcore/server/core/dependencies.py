@@ -9,6 +9,7 @@ from repositories.prefs_repository import PrefsRepository
 from repositories.user_repository import UserRepository
 from repositories.team_repository import TeamRepository
 from repositories.run_repository import RunRepository
+from repositories.app_repository import AppRepository
 from services.artifact_service import ArtifactService
 from services.thread_service import ThreadService
 from services.mcp_apps_service import shared_relay
@@ -35,7 +36,10 @@ from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
 from services.directory_service import DirectoryService
 from services.org_directory_service import OrgDirectoryService
+from services.token_revocation import TokenRevocations
 from services.audit_service import AuditService
+from services.app_site_store import AppSiteStore
+from services.app_hosting_service import AppHostingService
 from services.registry_service import set_owner_resolver
 from agents.agentcore_client import AgentCoreClient
 from core.config import (
@@ -70,7 +74,26 @@ from core.config import (
     ALLOWED_MODELS,
     BEDROCK_MODEL_ID,
 )
+import logging
+
 import boto3
+
+from core.config import (
+    APP_HOSTING_DOMAIN,
+    APP_HOSTING_ENABLED,
+    APP_HOSTING_KEY_PAIR_ID,
+    APP_HOSTING_KVS_ARN,
+    APP_HOSTING_MAX_APPS,
+    APP_HOSTING_MAX_APPS_PER_USER,
+    APP_HOSTING_SELF_APPROVAL,
+    APP_HOSTING_SESSION_SECONDS,
+    APP_HOSTING_SIGNING_SECRET_ARN,
+    APP_HOSTING_SITE_BUCKET,
+    APPS_BUCKET,
+    APPS_TABLE,
+)
+
+logger = logging.getLogger(__name__)
 
 # Initialize repository instances (DynamoDB)
 thread_repository = ThreadRepository(
@@ -294,6 +317,11 @@ user_repository = (
     if USERS_TABLE
     else None
 )
+# Cut-off times for tokens issued before someone lost standing (services/
+# token_revocation.py). Lives in the users table; None without one.
+token_revocations = (
+    TokenRevocations(user_repository.table) if user_repository is not None else None
+)
 _cognito_client = boto3.client("cognito-idp", region_name=COGNITO_REGION)
 directory_service = DirectoryService(
     cognito=_cognito_client,
@@ -307,6 +335,7 @@ org_directory_service = OrgDirectoryService(
     cognito=_cognito_client,
     user_pool_id=COGNITO_USER_POOL_ID,
     users=user_repository,
+    revocations=token_revocations,
     entra_teams=team_service.teams_for_entra_groups,
     # The teams table carries the directory version every task checks its
     # snapshot against (None without a table: one process, nothing to share).
@@ -345,6 +374,47 @@ if collector_service is not None:
         usage_service.harness.on_runtime_ready = observability_service.ensure_usage_logs
 
 
+# ── App hosting ───────────────────────────────────────────────────────────────
+# Who may open an app is decided by this server each time a browser asks for a
+# pass, from the platform's own session. So it works with whichever sign-in the
+# platform uses; nothing about the identity provider is configured here.
+app_repository = (
+    AppRepository(table_name=APPS_TABLE, region_name=AWS_REGION)
+    if APPS_TABLE
+    else None
+)
+app_site_store = AppSiteStore(
+    bucket=APP_HOSTING_SITE_BUCKET,
+    region=AWS_REGION,
+    domain=APP_HOSTING_DOMAIN,
+    kvs_arn=APP_HOSTING_KVS_ARN,
+    key_pair_id=APP_HOSTING_KEY_PAIR_ID,
+    signing_secret_arn=APP_HOSTING_SIGNING_SECRET_ARN,
+    session_seconds=APP_HOSTING_SESSION_SECONDS,
+)
+if APP_HOSTING_ENABLED and not app_site_store.configured:
+    logger.error("APP_HOSTING_ENABLED but the site store is not fully configured; app hosting stays off")
+app_hosting_service = AppHostingService(
+    repository=app_repository,
+    store=app_site_store,
+    bucket=APPS_BUCKET,
+    region=AWS_REGION,
+    enabled=APP_HOSTING_ENABLED,
+    teams=team_service,
+    # A live group read, not the session's claim: someone just removed from a
+    # team must not get a new pass.
+    team_member_subs=org_directory_service.member_subs,
+    # Likewise the role and whether the account is still enabled.
+    person=org_directory_service.get_user,
+    people_known=lambda: org_directory_service.configured,
+    audit=audit_service,
+    emails=directory_service.emails,
+    max_apps=APP_HOSTING_MAX_APPS,
+    max_apps_per_user=APP_HOSTING_MAX_APPS_PER_USER,
+    self_approval=APP_HOSTING_SELF_APPROVAL,
+)
+
+
 def verify_tables() -> None:
     """Probe every configured table once; raise on the first that is unusable.
 
@@ -361,6 +431,7 @@ def verify_tables() -> None:
         team_repository,
         user_repository,
         run_repository,
+        app_repository,
     ):
         if repository is not None:
             repository.verify()

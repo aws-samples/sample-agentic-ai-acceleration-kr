@@ -1,5 +1,7 @@
 """AWS Bedrock AgentCore Agent Registry routes."""
 import logging
+from typing import Optional
+from datetime import datetime, timedelta, timezone
 import traceback
 
 from botocore.exceptions import ClientError
@@ -32,9 +34,12 @@ from services.registry_service import (
     is_registry_unavailable,
     registry_enabled,
     skill_source_of,
+    OWNER_FIELD,
     owner_identity,
 )
 from services.team_access import can_see, filter_visible, team_of, visibility_known
+from services.audit_service import audit
+from core import config as cfg
 from core.aws_errors import client_error_http
 from services.default_agent import default_record, is_default_record, mark_default
 from services.agent_defaults import AgentDefaults, resolve_agent_defaults
@@ -251,7 +256,10 @@ def sync_deployed_agents(
     """Register deployed agents that have no registry record yet. The admin
     who runs the sync becomes the owner of every record it creates."""
     try:
-        return _sync().sync(req or SyncAgentsRequest(), owner=owner_identity(user))
+        out = _sync().sync(req or SyncAgentsRequest(), owner=owner_identity(user))
+        audit(user, "registry.sync", "deployed",
+              after={"registered": [r.record_id for r in out.registered], "failed": len(out.failed)})
+        return out
     except Exception as exc:
         _fail(exc)
 
@@ -317,7 +325,7 @@ def list_bucket_skills(_: AuthUser = Depends(current_user)):
 @router.post("/skills/bucket", response_model=DiscoveredSkill)
 def publish_bucket_skill(
     file: UploadFile = File(...),
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
     """Publish a bundle straight to the bucket, with no registry record.
 
@@ -335,6 +343,7 @@ def publish_bucket_skill(
                 "번들이 AgentSkills 형식을 만족하지 않습니다.", info.errors
             )
         source = _bundles().publish(staged)
+        audit(user, "skill.publish", source.uri, after={"name": info.name})
         return DiscoveredSkill(
             name=info.name, description=info.description or "", uri=source.uri
         )
@@ -347,7 +356,7 @@ def publish_bucket_skill(
 @router.delete("/skills/bucket")
 def delete_bucket_skill(
     uri: str = Query(..., description="The s3://.../skills/<name>/ prefix to remove"),
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
     """Remove an uploaded bundle by its S3 prefix, without the registry.
 
@@ -363,6 +372,7 @@ def delete_bucket_skill(
         raise HTTPException(status_code=400, detail=f"Not a skills-bucket uri: {uri}")
     try:
         removed = _bundles().delete_prefix(uri)
+        audit(user, "skill.delete", uri, after={"removed": removed})
         return {"deleted": uri, "removed": removed}
     except Exception as exc:
         _fail(exc)
@@ -412,7 +422,7 @@ def create_skill_record(
             )
 
         source = _bundles().publish(staged)
-        return registry.create_record(
+        created = registry.create_record(
             CreateRecordRequest(
                 name=info.name,
                 description=info.description,
@@ -424,6 +434,9 @@ def create_skill_record(
             ),
             owner=owner_identity(user),
         )
+        audit(user, "skill.publish", _record_key(created.record_id),
+              after={"name": info.name, "uri": source.uri, "status": created.status})
+        return created
     except HTTPException:
         raise
     except Exception as exc:
@@ -434,13 +447,14 @@ def create_skill_record(
 def replace_skill_bundle(
     record_id: str,
     file: UploadFile = File(...),
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
     """Republish an existing skill's bundle and update its record.
 
     On an APPROVED record this creates a new DRAFT revision, as any edit does —
     the approved revision stays in search until a curator approves the new one.
     """
+    op = _begin_edit(user, "skill.replace", record_id)
     try:
         registry = _registry()
         current = registry.get_record(record_id)
@@ -465,7 +479,7 @@ def replace_skill_bundle(
             )
 
         source = _bundles().publish(staged)
-        return registry.update_record(
+        updated = registry.update_record(
             record_id,
             UpdateRecordRequest(
                 description=info.description,
@@ -473,19 +487,24 @@ def replace_skill_bundle(
                 skill_source=source.model_dump(),
             ),
         )
+        audit(user, "skill.replace", _record_key(record_id), after={"name": info.name, "uri": source.uri})
+        return updated
     except Exception as exc:
+        _fail_edit(user, "skill.replace", record_id, op, exc)
         _fail(exc)
 
 
 @router.get("/skills/{record_id:path}/files", response_model=SkillFilesResponse)
-def list_skill_files(record_id: str, _: AuthUser = Depends(current_user)):
+def list_skill_files(record_id: str, user: AuthUser = Depends(current_user)):
     """A skill record's published bundle, listed from S3 rather than the record.
 
     The descriptor's file list is a snapshot from publish time; this reads the
     prefix, so it also tells the truth about a bundle written outside the app.
     """
+    # Same lookup and visibility rule as the detail route: another team's skill
+    # is a 404 here too, not a file listing.
+    detail = _record_detail(record_id, user)
     try:
-        detail = _registry().get_record(record_id)
         source = skill_source_of(detail.descriptor_content)
         if not source:
             # An inline-markdown record: no bundle, and that is not an error.
@@ -543,51 +562,185 @@ def get_record(record_id: str, user: AuthUser = Depends(current_user)):
 def create_record(req: CreateRecordRequest, user: AuthUser = Depends(require_admin)):
     # The owner metadata is the caller, never the form (see RegistryService).
     try:
-        return _registry().create_record(req, owner=owner_identity(user))
+        created = _registry().create_record(req, owner=owner_identity(user))
     except Exception as exc:
         _fail(exc)
+    audit(user, "record.create", _record_key(created.record_id),
+          after={"name": created.name, "descriptor_type": created.descriptor_type})
+    return created
 
 
 @router.patch("/records/{record_id:path}", response_model=RegistryRecordDetail)
 def update_record(
     record_id: str,
     req: UpdateRecordRequest,
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
+    op = _begin_edit(user, "record.update", record_id)
     try:
-        return _registry().update_record(record_id, req)
+        updated = _registry().update_record(record_id, req)
     except Exception as exc:
+        _fail_edit(user, "record.update", record_id, op, exc)
         _fail(exc)
+    audit(user, "record.update", _record_key(record_id), after={"fields": sorted(req.model_dump(exclude_none=True))})
+    return updated
 
 
 @router.post("/records/{record_id:path}/status", response_model=RegistryRecordSummary)
 def update_status(
     record_id: str,
     req: UpdateStatusRequest,
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
+    if req.action == "approve":
+        _require_second_approver(record_id, user)
     try:
-        return _registry().update_status(record_id, req.action, reason=req.reason)
+        result = _registry().update_status(record_id, req.action, reason=req.reason)
+    except Exception as exc:
+        audit(user, f"record.{req.action}", _record_key(record_id), result="error", message=str(exc)[:300])
+        _fail(exc)
+    audit(user, f"record.{req.action}", _record_key(record_id), after={"status": result.status}, message=req.reason or "")
+    return result
+
+
+def _require_second_approver(record_id: str, user: AuthUser) -> None:
+    """Approval is a second person's decision: whoever registered a record does
+    not also sign it off. The owner is the server-stamped `owner` metadata, so
+    it cannot be edited away first. A deployment with a single curator opts out
+    with REGISTRY_ALLOW_SELF_APPROVAL; a record nobody is recorded as owning has
+    no first person to compare against and is approvable as before.
+    """
+    if cfg.REGISTRY_ALLOW_SELF_APPROVAL:
+        return
+    try:
+        detail = _registry().get_record(record_id)
     except Exception as exc:
         _fail(exc)
+    owner = str((detail.custom_metadata or {}).get(OWNER_FIELD) or "").strip().lower()
+    me = {str(v).strip().lower() for v in (owner_identity(user), user.email, user.username, user.sub) if v}
+    if owner and owner in me:
+        audit(user, "record.approve", _record_key(record_id), result="error", message="self-approval refused")
+        raise HTTPException(status_code=403, detail="등록한 사람은 승인할 수 없습니다. 다른 관리자가 승인해야 합니다.")
+    if _edited_pending_revision(record_id, user):
+        audit(user, "record.approve", _record_key(record_id), result="error", message="approval of own edit refused")
+        raise HTTPException(status_code=403, detail="수정한 사람은 승인할 수 없습니다. 다른 관리자가 승인해야 합니다.")
+
+
+# What puts content into the revision that is waiting for approval.
+_REVISION_EDITS = {"record.create", "record.update", "record.sync", "skill.publish", "skill.replace"}
+_REVISION_LOOKBACK_DAYS = 365
+
+
+def _begin_edit(user: AuthUser, action: str, record_id: str) -> Optional[str]:
+    """Write who is about to change a record, before the change, and return the
+    entry's id.
+
+    The second-approver rule reads the editor from the ledger. Written after the
+    change and best effort, a write that failed would leave an edit with no
+    editor, and that editor free to approve it. So it goes first, and an edit
+    that cannot be recorded does not happen (503). A change that then fails is
+    marked with `_fail_edit`, so it does not count against the person. With
+    self-approval allowed the rule is off and nothing is required here.
+    """
+    if cfg.REGISTRY_ALLOW_SELF_APPROVAL:
+        return None
+    from core.dependencies import audit_service
+
+    try:
+        entry = audit_service.record(user, action, _record_key(record_id), result="started")
+    except Exception:  # noqa: BLE001
+        entry = None
+    if not entry:
+        raise HTTPException(
+            status_code=503,
+            detail="감사 기록을 쓸 수 없어 수정할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        )
+    return str(entry["id"])
+
+
+def _fail_edit(user: AuthUser, action: str, record_id: str, op: Optional[str], exc: Exception) -> None:
+    audit(user, action, _record_key(record_id), result="error", after={"op": op}, message=str(exc)[:300])
+
+
+def _record_key(record_id: str) -> str:
+    """One name per record in the audit ledger. The routes take a bare id or the
+    record's ARN for the same record; written as sent, an edit made under one
+    form would not be found by an approval made under the other."""
+    return record_id.rsplit("/", 1)[-1] if record_id.startswith("arn:") else record_id
+
+
+def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
+    """True when `user` changed the record since it was last approved.
+
+    The owner check alone leaves a way round: another admin edits someone
+    else's record and approves their own edit. The audit ledger is the only
+    place the editor of a revision is recorded (the registry keeps one owner,
+    not an edit history), so it is read newest first up to the last approval.
+
+    Fails closed: with no ledger, or one that cannot be read, nobody can be
+    shown not to have edited the record, so the approval is refused (503). A
+    deployment without a ledger sets REGISTRY_ALLOW_SELF_APPROVAL.
+    """
+    from core.dependencies import audit_service
+
+    unavailable = HTTPException(
+        status_code=503,
+        detail="감사 기록을 읽을 수 없어 승인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    )
+    if not audit_service.configured:
+        raise unavailable
+    now = datetime.now(timezone.utc)
+    try:
+        entries = audit_service.list(
+            (now - timedelta(days=_REVISION_LOOKBACK_DAYS)).isoformat(), now.isoformat(),
+            target=_record_key(record_id), limit=5000, strict=True,
+        )
+    except Exception as exc:
+        logger.warning("Audit ledger unreadable; refusing approval of %s: %s", record_id, exc)
+        raise unavailable from exc
+    me = user.sub or user.username
+    # An edit is written as "started" before it runs (`_begin_edit`); one that
+    # then failed names that entry, and changed nothing.
+    failed = {
+        (entry.get("after") or {}).get("op")
+        for entry in entries
+        if entry.get("result") == "error" and isinstance(entry.get("after"), dict)
+    }
+    for entry in entries:
+        mine = entry.get("action") in _REVISION_EDITS and entry.get("actor_sub") == me
+        if entry.get("result") == "started":
+            if mine and entry.get("id") not in failed:
+                return True
+            continue
+        if entry.get("result") != "ok":
+            continue
+        if entry.get("action") == "record.approve":
+            return False
+        if mine:
+            return True
+    return False
 
 
 @router.post("/records/{record_id:path}/sync", response_model=RegistryRecordDetail)
-def sync_record(record_id: str, _: AuthUser = Depends(require_admin)):
+def sync_record(record_id: str, user: AuthUser = Depends(require_admin)):
     """Re-fetch the record's definition from its synchronisation source.
 
     Admin-only like every other write: the fetch runs with the registry's
     outbound credentials and rewrites the descriptor (and, as AWS does on sync,
     the record's name, description and version from what the source says).
     """
+    op = _begin_edit(user, "record.sync", record_id)
     try:
-        return _registry().trigger_sync(record_id)
+        synced = _registry().trigger_sync(record_id)
     except Exception as exc:
+        _fail_edit(user, "record.sync", record_id, op, exc)
         _fail(exc)
+    audit(user, "record.sync", _record_key(record_id))
+    return synced
 
 
 @router.delete("/records/{record_id:path}")
-def delete_record(record_id: str, _: AuthUser = Depends(require_admin)):
+def delete_record(record_id: str, user: AuthUser = Depends(require_admin)):
     """Delete a record, and with it any bundle it was the only pointer to.
 
     Deprecation deliberately does not do this: a deprecated record is kept for the
@@ -608,6 +761,8 @@ def delete_record(record_id: str, _: AuthUser = Depends(require_admin)):
             logger.warning("Could not read %s before delete: %s", record_id, exc)
 
         registry.delete_record(record_id)
+        audit(user, "record.delete", _record_key(record_id),
+              after={"bundle": source["uri"]} if source else None)
 
         if source:
             try:

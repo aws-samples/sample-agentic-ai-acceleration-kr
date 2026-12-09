@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 
 from core.auth import AuthUser
 from core.config import (
+    ALLOWED_MODELS,
     AWS_REGION,
     BEDROCK_MODEL_ID,
     HARNESS_EXECUTION_ROLE_ARN,
@@ -217,6 +218,9 @@ class HarnessService:
         teams=None,
     ):
         self.teams = teams
+        # Callable(AuthUser) -> gateway ARNs a non-admin may attach; the route
+        # wires it to the knowledge bases the caller can read. None = none.
+        self.allowed_gateway_arns = None
         self.registry = registry or RegistryService()
         self.region = region or AWS_REGION
         self.execution_role_arn = (
@@ -1034,6 +1038,7 @@ class HarnessService:
         unregistered harness and offer manual registration if this thread dies.
         """
         req = req.model_copy(update={"team": self.resolve_team(req, caller)})
+        self._enforce_compose_limits(req, caller)
         req = self._enforce_team_limits(req, caller)
         created = self.create_harness(req)
         # No registry, nothing to publish to: the harness is still chattable
@@ -1043,6 +1048,40 @@ class HarnessService:
             # context later, so the identity is resolved here.
             self._spawn_registration(created.harness_id, req, owner_identity(caller))
         return ComposeHarnessResponse(harness=created)
+
+    def _enforce_compose_limits(
+        self, req: ComposeHarnessRequest, caller: Optional[AuthUser]
+    ) -> None:
+        """What holds for every composer, teams or not. Raises ValueError (→ 400).
+
+        - The model must be on the operator's list. Chat checks a per-turn
+          override against it; without the same check here a harness could be
+          created on any model and never pass through that gate.
+        - A non-admin attaches only gateways they were offered: the knowledge
+          bases they can read (`allowed_gateway_arns`, set by the route). The
+          execution role may invoke any gateway in the account, so the ARN in
+          the request was the only thing deciding whose knowledge base, or
+          which platform gateway, the agent could call.
+        - A non-admin composes only from APPROVED records. The catalogue lists
+          every status so an admin can see what is pending; an unreviewed
+          record's endpoint must not reach an agent through someone else.
+        """
+        model_id = req.model_id
+        if model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
+            raise ValueError(f"Model {model_id} is not allowed on this deployment")
+        if caller is None or caller.is_admin:
+            return
+        offered = set(self.allowed_gateway_arns(caller)) if self.allowed_gateway_arns else set()
+        for arn in req.gateway_arns or []:
+            if arn not in offered:
+                raise ValueError("Gateway is not available to you: " + arn.rsplit("/", 1)[-1])
+        if not registry_enabled():
+            return
+        record_ids = list(req.mcp_record_ids or []) + list(req.skill_record_ids or [])
+        for record_id, detail in zip(record_ids, fan_out(self._record_or_none, record_ids)):
+            status = (getattr(detail, "status", None) or "").upper()
+            if status != "APPROVED":
+                raise ValueError(f"Record {record_id} is not approved")
 
     def _enforce_team_limits(
         self, req: ComposeHarnessRequest, caller: Optional[AuthUser]

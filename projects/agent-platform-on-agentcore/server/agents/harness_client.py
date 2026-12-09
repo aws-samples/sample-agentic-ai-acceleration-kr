@@ -22,7 +22,7 @@ from agents.base import AgentClient
 from agents.formatters.event_formatter import EventFormatter
 from agents.harness_event_adapter import HarnessEventAdapter
 from agents.message_utils import MessageUtils
-from models.harness import harness_model_config, with_preserved_thinking_params
+from models.harness import harness_model_config, stored_model_override
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ class HarnessClient(AgentClient):
             stored = (harness.get("model") or {}).get("bedrockModelConfig") or {}
             override = None
             if stored.get("modelId"):
-                override = with_preserved_thinking_params(
+                override = stored_model_override(
                     stored, base_model_id=self._base_model_id(stored["modelId"])
                 )
         except Exception as exc:

@@ -279,6 +279,9 @@ class RegistryNotConfigured(Exception):
     """Raised when AGENT_REGISTRY_ID is not set on the server."""
 
 
+_REACHABLE_TTL_SECONDS = 30.0
+
+
 def registry_enabled() -> bool:
     """Whether registry calls should be attempted at all.
 
@@ -1031,6 +1034,26 @@ class RegistryService:
                         _CONTROL_SERVICE, region_name=self.region, config=BOTO_CONFIG
                     )
         return self._agentcore_control
+
+    def reachable(self) -> bool:
+        """Whether the registry answers right now. False is the condition under
+        which listings degrade to deployed resources, so the chat gate uses the
+        same answer to decide if a `deployed:` id is legitimate. Cached briefly:
+        it is asked per binding turn, and an outage does not flip by the second."""
+        now = time.monotonic()
+        cached = getattr(self, "_reachable_cache", None)
+        if cached and now - cached[0] < _REACHABLE_TTL_SECONDS:
+            return cached[1]
+        try:
+            self._require_configured()
+            self.registry_control.get_registry(registryId=self.registry_id)
+            answer = True
+        except Exception as exc:  # noqa: BLE001 — classified below
+            if not is_registry_unavailable(exc):
+                raise
+            answer = False
+        self._reachable_cache = (now, answer)
+        return answer
 
     def get_registry_info(self) -> RegistryInfo:
         self._require_configured()

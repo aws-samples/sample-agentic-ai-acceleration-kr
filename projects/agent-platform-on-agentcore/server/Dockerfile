@@ -8,6 +8,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Not root: a bug in the server (or a dependency) then cannot rewrite the code
+# it runs or the system around it. The app writes nothing to its own tree.
+RUN useradd --system --uid 10001 --create-home app
+USER app
+
 EXPOSE 8000
 # --timeout-graceful-shutdown: uvicorn sends the lifespan shutdown (which cancels
 # in-flight chat runs so their threads end `interrupted`, see run_broker.py) only

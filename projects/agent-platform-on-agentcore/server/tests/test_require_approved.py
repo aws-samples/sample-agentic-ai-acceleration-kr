@@ -55,3 +55,44 @@ def test_other_failures_still_fail_closed():
 def test_draft_still_blocked():
     with pytest.raises(AgentNotApproved):
         _svc(_Reg(status="DRAFT"))._require_approved("rec-1", "a")
+
+
+# --- `deployed:` ids on a configured registry -------------------------------
+# The prefix used to return before any check, so any READY harness — composing
+# one is open to every signed-in user — chatted without curation.
+
+class _Up:
+    """A configured registry that answers."""
+    def reachable(self):
+        return True
+
+
+class _Down:
+    def reachable(self):
+        return False
+
+
+@pytest.fixture
+def registry_on(monkeypatch):
+    from services import agent_access
+    monkeypatch.setattr(agent_access, "registry_enabled", lambda: True)
+    monkeypatch.setattr(agent_access, "_default_runtime_arn", lambda _=None: "arn:aws:rt/default")
+
+
+def test_a_deployed_id_is_refused_while_the_registry_answers(registry_on):
+    with pytest.raises(AgentNotApproved):
+        _svc(_Up())._require_approved("deployed:arn:aws:harness/mine", "mine")
+
+
+def test_a_deployed_id_still_binds_during_a_registry_outage(registry_on):
+    _svc(_Down())._require_approved("deployed:arn:aws:harness/mine", "mine")
+
+
+def test_the_default_runtime_binds_by_its_deployed_id(registry_on):
+    _svc(_Up())._require_approved("deployed:arn:aws:rt/default", "default")
+
+
+def test_resolving_a_deployed_id_is_refused_on_a_working_registry(registry_on):
+    from services.agent_access import AgentTargetMismatch, _resolve_record
+    with pytest.raises(AgentTargetMismatch):
+        _resolve_record("deployed:arn:aws:harness/mine", _Up())

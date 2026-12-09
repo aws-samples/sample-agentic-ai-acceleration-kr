@@ -76,7 +76,13 @@ export async function proxyToBackend(
 
   const responseHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
-    if (!STRIP_RESPONSE_HEADERS.has(key.toLowerCase())) responseHeaders.set(key, value);
+    const name = key.toLowerCase();
+    if (STRIP_RESPONSE_HEADERS.has(name)) return;
+    // Set-Cookie is the one header that arrives once per value. `set` kept only
+    // the last, so a response setting several cookies reached the browser with
+    // one (app hosting's gate sets three; measured 2026-12-06).
+    if (name === "set-cookie") responseHeaders.append(key, value);
+    else responseHeaders.set(key, value);
   });
 
   let body = upstream.body;

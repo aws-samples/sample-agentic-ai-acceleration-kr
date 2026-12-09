@@ -149,6 +149,14 @@ def cognito_login_enabled() -> bool:
     return bool(config.COGNITO_USER_POOL_ID and config.COGNITO_USER_POOL_CLIENT_ID)
 
 
+def _revocations():
+    """The shared revocation store, or None without a users table. Lazy: the
+    dependency module imports this one."""
+    from core.dependencies import token_revocations
+
+    return token_revocations
+
+
 def _user_from_cognito(token: str) -> AuthUser:
     try:
         claims = _decode_token(token)
@@ -161,6 +169,29 @@ def _user_from_cognito(token: str) -> AuthUser:
             status_code=401,
             detail="액세스 토큰이 필요합니다 (id 토큰은 사용할 수 없습니다).",
         )
+
+    # A token from another app client of the same pool is not one this
+    # application issued, whatever groups it names.
+    client_id = config.COGNITO_USER_POOL_CLIENT_ID
+    if client_id and claims.get("client_id") != client_id:
+        logger.info("Rejected Cognito token issued to another app client")
+        raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
+
+    # Disabled, deleted, demoted or removed from a team since this token was
+    # issued: its claims are stale by decision, not by expiry.
+    revocations = _revocations()
+    if revocations is not None:
+        from services.token_revocation import RevocationUnavailable
+
+        claimed = claims.get("cognito:groups")
+        privileged = isinstance(claimed, list) and ADMIN_GROUP in claimed
+        try:
+            stale = revocations.revoked(claims.get("sub") or "", claims.get("iat"), fail_closed=privileged)
+        except RevocationUnavailable:
+            # Whether this admin was demoted cannot be read: do not act on it.
+            raise HTTPException(status_code=503, detail="잠시 후 다시 시도해 주세요.")
+        if stale:
+            raise HTTPException(status_code=401, detail="다시 로그인해 주세요.")
 
     groups = claims.get("cognito:groups")
     groups = list(groups) if isinstance(groups, list) else []

@@ -12,11 +12,12 @@
 import {
   authConfigUrl,
   buildAuthorizeUrl,
+  nonceMatches,
   parseCallbackParams,
   sha256Challenge,
   base64UrlEncode,
 } from "@/lib/oidcCore.mjs";
-import { type AuthTokens, expiresAtFrom } from "@/lib/auth";
+import { type AuthTokens, decodeJwtPayload, expiresAtFrom } from "@/lib/auth";
 
 export interface LoginProvider {
   id: string;
@@ -145,6 +146,10 @@ export async function completeLogin(): Promise<AuthTokens> {
     throw new Error("state 불일치 — 로그인을 다시 시도해주세요.");
   }
 
+  // The nonce is single-use. Read and clear it before anything below can fail.
+  const expectedNonce = sessionStorage.getItem(NONCE_KEY);
+  sessionStorage.removeItem(NONCE_KEY);
+
   const providerId = sessionStorage.getItem(PROVIDER_KEY) ?? "";
   const provider = await getOidcProvider(providerId);
   const endpoints = await getEndpoints(provider.issuer_url);
@@ -164,12 +169,17 @@ export async function completeLogin(): Promise<AuthTokens> {
   });
   if (!res.ok) throw new Error(`토큰 교환 실패: ${res.status}`);
 
+  const data = await res.json();
+  // A token whose nonce is not ours was issued for another login attempt.
+  if (!nonceMatches(decodeJwtPayload(data.id_token ?? ""), expectedNonce)) {
+    throw new Error("nonce 불일치 — 로그인을 다시 시도해주세요.");
+  }
+
   sessionStorage.removeItem(VERIFIER_KEY);
   sessionStorage.removeItem(STATE_KEY);
-  sessionStorage.removeItem(NONCE_KEY);
   sessionStorage.removeItem(PROVIDER_KEY);
 
-  return tokensFrom(await res.json(), provider.id);
+  return tokensFrom(data, provider.id);
 }
 
 /** Where the user was before login; consumed once. */

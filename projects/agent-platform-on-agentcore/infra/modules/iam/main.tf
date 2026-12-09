@@ -25,6 +25,33 @@ resource "aws_iam_role" "task" {
   assume_role_policy = data.aws_iam_policy_document.assume.json
 }
 
+# Task role for the web container only. The web container is the internet-facing
+# Next.js proxy and makes no AWS calls, so this role carries no policies: a
+# compromise of the web container then gets no AWS permissions at all, instead
+# of the server's full set. The trust is pinned to this account so a role from
+# another account's ECS cannot be made to assume it. Nothing here needs ECS Exec
+# (no service sets enable_execute_command); if that is ever turned on, the
+# ssmmessages channel actions must be granted to this role.
+data "aws_iam_policy_document" "assume_web" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "web_task" {
+  name               = "${var.project}-ecs-web-task"
+  assume_role_policy = data.aws_iam_policy_document.assume_web.json
+}
+
 data "aws_iam_policy_document" "task" {
   statement {
     sid    = "Bedrock"
@@ -695,6 +722,9 @@ data "aws_iam_policy_document" "task_org" {
         "cognito-idp:AdminDisableUser",
         "cognito-idp:AdminEnableUser",
         "cognito-idp:AdminResetUserPassword",
+        # Revokes refresh tokens when an admin disables, deletes or demotes a user,
+        # so the user's existing sessions end instead of living until expiry.
+        "cognito-idp:AdminUserGlobalSignOut",
       ]
       resources = [statement.value]
     }
@@ -755,4 +785,108 @@ resource "aws_iam_role_policy" "task" {
   name   = "${var.project}-ecs-task-policy"
   role   = aws_iam_role.task.id
   policy = data.aws_iam_policy_document.task.json
+}
+
+# App hosting. One managed policy, like task_org above, and only when
+# enable_app_hosting. The server writes content and the host pointers and reads
+# the signing key; it cannot change the distribution, its functions or its keys.
+data "aws_iam_policy_document" "task_apps" {
+  count = var.enable_app_hosting ? 1 : 0
+
+  # Unpacked content, under sites/ only. The pages the distribution answers with
+  # itself (__site/) are Terraform's.
+  statement {
+    sid    = "AppSiteContent"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = ["${var.app_hosting_site_bucket_arn}/sites/*"]
+  }
+
+  statement {
+    sid       = "AppSiteContentList"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.app_hosting_site_bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["sites/*"]
+    }
+  }
+
+  # Which content each app host serves. Data-plane actions on this one store.
+  statement {
+    sid    = "AppHostPointers"
+    effect = "Allow"
+    actions = [
+      "cloudfront-keyvaluestore:DescribeKeyValueStore",
+      "cloudfront-keyvaluestore:GetKey",
+      "cloudfront-keyvaluestore:ListKeys",
+      "cloudfront-keyvaluestore:PutKey",
+      "cloudfront-keyvaluestore:DeleteKey",
+    ]
+    resources = [var.app_hosting_kvs_arn]
+  }
+
+  # The key the server signs passes with.
+  statement {
+    sid       = "AppSigningKeyRead"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [var.app_hosting_signing_secret_arn]
+  }
+
+  # Bundles: read to serve and check, write to upload, delete to move to deleted/.
+  statement {
+    sid    = "AppBundlesBucket"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+    ]
+    resources = ["${var.app_hosting_bucket_arn}/*"]
+  }
+
+  statement {
+    sid       = "AppBundlesBucketList"
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.app_hosting_bucket_arn]
+  }
+
+  # The records. The server calls GetItem, PutItem, DeleteItem and Scan, and never
+  # Query or UpdateItem, so neither is granted. DescribeTable is for the startup check.
+  statement {
+    sid    = "AppsTable"
+    effect = "Allow"
+    actions = [
+      "dynamodb:DescribeTable",
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:Scan",
+    ]
+    resources = [var.app_hosting_table_arn]
+  }
+}
+
+# The team-membership read behind each pass (ListUsersInGroup on the pool) is
+# already in task_org above: CognitoOrgManagement.
+
+resource "aws_iam_policy" "task_apps" {
+  count  = var.enable_app_hosting ? 1 : 0
+  name   = "${var.project}-ecs-task-apps-policy"
+  policy = data.aws_iam_policy_document.task_apps[0].json
+}
+
+resource "aws_iam_role_policy_attachment" "task_apps" {
+  count      = var.enable_app_hosting ? 1 : 0
+  role       = aws_iam_role.task.name
+  policy_arn = aws_iam_policy.task_apps[0].arn
 }

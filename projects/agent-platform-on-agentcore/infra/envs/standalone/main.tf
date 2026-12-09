@@ -84,6 +84,38 @@ module "dynamodb" {
   teams_table_name     = "${var.project}-teams"
   runs_table_name      = "${var.project}-runs"
   allow_destroy        = var.allow_destroy
+
+  # App hosting's records; absent from the plan when the feature is off.
+  enable_apps_table = var.enable_app_hosting
+  apps_table_name   = "${var.project}-apps"
+}
+
+# App hosting (optional): the bundles and site buckets, the CloudFront
+# distribution for *.<app_hosting_domain> and its signing key. Absent from the
+# plan when enable_app_hosting = false. See infra/README.md "앱 호스팅".
+module "app_hosting" {
+  source          = "../../modules/app_hosting"
+  count           = var.enable_app_hosting ? 1 : 0
+  project         = var.project
+  region          = var.region
+  bucket_suffix   = var.bucket_suffix
+  domain          = var.app_hosting_domain
+  certificate_arn = var.app_hosting_certificate_arn
+  # The platform's own address unless told otherwise.
+  platform_url = (
+    var.app_hosting_platform_url != "" ? var.app_hosting_platform_url
+    : (var.public_host != "" && var.certificate_arn != "" ? "https://${var.public_host}" : "")
+  )
+  zone_id       = var.app_hosting_zone_id
+  allow_destroy = var.allow_destroy
+
+  python_bin             = var.registry_python_bin
+  signing_key_generation = var.app_hosting_signing_key_generation
+
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
 }
 
 module "ecr" {
@@ -205,6 +237,7 @@ module "harness_role" {
   region            = var.region
   skills_bucket_arn = module.s3_skills.bucket_arn
   create_boundary   = true
+  guardrail_arn     = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
 }
 
 module "gateway_policies" {
@@ -281,6 +314,35 @@ module "iam" {
   gateway_arn            = module.mcp_gateway.gateway_arn
   user_pool_arn          = module.cognito.user_pool_arn
   registry_sync_role_arn = local.registry_sync_role
+
+  # App hosting grants (modules/iam task_apps). All empty when the feature is off.
+  enable_app_hosting             = var.enable_app_hosting
+  app_hosting_bucket_arn         = var.enable_app_hosting ? module.app_hosting[0].bucket_arn : ""
+  app_hosting_site_bucket_arn    = var.enable_app_hosting ? module.app_hosting[0].site_bucket_arn : ""
+  app_hosting_table_arn          = var.enable_app_hosting ? module.dynamodb.apps_table_arn : ""
+  app_hosting_kvs_arn            = var.enable_app_hosting ? module.app_hosting[0].kvs_arn : ""
+  app_hosting_signing_secret_arn = var.enable_app_hosting ? module.app_hosting[0].signing_secret_arn : ""
+}
+
+locals {
+  # Server settings for app hosting, merged into server_env only when enabled, so
+  # an existing deployment's task definition is unchanged. The signing key is
+  # passed by ARN only: its value is read by the server at runtime, never placed
+  # in the task definition.
+  app_hosting_env = var.enable_app_hosting ? {
+    APP_HOSTING_ENABLED            = "true"
+    APPS_TABLE                     = module.dynamodb.apps_table_name
+    APPS_BUCKET                    = module.app_hosting[0].bucket_name
+    APP_HOSTING_DOMAIN             = var.app_hosting_domain
+    APP_HOSTING_SITE_BUCKET        = module.app_hosting[0].site_bucket_name
+    APP_HOSTING_KVS_ARN            = module.app_hosting[0].kvs_arn
+    APP_HOSTING_KEY_PAIR_ID        = module.app_hosting[0].key_pair_id
+    APP_HOSTING_SIGNING_SECRET_ARN = module.app_hosting[0].signing_secret_arn
+    APP_HOSTING_SESSION_SECONDS    = tostring(var.app_hosting_session_seconds)
+    APP_HOSTING_MAX_APPS           = tostring(var.app_hosting_max_apps)
+    APP_HOSTING_MAX_APPS_PER_USER  = tostring(var.app_hosting_max_apps_per_user)
+    APP_HOSTING_SELF_APPROVAL      = tostring(var.app_hosting_self_approval)
+  } : {}
 }
 
 module "ecs" {
@@ -295,6 +357,7 @@ module "ecs" {
   server_sg_id       = module.network.server_sg_id
   execution_role_arn = module.iam.execution_role_arn
   task_role_arn      = module.iam.task_role_arn
+  web_task_role_arn  = module.iam.web_task_role_arn
   server_image       = var.server_image
   web_image          = var.web_image
   desired_count      = var.desired_count
@@ -310,7 +373,7 @@ module "ecs" {
 
   namespace_name = local.namespace_name
 
-  server_env = {
+  server_env = merge({
     AWS_REGION             = var.region
     PLATFORM               = var.project
     MODEL_COST_AIP_ENABLED = tostring(var.enable_model_cost_aip)
@@ -332,6 +395,11 @@ module "ecs" {
     # Offered by the Register dialog as the IAM credential for record sync.
     REGISTRY_SYNC_ROLE_ARN     = local.registry_sync_role
     HARNESS_EXECUTION_ROLE_ARN = module.harness_role.role_arn
+    # The guardrail the server adds to every harness model call. Empty = none.
+    HARNESS_GUARDRAIL_ID      = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
+    HARNESS_GUARDRAIL_VERSION = var.harness_guardrail ? module.bedrock_guardrail.guardrail_version : ""
+    # Registry approval takes a second admin unless the operator opts out.
+    REGISTRY_ALLOW_SELF_APPROVAL = tostring(var.registry_allow_self_approval)
     # Organization page: teams the server creates at runtime live here; the
     # server fences their roles with the boundary and writes their Cedar
     # policies to the engine (empty when the stack has none).
@@ -374,7 +442,7 @@ module "ecs" {
     KNOWLEDGE_SOURCE_BUCKETS = join(",", local.knowledge_source_buckets)
     # The stack's own source bucket, which managed S3 knowledge bases write to.
     KNOWLEDGE_PLATFORM_SOURCE_BUCKET = module.s3_knowledge.source_bucket_name
-  }
+  }, local.app_hosting_env)
 
   web_env = {
     # The web container proxies API calls at runtime rather than baking in a
@@ -389,6 +457,14 @@ module "ecs" {
       : "http://${module.ecs.alb_dns_name}:8081"
     )
   }
+}
+
+module "waf" {
+  source     = "../../modules/waf"
+  count      = var.enable_waf ? 1 : 0
+  project    = var.project
+  alb_arn    = module.ecs.alb_arn
+  rate_limit = var.waf_rate_limit
 }
 
 module "alarms" {
