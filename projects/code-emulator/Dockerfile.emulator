@@ -1,0 +1,9 @@
+# Probe image for Runtime Instances: an emu-docker Android emulator image plus a standalone CPython and agent.py.
+# No RUN steps, so it builds on an arm64 laptop without emulating x86_64. lab.py stages python/ into the context.
+ARG BASE
+FROM ${BASE}
+COPY python /opt/python
+COPY agent.py /opt/cwe/agent.py
+EXPOSE 8080
+HEALTHCHECK NONE
+CMD ["/opt/python/bin/python3", "/opt/cwe/agent.py"]
