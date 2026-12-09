@@ -435,6 +435,45 @@ class StreamingService:
         # stream must not care about.
         self.usage_service = usage_service
 
+    def _remember_app(self, thread_id: str, app: Dict[str, Any]) -> None:
+        """Keep an app mount with the thread, so a reopened conversation shows it.
+
+        The mount signal lives only in the stream, and a thread read back from
+        storage had its tool calls but no apps (measured 2026-12-06 with draw.io and
+        Excalidraw). The browser already renders whatever `values.mcpApps` holds,
+        in the shape it builds from the live signal, so that is what is stored. One
+        entry per tool call: a replayed or repeated signal replaces its own.
+
+        Never raises: losing the restore must not cost the turn.
+        """
+        tool_call_id = app.get("toolCallId")
+        if not tool_call_id:
+            return
+        entry = {
+            key: app.get(key)
+            for key in ("recordId", "toolCallId", "toolName", "resourceUri", "messageId")
+        }
+        try:
+            thread = self.thread_service.get_thread(thread_id)
+            if not thread:
+                return
+            stored = thread.values.get("mcpApps")
+            apps = [
+                a
+                for a in (stored if isinstance(stored, list) else [])
+                if isinstance(a, dict) and a.get("toolCallId") != tool_call_id
+            ]
+            apps.append(entry)
+            thread.values["mcpApps"] = apps
+            self.thread_service.repository.update(thread_id, thread)
+        except Exception:
+            logger.warning(
+                "Could not store the app of tool call %s on thread %s",
+                tool_call_id,
+                thread_id,
+                exc_info=True,
+            )
+
     def _resolve_app_record(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """앱 마운트 신호에 그 앱을 제공하는 MCP 레코드 id를 채운다.
 
@@ -1514,6 +1553,9 @@ class StreamingService:
                         signalled_tool_calls.add(
                             event["event"]["mcpApp"].get("toolCallId")
                         )
+                        await _off_loop(
+                            self._remember_app, thread_id, event["event"]["mcpApp"]
+                        )
 
                     # Strands Agent format: {"event": {"messageStart": {...}, ...}}
                     # Yield event as SSE immediately (non-blocking) - don't delay streaming!
@@ -1540,6 +1582,9 @@ class StreamingService:
                     if app_signal:
                         signalled_tool_calls.add(
                             app_signal["event"]["mcpApp"]["toolCallId"]
+                        )
+                        await _off_loop(
+                            self._remember_app, thread_id, app_signal["event"]["mcpApp"]
                         )
                         yield f"data: {json.dumps(app_signal, default=str)}\n\n"
 

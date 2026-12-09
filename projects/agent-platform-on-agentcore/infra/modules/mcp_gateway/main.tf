@@ -381,7 +381,7 @@ resource "null_resource" "websearch_target" {
 
 # --- MCP servers hosted on AgentCore Runtime -----------------------------------
 
-# A runtime deployed with `-p MCP` (e.g. mcp-apps-server's bap_platform_status) is
+# A runtime deployed with `-p MCP` is
 # attached as an mcpServer target, so the runtime agent and harnesses reach its
 # tools through this one gateway. The gateway role signs each call (SigV4, service
 # bedrock-agentcore) with the InvokeAgentRuntime grant above; a harness cannot call

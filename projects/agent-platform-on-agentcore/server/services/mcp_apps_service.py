@@ -12,7 +12,7 @@ from botocore.exceptions import ClientError
 from mcp_core.app_session import UiResourcePayload, parse_resource_result
 from mcp_core.ui_meta import resource_uri_of
 from models.registry import DESCRIPTOR_MCP
-from services.harness_service import _mcp_url
+from services.harness_service import _mcp_url, _tool_name
 from services.registry_service import RegistryService, gateway_arn_of
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,35 @@ _GATEWAY_TOOL_SEPARATOR = "___"
 # 정상 서버는 실측 1.5~2s에 응답하므로 넉넉하되, Next 프록시의 30s idle 상한과 walk가
 # 여러 레코드를 순회하는 점을 고려해 레코드당 상한을 그 아래로 둔다.
 _LIST_TOOLS_TIMEOUT_SECONDS = 10.0
+
+
+def _prefix_free(called: str, tool_names, server: Optional[str] = None) -> Optional[str]:
+    """The server's own name for a tool the agent called, or None.
+
+    Whatever sits between the agent and the server renames its tools: an AgentCore
+    gateway calls them `<target>___<tool>`, and a harness that attaches the server
+    directly (`remote_mcp`) calls them `<server>_<tool>` (measured 2026-12-06 with
+    the public Excalidraw and draw.io servers: `excalidraw_create_view`). The
+    server knows neither form.
+
+    An exact name wins, then the gateway form. The harness form has no separator
+    of its own, so only one prefix is taken off: `server`, the name the harness
+    gives this record's tool (`harness_service._tool_name` of the record name).
+    Any other `<something>_<tool>` is not this server's tool — matching on the
+    suffix alone would let one name stand for another server's tool.
+    """
+    names = [n for n in tool_names if n]
+    if called in names:
+        return called
+    if _GATEWAY_TOOL_SEPARATOR in called:
+        bare = called.split(_GATEWAY_TOOL_SEPARATOR, 1)[1]
+        if bare in names:
+            return bare
+    if server and called.startswith(server + "_"):
+        bare = called[len(server) + 1 :]
+        if bare in names:
+            return bare
+    return None
 
 
 def gateway_mcp_url(gateway_arn: str) -> Optional[str]:
@@ -143,7 +172,7 @@ class McpAppsRelay:
         if cached:
             return cached
 
-        for record_id, tool_name, resource_uri in self._walk_app_tools():
+        for record_id, _name, resource_uri, _server in self._walk_app_tools():
             if resource_uri == uri:
                 return record_id
 
@@ -157,30 +186,29 @@ class McpAppsRelay:
         발행하지만, harness 는 AWS 가 실행하므로 서버가 받는 것은 Converse 이벤트뿐이다
         — 툴 정의도 `_meta` 도 없다. 스트림에 남는 유일한 단서가 툴 이름이다.
 
-        게이트웨이 접두사(`<target>___<tool>`)를 벗긴 이름으로도 맞춰본다. harness 는
-        MCP 레코드를 게이트웨이 도구로 붙이므로 이 경로에서는 접두사가 기본값이다.
+        접두사가 붙은 이름으로도 맞춰본다 (`_prefix_free`). harness 는 MCP 레코드를
+        게이트웨이 도구(`<target>___<tool>`)나 원격 MCP 도구(`<server>_<tool>`)로 붙이므로
+        이 경로에서는 접두사가 기본값이다.
 
         찾지 못하면 None — 앱이 없는 툴이 대부분이고, 그것이 오류일 이유는 없다.
         """
-        candidates = {tool_name}
-        if _GATEWAY_TOOL_SEPARATOR in tool_name:
-            candidates.add(tool_name.split(_GATEWAY_TOOL_SEPARATOR, 1)[1])
-
         cached = self._app_by_tool.get(tool_name)
         if cached:
             return cached
 
-        for record_id, name, resource_uri in self._walk_app_tools():
-            if name in candidates:
-                found = (record_id, resource_uri)
-                with self._lock:
-                    self._app_by_tool[tool_name] = found
-                return found
+        for record_id, name, resource_uri, server in self._walk_app_tools():
+            if _prefix_free(tool_name, [name], server) is None:
+                continue
+            found = (record_id, resource_uri)
+            with self._lock:
+                self._app_by_tool[tool_name] = found
+            return found
 
         return None
 
     def _walk_app_tools(self):
-        """등록된 MCP 레코드의 앱 달린 툴을 (record_id, 툴 이름, resourceUri) 로 훑는다.
+        """등록된 MCP 레코드의 앱 달린 툴을 (record_id, 툴 이름, resourceUri, harness 가
+        이 레코드의 툴에 붙이는 접두사) 로 훑는다.
 
         찾은 것은 캐시에 넣는다 — 이 순회는 레코드마다 MCP 세션을 열기 때문에, 호출마다
         반복할 수 있는 비용이 아니다.
@@ -218,7 +246,18 @@ class McpAppsRelay:
                 name = getattr(tool, "name", None)
                 with self._lock:
                     self._record_by_resource.setdefault(resource_uri, record_id)
-                yield record_id, name, resource_uri
+                yield record_id, name, resource_uri, _tool_name(summary.name or "")
+
+    def _harness_prefix(self, record_id: str) -> Optional[str]:
+        """The name a harness gives this record's tools, or None if it cannot be read.
+
+        None only turns the harness form off; exact and gateway names still resolve.
+        """
+        try:
+            name = getattr(self._registry.get_record(record_id), "name", None)
+        except Exception:
+            return None
+        return _tool_name(name) if isinstance(name, str) and name else None
 
     def list_tools(self, record_id: str) -> tuple:
         """(endpoint, 툴 정보 리스트). 레코드 하나를 검사하기 위한 목록이다.
@@ -269,7 +308,7 @@ class McpAppsRelay:
         """앱을 띄운 툴의 정의(MCP `Tool`)를 돌려준다 — `hostContext.toolInfo` 용.
 
         규격의 `toolInfo.tool` 은 name·inputSchema 를 포함한 툴 정의다. 게이트웨이 경유
-        이름(`<target>___<tool>`)은 원본 서버에 없으므로 접두사를 벗긴 이름으로도 찾되,
+        이름(`<target>___<tool>`, `<server>_<tool>`)은 원본 서버에 없으므로 접두사를 벗긴 이름으로도 찾되,
         돌려주는 `name` 은 호스트가 부른 이름 그대로 둔다 — 앱이 그 이름으로 다시
         `tools/call` 을 하면 릴레이가 같은 규칙으로 찾는다.
 
@@ -280,12 +319,9 @@ class McpAppsRelay:
         by_name = {
             getattr(tool, "name", None): tool for tool in self._session_list_tools(url)
         }
-        resolved = tool_name
-        if resolved not in by_name and _GATEWAY_TOOL_SEPARATOR in tool_name:
-            bare = tool_name.split(_GATEWAY_TOOL_SEPARATOR, 1)[1]
-            if bare in by_name:
-                resolved = bare
-        tool = by_name.get(resolved)
+        tool = by_name.get(
+            _prefix_free(tool_name, by_name, self._harness_prefix(record_id))
+        )
         if tool is None:
             raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
 
@@ -329,7 +365,9 @@ class McpAppsRelay:
         검증하다 발견했다 — 스텁 테스트에서는 드러나지 않는다.
         """
         url = self.resolve_endpoint(record_id)
-        verdict, result = self._session_list_and_call(url, tool_name, arguments)
+        verdict, result = self._session_list_and_call(
+            url, tool_name, arguments, self._harness_prefix(record_id)
+        )
 
         if verdict == "not_found":
             raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
@@ -355,7 +393,11 @@ class McpAppsRelay:
         return list_tools(url, timeout=_LIST_TOOLS_TIMEOUT_SECONDS)
 
     def _session_list_and_call(
-        self, url: str, tool_name: str, arguments: Dict[str, Any]
+        self,
+        url: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        server: Optional[str] = None,
     ) -> Any:
         """한 세션에서 visibility를 검사하고 호출한다.
 
@@ -374,15 +416,10 @@ class McpAppsRelay:
             # since tools/list followed `nextCursor` (bst T1 smoke, 2026-10-18).
             by_name = {getattr(tool, "name", None): tool for tool in session.list_tools()}
 
-            # 게이트웨이 경유 에이전트는 `<target>___<tool>`로 부른다. 원본 서버는 그
-            # 이름을 모르므로 접두사를 벗긴 이름으로도 찾아본다 — 이 세션 안에서 해야
-            # 목록을 두 번 읽지 않는다.
-            resolved = tool_name
-            if resolved not in by_name and _GATEWAY_TOOL_SEPARATOR in tool_name:
-                bare = tool_name.split(_GATEWAY_TOOL_SEPARATOR, 1)[1]
-                if bare in by_name:
-                    resolved = bare
-
+            # 에이전트는 접두사가 붙은 이름으로 부른다 (`_prefix_free`). 원본 서버는 그
+            # 이름을 모르므로 벗긴 이름으로 찾는다 — 이 세션 안에서 해야 목록을 두 번
+            # 읽지 않는다.
+            resolved = _prefix_free(tool_name, by_name, server)
             tool = by_name.get(resolved)
             if tool is None:
                 return "not_found", None

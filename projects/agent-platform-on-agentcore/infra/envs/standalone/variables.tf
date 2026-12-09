@@ -138,7 +138,7 @@ variable "runtime_mcp_listing_mode" {
 }
 
 variable "runtime_mcp_servers" {
-  description = "MCP servers on AgentCore Runtime to attach to the MCP gateway: target name => runtime ARN. Set after deploying mcp-apps-server, e.g. { \"platform-status\" = \"<bap_platform_status runtime ARN>\" }."
+  description = "MCP servers on AgentCore Runtime to attach to the MCP gateway: target name => runtime ARN. e.g. { \"my-server\" = \"<runtime ARN>\" }."
   type        = map(string)
   default     = {}
 }

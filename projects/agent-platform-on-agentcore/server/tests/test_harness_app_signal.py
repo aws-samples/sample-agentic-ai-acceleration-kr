@@ -98,3 +98,24 @@ def test_an_unknown_tool_resolves_to_nothing():
 def test_a_record_without_an_endpoint_does_not_stop_the_search():
     """엔드포인트 없는 MCP 레코드가 앞에 있어도 탐색이 끝까지 간다."""
     assert relay().app_for_tool("get_platform_status") is not None
+
+
+def test_a_remote_mcp_prefixed_tool_name_resolves_too():
+    """harness 가 서버를 원격 MCP 도구로 붙이면 `<레코드 이름>_<tool>` 로 부른다."""
+    assert relay().app_for_tool("apps_get_platform_status") == ("apps", APP_URI)
+
+
+def test_only_the_records_own_name_is_taken_off():
+    """끝이 같다고 그 서버의 툴이 아니다: `x_create_view` 는 `view` 도, 다른 이름의
+    서버가 가진 `create_view` 도 아니다."""
+    both = ProbeRelay(
+        StubRegistry(["short", "long"]),
+        {
+            "short": [StubTool("view", "ui://short/app.html")],
+            "long": [StubTool("create_view", "ui://long/app.html")],
+        },
+    )
+
+    assert both.app_for_tool("x_create_view") is None
+    assert both.app_for_tool("long_create_view") == ("long", "ui://long/app.html")
+    assert both.app_for_tool("forget_platform_status") is None

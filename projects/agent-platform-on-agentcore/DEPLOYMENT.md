@@ -415,58 +415,60 @@ cd infra/builtin_tools_gateway
 
 ## MCP 서버 연결 (MCP Apps)
 
-플랫폼은 [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) 규격을 지원합니다. 툴에
+플랫폼은 [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) 규격의 호스트입니다. 툴에
 `ui://` 리소스를 붙인 MCP 서버라면 어떤 것이든, 그 툴이 불릴 때 채팅 안에 앱이 렌더링됩니다
-(서버가 리소스를 릴레이하고 웹이 샌드박스 iframe 에 띄웁니다). 붙이는 순서는 서버와 관계없이
-같습니다.
+(서버가 리소스를 릴레이하고 웹이 샌드박스 iframe 에 띄웁니다). 저장소에 예제 서버는 없습니다.
+공개된 MCP Apps 서버를 붙여 확인합니다.
 
-1. MCP 서버를 AgentCore Runtime 에 올린다 (`-p MCP`).
-2. `runtime_mcp_servers` 에 Runtime ARN 을 넣고 apply 해 `bap-gateway` 타깃으로 붙인다. 에이전트와
-   Harness 가 툴을 부를 수 있게 된다.
-3. Registry 에 MCP 레코드로 등록한다. 화면이 앱 리소스를 찾을 수 있게 된다.
+### 공개 서버 붙이기
 
-아래는 저장소에 들어 있는 예제 서버 [`mcp-apps-server/`](mcp-apps-server/README.md)(플랫폼
-텔레메트리 대시보드) 기준입니다. 붙이지 않아도 플랫폼은 그대로 동작합니다.
+인증 없이 열려 있는 streamable-http 서버는 두 단계면 됩니다.
+
+1. 웹의 Registry 화면 → 등록 → 유형 **MCP**, 원격 URL 에 서버 주소를 넣습니다.
+2. Agent Harness 화면에서 에이전트를 만들 때 그 MCP 레코드를 고릅니다.
+
+| 서버 | 원격 URL | 앱을 띄우는 툴 |
+|---|---|---|
+| Excalidraw | `https://mcp.excalidraw.com/mcp` | `create_view` |
+| draw.io | `https://mcp.draw.io/mcp` | `create_diagram`, `create_semantic_diagram` |
+
+채팅에서 그 에이전트를 고르고 "Excalidraw 로 그려줘" 처럼 물으면 그림이 답변 안에 나타납니다.
+두 서버로 확인한 것(2026-12-06): 앱 렌더링, 한 대화에 앱 여러 개, 앱이 부르는 앱 전용 툴,
+앱이 CSP 로 요청한 외부 도메인과 클립보드 권한, 앱이 보낸 모델 컨텍스트, 대화를 다시 열었을 때
+앱 복원.
+
+대화를 다시 열면 앱도 다시 뜹니다. 저장된 툴 결과가 있으면 그것으로 그리고, 결과가 없거나
+harness 가 큰 결과를 요약문으로 바꿔 둔 경우에는 같은 툴을 같은 인자로 한 번 더 부릅니다. 그래서
+앱을 띄우는 툴은 다시 불려도 괜찮은 것(그리기·조회)이어야 합니다.
+
+### 직접 만든 서버 붙이기 (AgentCore Runtime)
+
+SigV4 가 필요한 Runtime 위의 서버는 Harness 가 직접 부를 수 없어 Gateway 타깃으로 붙입니다.
 
 **1) Runtime 에 배포**
 
 ```bash
-cd mcp-apps-server
-agentcore configure --entrypoint server.py --name bap_platform_status \
-  --requirements-file requirements.txt --region ap-northeast-1 --ecr auto -p MCP
+agentcore configure --entrypoint server.py --name my_server \
+  --requirements-file requirements.txt --region <region> --ecr auto -p MCP
 agentcore launch
 ```
 
-**2) 실행 역할에 CloudWatch 읽기 권한**
+계약: streamable-http `/mcp`, `stateless_http=True`, `0.0.0.0:8000`, ARM64.
 
-역할은 agentcore CLI 가 만들었으므로 인라인 정책으로 붙입니다. 역할 이름은 `agentcore launch`
-출력이나 `.bedrock_agentcore.yaml` 의 `execution_role` 에 있습니다.
+**2) Gateway 타깃으로 연결**
 
-```bash
-aws iam put-role-policy --role-name <execution-role-name> \
-  --policy-name PlatformTelemetryRead \
-  --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudwatch:GetMetricData"],"Resource":"*"}]}'
-```
-
-**3) Gateway 타깃으로 연결**
-
-Runtime ARN 을 tfvars 에 넣고 apply 하면 `bap-gateway` 에 `platform-status` 타깃(mcpServer,
-Gateway 역할 SigV4)이 생깁니다. `bap_default` 와 Harness 는 이 Gateway 를 통해 툴을 부릅니다.
-
-```bash
-aws bedrock-agentcore-control list-agent-runtimes --region ap-northeast-1 \
-  --query "agentRuntimes[?agentRuntimeName=='bap_platform_status'].agentRuntimeArn" --output text
-```
+Runtime ARN 을 tfvars 에 넣고 apply 하면 `<project>-gateway` 에 타깃(mcpServer, Gateway 역할
+SigV4)이 생깁니다. 기본 에이전트와 Harness 는 이 Gateway 를 통해 툴을 부릅니다.
 
 ```hcl
 runtime_mcp_servers = {
-  "platform-status" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account-id>:runtime/bap_platform_status-XXXXXXXXXX"
+  "my-server" = "arn:aws:bedrock-agentcore:<region>:<account-id>:runtime/my_server-XXXXXXXXXX"
 }
 ```
 
 ```bash
 cd infra/envs/standalone && terraform apply
-terraform output runtime_mcp_endpoints   # 4단계에서 쓸 URL
+terraform output runtime_mcp_endpoints   # 3단계에서 쓸 URL
 ```
 
 타깃은 Gateway 가 생성 시점에 동기화한 툴 목록으로 `tools/list` 에 답합니다(`runtime_mcp_listing_mode =
@@ -475,20 +477,17 @@ terraform output runtime_mcp_endpoints   # 4단계에서 쓸 URL
 ```bash
 python3 infra/modules/mcp_gateway/scripts/gateway_target.py sync \
   --gateway-id $(terraform -chdir=infra/envs/standalone output -raw mcp_gateway_id) \
-  --name platform-status --region <region>
+  --name my-server --region <region>
 ```
 
 `DYNAMIC` 은 매 `tools/list` 를 서버에 전달하므로 재동기화가 필요 없지만, 에이전트 세션마다 MCP 서버의
 microVM 콜드 스타트를 기다리게 됩니다(동시 50 세션에서 툴 로딩 p50 8.8초, 동기화 목록은 0.47초).
 
-**4) Registry 에 MCP 레코드로 등록**
+**3) Registry 에 MCP 레코드로 등록**
 
-웹의 Registry 화면 → 등록 → 유형 **MCP** 로, 원격 URL 에 위 출력의
-`platform-status` 값을 넣습니다. 서버는 이 URL 로 앱 리소스(`ui://`)를 읽어 채팅에 띄웁니다.
-`Sync deployed` 는 MCP 프로토콜 Runtime 을 에이전트로 등록하지 않으므로 이 단계는 직접 합니다.
-
-채팅에서 "플랫폼 상태 보여줘" 처럼 물으면 `platform-status___get_platform_telemetry` 툴이 불리고
-대시보드가 답변 안에 나타납니다.
+웹의 Registry 화면 → 등록 → 유형 **MCP** 로, 원격 URL 에 위 출력의 값을 넣습니다. 서버는 이
+URL 로 앱 리소스(`ui://`)를 읽어 채팅에 띄웁니다. `Sync deployed` 는 MCP 프로토콜 Runtime 을
+에이전트로 등록하지 않으므로 이 단계는 직접 합니다.
 
 ## 팀과 게이트웨이 정책
 
@@ -631,7 +630,7 @@ Terraform 밖에서 만든 리소스를 먼저 지웁니다. 붙이지 않은 �
 1. 웹 화면에서 만든 Harness 와 Knowledge Base 를 각 화면에서 삭제합니다.
 2. 내장 툴 게이트웨이: `./infra/builtin_tools_gateway/deploy.py down`
 3. keep-warm 스케줄: `./agent-runtime/scripts/keepwarm.sh down`
-4. 배포한 Runtime(`bap_default`, 붙였다면 `bap_platform_status` 같은 MCP 서버)과
+4. 배포한 Runtime(`bap_default`, 직접 올린 MCP 서버가 있다면 그것도)과
    `bap_conversations_*` Memory 를 AgentCore 콘솔이나 CLI 로 삭제합니다.
 5. Insights 가 Runtime 사용량 로그를 모으기 위해 만든 CloudWatch Logs delivery 를 지웁니다.
    서버가 떠 있는 동안 리전의 Runtime 마다 `<project>-usage-<runtime>` 이름으로 자동 생성되며,
