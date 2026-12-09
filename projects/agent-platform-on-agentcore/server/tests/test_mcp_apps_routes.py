@@ -29,6 +29,11 @@ class StubRelay:
         self.call_calls = []
         self.tool_meta = {"ui": {"resourceUri": "ui://x/view", "visibility": ["model", "app"]}}
 
+    def authorize(self, record_id, caller, *, teams_enabled):
+        self.authorized = getattr(self, "authorized", []) + [(record_id, caller.sub)]
+        if record_id == "other-team":
+            raise PermissionError("이 MCP 서버를 쓸 수 없습니다.")
+
     def resolve_endpoint(self, record_id):
         if record_id == "missing":
             raise ValueError(f"MCP record '{record_id}' has no endpoint URL")
@@ -317,3 +322,47 @@ def test_relay_routes_are_sync_not_async():
             f"{handler.__name__} must be a sync def so blocking MCP I/O runs in "
             "FastAPI's threadpool, not on the event loop"
         )
+
+
+def test_every_relay_route_refuses_a_record_the_caller_cannot_use(client):
+    """The relay signs with the server's role, so the record id in the body was
+    the whole access check: another team's or an unapproved record must be 403
+    before any session opens."""
+    http, relay = client if isinstance(client, tuple) else (client, None)
+    for path, body in (
+        ("/api/mcp-apps/resources/read", {"record_id": "other-team", "uri": "ui://x/view"}),
+        ("/api/mcp-apps/tools/call", {"record_id": "other-team", "tool_name": "t", "arguments": {}}),
+        ("/api/mcp-apps/tools/describe", {"record_id": "other-team", "tool_name": "t"}),
+    ):
+        assert http.post(path, json=body).status_code == 403, path
+
+
+def test_authorize_checks_approval_and_team():
+    from types import SimpleNamespace
+
+    from services.mcp_apps_service import McpAppsRelay
+
+    def relay(status, team):
+        r = McpAppsRelay.__new__(McpAppsRelay)
+        r._registry = SimpleNamespace(chattable_record=lambda rid: SimpleNamespace(
+            status=status, custom_metadata={"team": team} if team else None, visibility_known=True,
+            descriptor_content=None, name="x"))
+        return r
+
+    member = auth.AuthUser(sub="u1", username="a", groups=["user", "team:finance"])
+    outsider = auth.AuthUser(sub="u2", username="b", groups=["user"])
+    relay("APPROVED", "finance").authorize("r", member, teams_enabled=True)
+    with pytest.raises(PermissionError):
+        relay("APPROVED", "finance").authorize("r", outsider, teams_enabled=True)
+    with pytest.raises(PermissionError):
+        relay("DRAFT", None).authorize("r", member, teams_enabled=True)
+    # An admin reaches any record through the tool tester already.
+    relay("DRAFT", None).authorize("r", auth.AuthUser(sub="a", username="r", groups=["admin"]), teams_enabled=True)
+
+
+def test_a_gateway_tool_must_declare_app_visibility():
+    from mcp_core.ui_meta import declares_app_visibility, is_app_callable
+
+    assert is_app_callable(None) and not declares_app_visibility(None)
+    assert declares_app_visibility({"ui": {"visibility": ["model", "app"]}})
+    assert not declares_app_visibility({"ui": {"visibility": ["model"]}})

@@ -9,6 +9,10 @@ variable "server_sg_id" { type = string }
 variable "execution_role_arn" { type = string }
 variable "task_role_arn" { type = string }
 
+# Separate from task_role_arn: the web container makes no AWS calls and should
+# hold no AWS permissions, so it gets its own (empty) role.
+variable "web_task_role_arn" { type = string }
+
 variable "server_image" { type = string }
 variable "web_image" { type = string }
 

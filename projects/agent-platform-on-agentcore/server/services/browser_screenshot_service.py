@@ -84,7 +84,10 @@ def find_screenshot_key(
     re-run could repeat one, and the recent screenshot is the one being asked for.
     """
     for message in reversed(messages or []):
-        if not isinstance(message, dict):
+        # Only what the agent produced. A user message is stored as the browser
+        # sent it, so a `tool_calls` entry on one is the caller's own text and
+        # must not be able to name an object in the screenshot bucket.
+        if not isinstance(message, dict) or message.get("type") != "ai":
             continue
         for call in message.get("tool_calls") or []:
             if isinstance(call, dict) and call.get("id") == tool_call_id:

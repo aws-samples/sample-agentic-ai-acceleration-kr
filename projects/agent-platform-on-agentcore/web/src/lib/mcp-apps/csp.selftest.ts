@@ -104,6 +104,74 @@ const checks: Array<[string, () => void]> = [
       ["wss://rt.example.com:8443", "https://cdn.example.com/assets/"],
     );
   }],
+
+  ["맨 와일드카드 `*`는 버린다", () => {
+    // 모든 출처를 허용하므로 img-src·connect-src로 데이터가 어디로든 나간다.
+    assert.deepEqual(sanitizeCspDomains(["*"]), []);
+  }],
+  ["스킴만 있는 와일드카드(`https://*`)는 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["https://*"]), []);
+  }],
+  ["TLD만 와일드카드(`https://*.com`)는 버린다", () => {
+    // 와일드카드 뒤에 라벨이 두 개 있어야 등록 가능한 이름이다.
+    assert.deepEqual(sanitizeCspDomains(["https://*.com"]), []);
+  }],
+  ["스킴 없는 와일드카드(`*.example.com`)는 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["*.example.com"]), []);
+  }],
+  ["data·blob·filesystem 스킴은 버린다", () => {
+    assert.deepEqual(
+      sanitizeCspDomains([
+        "data:",
+        "data:image/png;base64,AAAA",
+        "blob:https://a.example/uuid",
+        "filesystem:https://a.example/",
+      ]),
+      [],
+    );
+  }],
+  ["http·ws는 원격 호스트에서 버린다", () => {
+    assert.deepEqual(
+      sanitizeCspDomains(["http://cdn.example.com", "ws://rt.example.com"]),
+      [],
+    );
+  }],
+  ["http·ws는 localhost와 127.0.0.1에서는 허용한다", () => {
+    assert.deepEqual(
+      sanitizeCspDomains(["http://localhost:3000", "ws://127.0.0.1:8080"]),
+      ["http://localhost:3000", "ws://127.0.0.1:8080"],
+    );
+  }],
+  ["한 라벨 호스트(`https://intranet`)는 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["https://intranet"]), []);
+  }],
+  ["IP 주소 호스트는 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["https://10.0.0.1", "https://10.0.0.1:443"]), []);
+  }],
+  ["잘못된 라벨(하이픈 시작)은 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["https://-bad.example.com"]), []);
+  }],
+  ["포트 범위를 벗어나면 버린다", () => {
+    assert.deepEqual(
+      sanitizeCspDomains(["https://a.example:0", "https://a.example:99999"]),
+      [],
+    );
+  }],
+  ["포트 와일드카드(`:*`)는 버린다", () => {
+    assert.deepEqual(sanitizeCspDomains(["https://a.example:*"]), []);
+  }],
+  ["와일드카드 서브도메인에 포트와 경로가 있어도 살린다", () => {
+    assert.deepEqual(
+      sanitizeCspDomains(["https://*.example.com:8443/assets/"]),
+      ["https://*.example.com:8443/assets/"],
+    );
+  }],
+  ["csp 와일드카드는 connect-src를 'none'으로 둔다", () => {
+    // 허용 목록에서 빠지므로 기본값으로 떨어져야 한다.
+    const header = buildCspHeader({ connectDomains: ["*"], frameDomains: ["https://*"] });
+    assert.match(header, /connect-src 'none'/);
+    assert.match(header, /frame-src 'none'/);
+  }],
 ];
 
 let failed = 0;

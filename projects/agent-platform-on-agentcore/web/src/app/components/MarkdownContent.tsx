@@ -1,12 +1,50 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { MermaidDiagram } from "@/app/components/MermaidDiagram";
+import { imageHost, isTrustedImageSrc } from "@/app/components/markdownImage.mjs";
 import { cn } from "@/lib/utils";
+
+/**
+ * An image the model wrote. A foreign-origin image is not loaded until the user
+ * clicks: a prompt-injected model could otherwise leak data through the query string
+ * of an `<img>` URL that the browser fetches on render.
+ */
+function ModelImage({ src: rawSrc, alt }: { src?: string | Blob; alt?: string }) {
+  const src = typeof rawSrc === "string" ? rawSrc : undefined;
+  // Null until mounted, so the server render and the first client render agree.
+  const [origin, setOrigin] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => setOrigin(window.location.origin), []);
+
+  if (!src) return null;
+  const trusted = isTrustedImageSrc(src, origin);
+  if (trusted || loaded) {
+    return (
+      <img
+        src={src}
+        alt={alt ?? ""}
+        loading="lazy"
+        // Keep the page URL out of the request to a third-party host.
+        referrerPolicy={trusted ? undefined : "no-referrer"}
+        className="my-4 max-w-full rounded-md"
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => setLoaded(true)}
+      className="my-4 inline-flex max-w-full items-center rounded-md border border-border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted"
+    >
+      <span className="truncate">외부 이미지 불러오기 · {imageHost(src) || "알 수 없는 출처"}</span>
+    </button>
+  );
+}
 
 interface MarkdownContentProps {
   content: string;
@@ -222,6 +260,9 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
                 )}
                 {...props}
               />
+            ),
+            img: ({ node: _node, src, alt }) => (
+              <ModelImage src={src} alt={alt} />
             ),
             sup: ({ node: _node, className, ...props }) => (
               <sup

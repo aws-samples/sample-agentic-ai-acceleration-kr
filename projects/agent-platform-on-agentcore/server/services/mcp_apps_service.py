@@ -14,6 +14,7 @@ from mcp_core.ui_meta import resource_uri_of
 from models.registry import DESCRIPTOR_MCP
 from services.harness_service import _mcp_url, _tool_name
 from services.registry_service import RegistryService, gateway_arn_of
+from services.team_access import can_see, team_of, visibility_known
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,40 @@ class McpAppsRelay:
         self._bad_endpoints: set = set()
         self._lock = threading.Lock()
 
+    def _chattable(self, record_id: str) -> Any:
+        """The revision chat binds to: the approved one, not an unreviewed edit.
+
+        An app only exists because an agent called this record's tool, and chat
+        runs the approved revision — so the relay must reach that revision's
+        endpoint too, never a DRAFT's URL nobody has reviewed.
+        """
+        read = getattr(self._registry, "chattable_record", None) or self._registry.get_record
+        try:
+            return read(record_id)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code in ("ValidationException", "ResourceNotFoundException"):
+                raise ValueError(f"MCP record '{record_id}' 를 찾을 수 없습니다.")
+            raise
+
+    def authorize(self, record_id: str, caller: Any, *, teams_enabled: bool) -> None:
+        """Refuse a caller who could not have been served this record by chat.
+
+        The relay calls the endpoint with this server's own credentials, so the
+        record id in the request was the only thing standing between any
+        signed-in user and another team's — or an unapproved — MCP server.
+        `PermissionError` → 403, `ValueError` (no such record) → 400.
+        """
+        if caller is None or getattr(caller, "is_admin", False):
+            return
+        detail = self._chattable(record_id)
+        if (getattr(detail, "status", None) or "").upper() != "APPROVED":
+            raise PermissionError("승인되지 않은 MCP 서버입니다.")
+        if not can_see(
+            team_of(detail), caller, teams_enabled=teams_enabled, known=visibility_known(detail)
+        ):
+            raise PermissionError("이 MCP 서버를 쓸 수 없습니다.")
+
     def resolve_endpoint(self, record_id: str) -> str:
         """레지스트리 레코드에서 MCP 엔드포인트 URL을 얻는다.
 
@@ -126,13 +161,7 @@ class McpAppsRelay:
         ValidationException/ResourceNotFound가 502로 나가고, AWS 내부 메시지가
         응답 본문에 그대로 노출된다 — 배포 환경에서 실제로 그랬다.
         """
-        try:
-            detail = self._registry.get_record(record_id)
-        except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code in ("ValidationException", "ResourceNotFoundException"):
-                raise ValueError(f"MCP record '{record_id}' 를 찾을 수 없습니다.")
-            raise
+        detail = self._chattable(record_id)
 
         url = _mcp_url(detail.descriptor_content)
         if url:
@@ -408,7 +437,8 @@ class McpAppsRelay:
         group이 ExceptionGroup으로 감싸서 호출자의 except가 타입을 놓친다.
         """
         from mcp_core.app_session import open_session
-        from mcp_core.ui_meta import is_app_callable
+        from mcp_core.app_session import _is_agentcore_gateway_url
+        from mcp_core.ui_meta import declares_app_visibility, is_app_callable
 
         with open_session(url) as session:
             # `list_tools` is every page already (a list), not one ListToolsResult:
@@ -429,6 +459,12 @@ class McpAppsRelay:
 
             # 규격 MUST: visibility에 "app"이 없으면 앱 발신 호출을 거부한다.
             if not is_app_callable(meta):
+                return "forbidden", None
+            # A gateway fronts every target the platform has, and this call is
+            # signed as the server — a platform role in Cedar. The spec default
+            # ("app" unless said otherwise) would hand a browser every one of
+            # those tools, so there a tool must declare itself app-callable.
+            if _is_agentcore_gateway_url(url) and not declares_app_visibility(meta):
                 return "forbidden", None
 
             result = session.call_tool(resolved, arguments)

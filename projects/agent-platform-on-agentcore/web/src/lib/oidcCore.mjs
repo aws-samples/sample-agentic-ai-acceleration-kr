@@ -155,6 +155,15 @@ export function parseCallbackParams(search) {
  * the IdP's redirect_uri mismatch. Server-rendered code has no origin to send
  * and gets the plain URL.
  */
+/**
+ * The id_token must echo the nonce this browser sent in the authorize request.
+ * Without the check, a token minted for another login attempt can be replayed
+ * into this one. A missing nonce on either side never matches.
+ */
+export function nonceMatches(claims, expected) {
+  return typeof expected === "string" && expected.length > 0 && claims?.nonce === expected;
+}
+
 export function authConfigUrl(apiBase, origin) {
   const base = `${apiBase ?? ""}/api/auth/config`;
   return origin ? `${base}?origin=${encodeURIComponent(origin)}` : base;

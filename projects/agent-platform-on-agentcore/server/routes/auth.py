@@ -27,7 +27,8 @@ import os
 
 import boto3
 from botocore.config import Config as BotoConfig
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
 
 from core import config
 from core.auth import AuthUser, COGNITO_PROVIDER_ID, cognito_login_enabled, current_user
@@ -186,12 +187,15 @@ def _map_cognito_error(exc: Exception) -> str:
     error_msg = str(exc)
     if "NotAuthorizedException" in error_type or "NotAuthorizedException" in error_msg:
         return "아이디 또는 비밀번호가 올바르지 않습니다."
+    # Same words as a wrong password: a different message here told an
+    # unauthenticated caller which e-mail addresses have accounts.
     if "UserNotFoundException" in error_type or "UserNotFoundException" in error_msg:
-        return "존재하지 않는 사용자입니다."
+        return "아이디 또는 비밀번호가 올바르지 않습니다."
     if "UserNotConfirmedException" in error_type or "UserNotConfirmedException" in error_msg:
         return "확인되지 않은 계정입니다. 먼저 계정을 확인해주세요."
+    # The raw botocore text stays in the log; this route is unauthenticated.
     logger.error(f"Cognito authentication error: {error_msg}")
-    return f"인증에 실패했습니다: {error_msg}"
+    return "인증에 실패했습니다. 잠시 후 다시 시도해 주세요."
 
 
 # Both password routes are plain `def`: the Cognito call is blocking boto3, so
@@ -287,3 +291,28 @@ def refresh(request: RefreshRequest):
         _raise_if_transient(exc)
         logger.error(f"Token refresh failed: {exc}")
         return AuthResponse(success=False, error="세션이 만료되었습니다. 다시 로그인해주세요.")
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str = ""
+
+
+@router.post("/logout", status_code=204)
+def logout(request: LogoutRequest) -> Response:
+    """Revoke the refresh token so signing out ends the session at Cognito too.
+
+    Clearing the browser's storage left the 30-day refresh token valid for
+    anyone who had copied it. No bearer is required: the access token may have
+    expired already, and the refresh token is itself the proof. Always 204 —
+    a token that is unknown or already revoked is not the caller's problem.
+    """
+    client_id, region, client_secret = _get_cognito_config()
+    if client_id and request.refresh_token:
+        try:
+            kwargs = {"Token": request.refresh_token, "ClientId": client_id}
+            if client_secret:
+                kwargs["ClientSecret"] = client_secret
+            _cognito(region).revoke_token(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Refresh token revocation did not run: %s", type(exc).__name__)
+    return Response(status_code=204)

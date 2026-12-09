@@ -70,3 +70,33 @@ def test_filter_hides_records_whose_visibility_is_unknown():
     ]
     assert len(filter_visible(records, member("hr"), teams_enabled=True)) == 1
     assert len(filter_visible(records, member("hr"), teams_enabled=False)) == 2
+
+
+# --- a teams table that cannot be read is not "no teams" ---------------------
+
+def _failing_team_service(rows_then_fail):
+    from services.team_service import TeamService
+
+    class Repo:
+        def __init__(self):
+            self.calls = 0
+
+        def list_teams(self):
+            self.calls += 1
+            if self.calls > rows_then_fail:
+                raise RuntimeError("throttled")
+            return [{"name": "finance", "execution_role_arn": "arn:aws:iam::1:role/x"}]
+
+    return TeamService(repository=Repo())
+
+
+def test_an_unreadable_teams_table_keeps_team_restrictions_on():
+    svc = _failing_team_service(rows_then_fail=0)
+    assert svc.enabled is True
+
+
+def test_a_read_failure_serves_the_last_rows_read():
+    svc = _failing_team_service(rows_then_fail=1)
+    assert svc.names() == {"finance"}
+    assert svc.names() == {"finance"}  # the second read raised
+    assert svc.enabled is True

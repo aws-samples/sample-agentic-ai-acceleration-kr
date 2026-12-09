@@ -150,8 +150,20 @@ def create_thread(
     # is stored as the thread's `values` and is entirely caller-controlled.
     return thread_service.create_thread(
         owner_sub=user.sub,
-        thread_data=thread_data,
+        thread_data=_client_values(thread_data),
     )
+
+
+# Thread values only the server writes. The transcript is what later reads trust
+# — a stored tool result names the screenshot object to serve back, for one —
+# so a client may not replace it wholesale; turns add to it through the stream.
+_SERVER_ONLY_VALUES = ("messages",)
+
+
+def _client_values(values: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(values, dict):
+        return values
+    return {k: v for k, v in values.items() if k not in _SERVER_ONLY_VALUES}
 
 
 @router.get("/{thread_id}/state")
@@ -176,6 +188,7 @@ def update_thread_state(
 ):
     """Update thread state"""
     _owned(thread_id, user)
+    update = update.model_copy(update={"values": _client_values(update.values)})
     try:
         thread = thread_service.update_thread_state(thread_id, update)
         return thread

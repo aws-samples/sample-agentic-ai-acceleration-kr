@@ -113,7 +113,10 @@ interface McpAppViewProps {
   toolResult?: unknown;
   /** 사용자가 스트림을 끊어 이 툴 호출이 취소됐다. */
   toolCancelled?: boolean;
-  /** 앱이 ui/message로 대화에 넣는 텍스트. true면 들어갔다. 없으면 호스트가 거부한다. */
+  /**
+   * 앱이 ui/message로 보낸 텍스트. 대화에 바로 보내지 않고 입력창에 넣는다 — 사용자가 직접
+   * 전송한다. true면 입력창에 들어갔다. 없으면 호스트가 거부한다.
+   */
   onAppMessage?: (text: string) => boolean;
   /** 앱이 ui/update-model-context로 보내는 보조 컨텍스트. 매번 덮어쓴다. */
   onModelContext?: (context: Record<string, unknown>) => void;
@@ -366,12 +369,16 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
       if (url.protocol !== "https:" && url.protocol !== "http:") {
         throw new Error("http(s) URL만 열 수 있습니다.");
       }
+      // 앱이 보낸 링크는 목적지를 사용자가 확인한 뒤에만 연다.
+      if (!window.confirm(`다음 사이트를 새 탭에서 열까요?\n${url.host}`)) {
+        throw new Error("사용자가 링크 열기를 취소했습니다.");
+      }
       window.open(url.href, "_blank", "noopener,noreferrer");
       return {};
     };
 
-    // onmessage — 앱이 대화에 메시지를 넣는다 (규격 SHOULD). 호스트가 받을 수 없는
-    // 상태(응답 중)면 isError 로 알린다 — 예외로 던지면 앱이 원인을 구분하지 못한다.
+    // onmessage — 앱이 메시지를 입력창에 넣는다 (규격 SHOULD). 전송은 사용자가 한다.
+    // 호스트가 받을 수 없는 상태(응답 중)면 isError 로 알린다 — 예외로 던지면 앱이 원인을 구분하지 못한다.
     bridge.onmessage = async (params: any) => {
       const handler = onAppMessageRef.current;
       if (!handler) throw new Error("이 호스트는 앱 메시지를 지원하지 않습니다.");

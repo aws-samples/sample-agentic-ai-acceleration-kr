@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 from models.registry import RegistryRecordSummary
 from models.skill import DiscoveredSkill
+from core import config as cfg
 
 # HarnessTool.type values this platform composes from the UI.
 TOOL_REMOTE_MCP = "remote_mcp"
@@ -87,7 +88,44 @@ def harness_model_config(
     }
     if _PRESERVED_THINKING_MODEL.search(base_model_id or model_id):
         config["additionalParams"] = copy.deepcopy(PRESERVED_THINKING_PARAMS)
+    guardrail = guardrail_params()
+    if guardrail:
+        config.setdefault("additionalParams", {})["guardrailConfig"] = guardrail
     return config
+
+
+def guardrail_params() -> Optional[Dict[str, Any]]:
+    """The `guardrailConfig` every harness model call carries, or None.
+
+    `additionalParams` is spread into ConverseStream, which is where Bedrock
+    reads `guardrailConfig` (AgentCore harness docs, "Apply Amazon Bedrock
+    Guardrails"). The runtime attaches its guardrail in its own process; a
+    harness has none, so until this the README's "every model call" held only
+    for runtime agents.
+    """
+    if not cfg.HARNESS_GUARDRAIL_ID:
+        return None
+    return {
+        "guardrailIdentifier": cfg.HARNESS_GUARDRAIL_ID,
+        "guardrailVersion": cfg.HARNESS_GUARDRAIL_VERSION,
+        "trace": "enabled",
+    }
+
+
+def stored_model_override(
+    stored: Dict[str, Any], base_model_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """A harness's stored model block with everything the platform now requires
+    on a call — the preserved-thinking setting and the guardrail — or None when
+    it already has both. Sent as a per-request override, so harnesses composed
+    before either existed are covered without migrating them."""
+    block = with_preserved_thinking_params(stored, base_model_id=base_model_id) or stored
+    guardrail = guardrail_params()
+    if guardrail and (block.get("additionalParams") or {}).get("guardrailConfig") != guardrail:
+        params = copy.deepcopy(block.get("additionalParams") or {})
+        params["guardrailConfig"] = guardrail
+        block = {**block, "additionalParams": params}
+    return None if block is stored else block
 
 
 def with_preserved_thinking_params(

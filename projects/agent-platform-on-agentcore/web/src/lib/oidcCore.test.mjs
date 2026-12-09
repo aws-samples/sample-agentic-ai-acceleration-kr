@@ -7,6 +7,7 @@ import {
   buildAuthorizeUrl,
   parseCallbackParams,
   authConfigUrl,
+  nonceMatches,
 } from "./oidcCore.mjs";
 
 test("base64UrlEncode is url-safe and unpadded", () => {
@@ -82,4 +83,15 @@ test("authConfigUrl carries the page origin so the server can pick the matching 
   );
   // No origin to send (server-side render): the plain URL.
   assert.equal(authConfigUrl("", undefined), "/api/auth/config");
+});
+
+test("nonceMatches accepts only the nonce this browser sent", () => {
+  assert.equal(nonceMatches({ nonce: "n-1" }, "n-1"), true);
+  assert.equal(nonceMatches({ nonce: "n-2" }, "n-1"), false);
+  // An id_token without a nonce claim does not prove it belongs to this login.
+  assert.equal(nonceMatches({ sub: "u" }, "n-1"), false);
+  assert.equal(nonceMatches(null, "n-1"), false);
+  // Nothing stored (cleared or never set) never matches, even a missing claim.
+  assert.equal(nonceMatches({}, null), false);
+  assert.equal(nonceMatches({ nonce: "" }, ""), false);
 });

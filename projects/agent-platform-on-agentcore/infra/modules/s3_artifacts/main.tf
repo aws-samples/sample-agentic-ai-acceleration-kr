@@ -34,3 +34,33 @@ resource "aws_s3_bucket_versioning" "artifacts" {
     status = "Enabled"
   }
 }
+
+# Refuse any request that does not arrive over TLS. Nothing in the stack reaches
+# this bucket over plain HTTP; the policy stops a client configured with an http
+# endpoint from sending data and request signatures in the clear.
+data "aws_iam_policy_document" "tls_only" {
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "tls_only" {
+  bucket = aws_s3_bucket.artifacts.id
+  policy = data.aws_iam_policy_document.tls_only.json
+
+  # After the public access block, so the account's block settings are in force
+  # before a policy is attached.
+  depends_on = [aws_s3_bucket_public_access_block.artifacts]
+}

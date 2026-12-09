@@ -147,6 +147,9 @@ def client(monkeypatch):
         bundles = StubBundles(files=files)
         monkeypatch.setattr(registry_routes, "_registry", lambda: registry)
         monkeypatch.setattr(registry_routes, "_bundles", lambda: bundles)
+        # These tests have no audit ledger; the edit-recording rule has its own
+        # tests (test_route_auth.py).
+        monkeypatch.setattr(registry_routes, "_begin_edit", lambda user, action, record_id: None)
         app = FastAPI()
         app.include_router(registry_routes.router)
         # Token verification has its own tests; these are about the HTTP contract.

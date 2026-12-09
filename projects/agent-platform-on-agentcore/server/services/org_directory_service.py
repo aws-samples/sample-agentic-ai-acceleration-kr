@@ -96,8 +96,10 @@ class OrgDirectoryService:
     def __init__(self, cognito, user_pool_id: str, users=None,
                  entra_teams: Optional[Callable[[List[str]], List[str]]] = None,
                  cache_seconds: int = 60, clock: Callable[[], float] = time.monotonic,
-                 version: Any = None):
+                 version: Any = None, revocations: Any = None):
         self._cognito = cognito
+        # services/token_revocation.py; None in tests and without a users table.
+        self._revocations = revocations
         self._pool = user_pool_id or ""
         self._users = users
         self._entra_teams = entra_teams or (lambda gids: [])
@@ -388,6 +390,26 @@ class OrgDirectoryService:
         teams = sorted(g[len(TEAM_PREFIX):] for g in groups if g.startswith(TEAM_PREFIX))
         return user.model_copy(update={"role": "admin" if ADMIN_GROUP in groups else "user", "teams": teams})
 
+    def _end_sessions(self, user: OrgUser) -> None:
+        """Someone just lost a right: the tokens they hold must stop naming it.
+
+        Two halves, because Cognito's sign-out only reaches Cognito. The cut-off
+        makes this server refuse access tokens issued until now (they verify
+        offline and would live out their hour); GlobalSignOut kills the refresh
+        token so the browser cannot quietly mint the next one where that
+        matters (a disabled account). Neither failing undoes the change that
+        was just made — it is logged, and the token's expiry remains the bound.
+        """
+        if self._revocations is not None:
+            try:
+                self._revocations.revoke(user.sub)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Could not record the token cut-off for %s: %s", user.sub, exc)
+        try:
+            self._cognito.admin_user_global_sign_out(UserPoolId=self._pool, Username=user.username)
+        except Exception as exc:  # noqa: BLE001 — gone already, or the role lacks the action
+            logger.warning("GlobalSignOut for %s did not run: %s", user.sub, exc)
+
     def set_role(self, user: OrgUser, role: str) -> None:
         self._cognito_only(user)
         user = self._fresh(user)
@@ -396,6 +418,7 @@ class OrgDirectoryService:
                 self._cognito.admin_add_user_to_group(UserPoolId=self._pool, Username=user.username, GroupName=ADMIN_GROUP)
             elif role != "admin" and user.role == "admin":
                 self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=ADMIN_GROUP)
+                self._end_sessions(user)
         self.invalidate()
 
     def set_teams(self, user: OrgUser, teams: List[str]) -> None:
@@ -407,6 +430,8 @@ class OrgDirectoryService:
                 self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{t}")
             for t in sorted(wanted - current):
                 self._cognito.admin_add_user_to_group(UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{t}")
+            if current - wanted:
+                self._end_sessions(user)
         self.invalidate()
 
     # One team in or out needs no diff: both calls are idempotent in Cognito
@@ -422,6 +447,7 @@ class OrgDirectoryService:
         self._cognito_only(user)
         with self._user_gone():
             self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{team}")
+            self._end_sessions(user)
         self.invalidate()
 
     def set_enabled(self, user: OrgUser, enabled: bool) -> None:
@@ -431,6 +457,7 @@ class OrgDirectoryService:
                 self._cognito.admin_enable_user(UserPoolId=self._pool, Username=user.username)
             else:
                 self._cognito.admin_disable_user(UserPoolId=self._pool, Username=user.username)
+                self._end_sessions(user)
         self.invalidate()
 
     def reset_password(self, user: OrgUser) -> None:
@@ -461,6 +488,8 @@ class OrgDirectoryService:
     def delete(self, user: OrgUser) -> None:
         self._cognito_only(user)
         try:
+            # Before the delete: sign-out needs the user to still exist.
+            self._end_sessions(user)
             with self._user_gone():
                 self._cognito.admin_delete_user(UserPoolId=self._pool, Username=user.username)
         finally:

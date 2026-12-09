@@ -21,3 +21,9 @@ variable "create_boundary" {
   type        = bool
   default     = false
 }
+
+variable "guardrail_arn" {
+  description = "Bedrock Guardrail the server attaches to every harness model call (HARNESS_GUARDRAIL_ID). Empty = no guardrail on harness calls and no ApplyGuardrail grant."
+  type        = string
+  default     = ""
+}

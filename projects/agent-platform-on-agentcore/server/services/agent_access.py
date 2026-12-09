@@ -29,7 +29,8 @@ from botocore.exceptions import ClientError
 from core import config as cfg
 from core.auth import AuthUser
 from services.default_agent import default_record
-from services.registry_service import RegistryNotConfigured, is_registry_unavailable
+from services.default_agent import _runtime_arn as _default_runtime_arn
+from services.registry_service import RegistryNotConfigured, is_registry_unavailable, registry_enabled
 from services.team_access import can_see, team_of, visibility_known
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,32 @@ def _sent_matches(config: Dict[str, Any], stored: Target) -> bool:
     return all(not config.get(key) or config.get(key) == stored.get(key) for key in stored)
 
 
+def deployed_id_usable(record_id: str, registry_service: Any) -> bool:
+    """Whether a synthetic `deployed:<arn>` id may stand in for a registry record.
+
+    The id exists for one reason: a deployment whose registry is off or cannot
+    answer still has to chat with what is deployed. With a working registry it
+    was a way around curation — any READY harness, approved or not, bound under
+    it, and composing a harness is open to every signed-in user. So it is
+    honoured only where the listing itself would have produced it:
+
+    - the registry is not configured, or
+    - the registry is configured but unreachable right now, or
+    - it names the server's default runtime, which chat falls back to when no
+      record points at it (`default_agent.default_record`).
+    """
+    if not registry_enabled():
+        return True
+    default_arn = _default_runtime_arn(None)
+    if default_arn and record_id == f"deployed:{default_arn}":
+        return True
+    reachable = getattr(registry_service, "reachable", None)
+    if reachable is None:
+        # No way to tell: fail closed, the registry is configured.
+        return False
+    return not reachable()
+
+
 def _resolve_record(record_id: str, registry_service: Any) -> Optional[Any]:
     """The record a turn binds to, or None when the registry cannot answer.
 
@@ -99,6 +126,10 @@ def _resolve_record(record_id: str, registry_service: Any) -> Optional[Any]:
     """
     try:
         if record_id.startswith("deployed:"):
+            if not deployed_id_usable(record_id, registry_service):
+                raise AgentTargetMismatch(
+                    f"Agent record {record_id} is not a registry record; choose the agent from the registry"
+                )
             # Lazy: routes import services, not the other way round.
             from routes.registry import _deployed_detail
 
@@ -352,7 +383,11 @@ def bind_execution(
         config["record_team"] = None
         expected = _default_target(default_client)
         if expected is None:
-            logger.warning("No agent record and no default runtime; target left as sent")
+            # With a registry, an agent runs only through an approved record:
+            # an ARN the client names here would skip that. Without one there
+            # is no approval to skip, and the request is used as sent.
+            if registry_enabled() and (config.get("agent_runtime_arn") or config.get("harness_arn")):
+                raise AgentTargetMismatch("No default agent is deployed; choose a registered agent")
             return config, None
         _apply(config, expected)
         return config, None

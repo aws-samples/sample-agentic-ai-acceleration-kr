@@ -52,7 +52,8 @@ def test_for_user_and_model_allowance():
 def test_failing_storage_lists_nothing_and_put_refuses_and_writes_nothing():
     table = Table(fail=True)
     svc = TeamService(repository=table)
-    assert svc.list() == [] and svc.enabled is False
+    # Unreadable is not "no teams": restrictions stay on (see TeamService.enabled).
+    assert svc.list() == [] and svc.enabled is True
     with pytest.raises(TeamStorageUnavailable):
         svc.put("finance", TeamConfigUpdate(label="x"))
     assert table.rows == {}

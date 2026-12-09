@@ -16,8 +16,8 @@ variable "description" {
 
 variable "auto_approval" {
   type        = bool
-  description = "When true, new records are approved on creation (no manual approval step)."
-  default     = true
+  description = "When true, new records are approved on creation (no manual approval step). Defaults to false: records wait for an admin to approve them."
+  default     = false
 }
 
 variable "python_bin" {

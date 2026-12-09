@@ -52,7 +52,7 @@ def test_publish_writes_to_bucket_and_returns_the_skill_without_a_record(monkeyp
         reg._skills, "publish",
         lambda staged: published.setdefault("src", SkillSource(uri=URI, files=["SKILL.md"], total_bytes=1)),
     )
-    out = reg.publish_bucket_skill(file=object(), _=None)
+    out = reg.publish_bucket_skill(file=object(), user=None)
     assert out.name == "weather"
     assert out.uri == URI
     assert "src" in published
@@ -67,7 +67,7 @@ def test_publish_rejects_an_invalid_bundle(monkeypatch):
     monkeypatch.setattr(reg._skills, "publish",
                         lambda staged: (_ for _ in ()).throw(AssertionError("published invalid")))
     with pytest.raises(HTTPException) as exc:
-        reg.publish_bucket_skill(file=object(), _=None)
+        reg.publish_bucket_skill(file=object(), user=None)
     assert exc.value.status_code == 400
 
 
@@ -86,7 +86,7 @@ def test_delete_bucket_skill_removes_the_prefix(monkeypatch):
     _no_registry(monkeypatch)
     monkeypatch.setattr(reg._skills, "bucket", BUCKET)
     monkeypatch.setattr(reg._skills, "delete_prefix", lambda uri: 3)
-    out = reg.delete_bucket_skill(uri=URI, _=None)
+    out = reg.delete_bucket_skill(uri=URI, user=None)
     assert out["deleted"] == URI
     assert out["removed"] == 3
 
@@ -98,6 +98,6 @@ def test_delete_bucket_skill_refuses_a_uri_outside_our_bucket(monkeypatch):
     monkeypatch.setattr(reg._skills, "delete_prefix",
                         lambda uri: (_ for _ in ()).throw(AssertionError("deleted foreign uri")))
     with pytest.raises(HTTPException) as exc:
-        reg.delete_bucket_skill(uri="s3://someone-elses-bucket/skills/x/", _=None)
+        reg.delete_bucket_skill(uri="s3://someone-elses-bucket/skills/x/", user=None)
     assert exc.value.status_code == 400
 

@@ -207,7 +207,7 @@ user_password  = "<choose-a-password>"
 | `region` / `azs` | `ap-northeast-1` / `1a`·`1c` | 배포 리전과 가용 영역 2개 |
 | `bedrock_model_id` | `global.anthropic.claude-sonnet-5-5` | 서버가 쓰는 기본 모델 |
 | `web_search_backend` | `agentcore` | Gateway 웹 검색: `agentcore`(AgentCore Web Search, API 키 불필요) / `none`. us-east-1·eu-west-1·ap-northeast-1 밖이면 `none` |
-| `registry_auto_approval` | `true` | `false` 면 레지스트리 레코드가 DRAFT → 관리자 승인을 거침 |
+| `registry_auto_approval` | `false` | 기본은 레지스트리 레코드가 DRAFT → 관리자 승인을 거침. `true` 로 두면 등록 즉시 승인 |
 | `alb_ingress_cidrs` | 전체 공개 | ALB 접근을 사내 대역 등으로 제한 |
 | `certificate_arn` + `public_host` | `""` | ALB 에서 TLS 종료. 비우면 HTTP 전용 |
 | `alert_email` | `""` | CloudWatch 알람 SNS 구독 주소 |
@@ -498,12 +498,11 @@ permissions boundary 부착) → 게이트웨이 Cedar 정책을 순서대로 �
 남겨 그 단계부터 다시 시도합니다. 서버의 IAM 권한은 이 경로와 boundary 조건으로 묶여 있어
 서버가 자기보다 넓은 역할을 만들 수 없습니다.
 
-게이트웨이 정책 엔진은 tfvars 로 켭니다. 엔진은 `hashicorp/time` provider 를 쓰므로 기존
+게이트웨이 정책 엔진은 기본으로 켜집니다(`enable_gateway_policy = false` 로 끕니다). 엔진은 `hashicorp/time` provider 를 쓰므로 기존
 체크아웃에서는 `terraform init` 을 한 번 다시 합니다.
 
 ```hcl
-enable_gateway_policy = true
-policy_mode           = "LOG_ONLY"   # 결정만 기록. ENFORCE 로 바꾸면 거부합니다
+policy_mode           = "LOG_ONLY"   # 결정만 기록(드라이런). 기본값 ENFORCE 는 거부합니다
 ```
 
 ```bash

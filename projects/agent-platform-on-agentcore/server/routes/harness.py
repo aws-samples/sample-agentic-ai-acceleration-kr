@@ -15,6 +15,7 @@ from models.harness import (
 )
 from services.harness_service import HarnessNotConfigured, HarnessService
 from services.registry_service import RegistryNotConfigured
+from services.audit_service import audit
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,30 @@ _service = HarnessService()
 from core.dependencies import team_service  # noqa: E402 — after the singleton, like routes/registry.py
 
 _service.teams = team_service
+
+
+def _readable_gateways(user: AuthUser) -> list:
+    """Gateways the caller may attach by ARN: their readable knowledge bases'."""
+    from core.dependencies import knowledge_service  # lazy: optional feature
+
+    try:
+        return [kb.gateway_arn for kb in knowledge_service.list_visible(user) if kb.gateway_arn]
+    except Exception as exc:  # noqa: BLE001 — unconfigured or unreadable: offer nothing
+        logger.warning("Could not list knowledge bases for a compose check: %s", exc)
+        return []
+
+
+_service.allowed_gateway_arns = _readable_gateways
+
+
+def _composition(req) -> dict:
+    """What an agent was composed from, for the ledger. The prompt itself is not
+    stored — only that one was set, and how long it is."""
+    body = req.model_dump(exclude_none=True)
+    prompt = body.pop("system_prompt", None)
+    if prompt is not None:
+        body["system_prompt_chars"] = len(prompt)
+    return body
 
 
 def _harness() -> HarnessService:
@@ -84,16 +109,18 @@ def compose_harness(
     caller's groups; see HarnessService.resolve_team.
     """
     try:
-        return _harness().compose_and_register(req, caller=user)
+        response = _harness().compose_and_register(req, caller=user)
     except Exception as exc:
         _fail(exc)
+    audit(user, "agent.compose", response.harness.harness_id, after=_composition(req))
+    return response
 
 
 @router.put("/{harness_id}", response_model=HarnessSummary)
 def update_harness(
     harness_id: str,
     req: UpdateHarnessRequest,
-    _: AuthUser = Depends(require_admin),
+    user: AuthUser = Depends(require_admin),
 ):
     """Edit in place. Admin-only, like delete and for the same reason: harnesses
     carry no owner, so any caller could rewrite anyone's system prompt or tool
@@ -104,16 +131,20 @@ def update_harness(
     measured). The response is the UPDATING summary; the client polls GET.
     """
     try:
-        return _harness().update_harness(harness_id, req)
+        updated = _harness().update_harness(harness_id, req)
     except Exception as exc:
         _fail(exc)
+    # What changed behind an ARN people already chat with, and who changed it.
+    audit(user, "agent.update", harness_id, after=_composition(req))
+    return updated
 
 
 @router.delete("/{harness_id}")
-def delete_harness(harness_id: str, _: AuthUser = Depends(require_admin)):
+def delete_harness(harness_id: str, user: AuthUser = Depends(require_admin)):
     """Admin-only: harnesses carry no owner, so any caller could delete anyone's."""
     try:
         deprecated = _harness().delete_harness(harness_id)
-        return {"deleted": harness_id, "deprecated_records": deprecated}
     except Exception as exc:
         _fail(exc)
+    audit(user, "agent.delete", harness_id, after={"deprecated_records": deprecated})
+    return {"deleted": harness_id, "deprecated_records": deprecated}

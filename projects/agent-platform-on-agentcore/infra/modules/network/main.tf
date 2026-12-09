@@ -99,17 +99,23 @@ resource "aws_security_group" "alb" {
     cidr_blocks = var.alb_ingress_cidrs
   }
 
-  ingress {
-    # MCP Apps 샌드박스 출처. 규격은 호스트와 다른 출처를 요구하고, 포트가 다르면 브라우저
-    # 출처가 다르다 — 그래서 새 도메인이나 인증서가 필요하지 않다.
-    description = "MCP Apps sandbox origin"
-    from_port   = 8081
-    to_port     = 8081
-    protocol    = "tcp"
-    cidr_blocks = var.alb_ingress_cidrs
+  # Plaintext sandbox origin. Opened only without TLS, matching the ecs module's
+  # :8081 listener; with TLS the sandbox is reached on :8443 below.
+  dynamic "ingress" {
+    for_each = var.enable_https ? [] : [1]
+    content {
+      # MCP Apps 샌드박스 출처. 규격은 호스트와 다른 출처를 요구하고, 포트가 다르면 브라우저
+      # 출처가 다르다 — 그래서 새 도메인이나 인증서가 필요하지 않다.
+      description = "MCP Apps sandbox origin"
+      from_port   = 8081
+      to_port     = 8081
+      protocol    = "tcp"
+      cidr_blocks = var.alb_ingress_cidrs
+    }
   }
 
-  # HTTPS pair of the two above. Same CIDR list; the ecs module terminates TLS on
+  # HTTPS counterpart of the plaintext ports above, which are closed once TLS is on.
+  # Same CIDR list; the ecs module terminates TLS on
   # :443 (web) and :8443 (sandbox) so the sandbox stays a separate browser origin
   # when the page itself is https (a plain http:8081 origin would be blocked as
   # mixed content).

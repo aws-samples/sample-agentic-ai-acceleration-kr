@@ -190,6 +190,25 @@ locals {
   ] : []
 }
 
+# An AgentCore *runtime* running an MCP server can be attached as an mcpServer
+# target. Its endpoint requires SigV4, which the gateway signs with this role; a
+# harness `remote_mcp` tool cannot, because `remoteMcp` only accepts static
+# `headers`. Without this the target fails to create with "Authorization error
+# when sending message". Scoped to the runtime ARNs in runtime_mcp_servers (the
+# runtime itself and its endpoints, which are sub-resources of it). Omitted when
+# there are none, so no statement grants InvokeAgentRuntime on "*".
+locals {
+  runtime_invoke_iam_statements = length(var.runtime_mcp_servers) == 0 ? [] : [
+    {
+      Effect = "Allow"
+      Action = ["bedrock-agentcore:InvokeAgentRuntime"]
+      Resource = flatten([
+        for arn in values(var.runtime_mcp_servers) : [arn, "${arn}/*"]
+      ])
+    },
+  ]
+}
+
 # The gateway assumes this role to invoke targets on the agent's behalf.
 resource "aws_iam_role_policy" "gateway" {
   name = "${var.project}-gateway-policy"
@@ -202,17 +221,7 @@ resource "aws_iam_role_policy" "gateway" {
         Action   = ["lambda:InvokeFunction"]
         Resource = [aws_lambda_function.tools.arn]
       },
-      {
-        # An AgentCore *runtime* running an MCP server can be attached as an
-        # mcpServer target. Its endpoint requires SigV4, which the gateway signs
-        # with this role — a harness `remote_mcp` tool cannot, because
-        # `remoteMcp` only accepts static `headers`. Without this the target
-        # fails to create with "Authorization error when sending message".
-        Effect   = "Allow"
-        Action   = ["bedrock-agentcore:InvokeAgentRuntime"]
-        Resource = ["*"]
-      },
-    ], local.websearch_iam_statements, local.registry_iam_statements, local.policy_engine_iam_statements)
+    ], local.runtime_invoke_iam_statements, local.websearch_iam_statements, local.registry_iam_statements, local.policy_engine_iam_statements)
   })
 }
 
