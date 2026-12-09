@@ -26,6 +26,17 @@ from core.config import BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_
 from core.dependencies import collector_service, streaming_service, verify_tables
 
 
+def _refresh_team_roles() -> None:
+    from core.dependencies import team_provisioner, team_service
+
+    try:
+        failed = team_provisioner.refresh_role_policies(team_service.list())
+        if failed:
+            logger.warning("Team role policies not refreshed: %s", ", ".join(failed))
+    except Exception:  # noqa: BLE001 — never a reason to refuse to start
+        logger.warning("Team role policy refresh skipped", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Start the insights collector with the server, stop it with the server.
@@ -59,6 +70,9 @@ async def lifespan(app: FastAPI):
         logger.info("Insights collector started (every %ss)", COLLECTOR_INTERVAL_SECONDS)
     elif COLLECTOR_ENABLED:
         logger.warning("COLLECTOR_ENABLED but USAGE_TABLE is unset; collector not started")
+    # Team roles carry a policy this server generates; bring the ones created
+    # by an earlier release up to date (services/team_provisioner.py).
+    refresh = asyncio.create_task(asyncio.to_thread(_refresh_team_roles))
     heartbeat = None
     if streaming_service.run_broker.leases is not None:
         heartbeat = asyncio.create_task(streaming_service.run_broker.heartbeat_forever())
@@ -69,6 +83,7 @@ async def lifespan(app: FastAPI):
         # Each run's generator writes `interrupted` on cancellation, so a
         # redeploy leaves no thread stuck on `busy` with nothing behind it.
         await streaming_service.run_broker.shutdown()
+        refresh.cancel()
         if heartbeat is not None:
             heartbeat.cancel()
         if task is not None:
@@ -86,7 +101,11 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    # Authentication is the Authorization header, never a cookie, so no
+    # credentialed mode is needed. With it on, Starlette echoes whatever Origin
+    # asked — which would hand any site the response of the first endpoint that
+    # ever came to trust a cookie.
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

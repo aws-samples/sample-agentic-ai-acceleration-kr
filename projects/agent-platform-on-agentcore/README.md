@@ -57,7 +57,7 @@ flowchart TB
     User([사용자])
 
     subgraph edge["엣지"]
-        ALB["Application Load Balancer<br/>:80/:443 앱 · :8081/:8443 MCP Apps 샌드박스"]
+        ALB["Application Load Balancer<br/>:80/:443 앱 · :8443 MCP Apps 샌드박스(TLS 없으면 :8081)"]
     end
 
     subgraph app["애플리케이션 계층 · VPC 프라이빗 서브넷 · Amazon ECS on AWS Fargate"]

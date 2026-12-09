@@ -86,6 +86,10 @@ class TeamService:
         self._clock = clock
         self._entra_cache: Optional[Dict[str, List[str]]] = None
         self._entra_cache_at = 0.0
+        # The last rows a read returned, served again if the table cannot be
+        # read. None until one read has succeeded.
+        self._last_good: Optional[Dict[str, TeamConfig]] = None
+        self._unreadable = False
 
     @property
     def configured(self) -> bool:
@@ -93,8 +97,15 @@ class TeamService:
 
     @property
     def enabled(self) -> bool:
-        """False when there is no team at all: every team feature is off."""
-        return bool(self._read())
+        """False when there is no team at all: every team feature is off.
+
+        A table that cannot be read is not "no teams". Answering False there
+        turned every team restriction off for the length of the outage —
+        another team's records became visible and composable. So an unreadable
+        table with nothing remembered counts as enabled: records that name a
+        team stay hidden from people whose token does not.
+        """
+        return bool(self._read()) or self._unreadable
 
     # ── reads ──────────────────────────────────────────────────────────────
     def _rows(self) -> Dict[str, TeamConfig]:
@@ -109,10 +120,15 @@ class TeamService:
         if not self.configured:
             return {}
         try:
-            return self._rows()
+            rows = self._rows()
         except Exception:
             logger.warning("Failed to read team rows", exc_info=True)
+            if self._last_good is not None:
+                return self._last_good
+            self._unreadable = True
             return {}
+        self._last_good, self._unreadable = rows, False
+        return rows
 
     def _read_strict(self) -> Dict[str, TeamConfig]:
         try:

@@ -171,6 +171,32 @@ export function authHeaders(): Record<string, string> {
 }
 
 /**
+ * End a Cognito session on the server by revoking its refresh token.
+ *
+ * Best effort: any failure is swallowed, and the caller clears the local tokens
+ * either way. The wait is capped so a slow server cannot hold up the logout.
+ */
+export async function revokeCognitoSession(refreshToken: string, timeoutMs = 3000): Promise<void> {
+  const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
+  const request = fetch(`${apiBase}/api/auth/logout`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+    // Lets the request finish if the page unloads right after the click.
+    keepalive: true,
+  }).then(
+    () => undefined,
+    () => undefined,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  await Promise.race([request, timeout]);
+  clearTimeout(timer);
+}
+
+/**
  * Notified whenever the stored session changes underneath React — either
  * refreshed by `refreshSession` or cleared because the refresh failed. The
  * AuthProvider subscribes so a session that dies mid-request still lands on the

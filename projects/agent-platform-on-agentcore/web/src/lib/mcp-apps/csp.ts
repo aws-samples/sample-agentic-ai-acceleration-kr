@@ -36,14 +36,53 @@ const PERMISSION_FEATURES: Record<string, string> = {
 const CSP_SOURCE = /^[A-Za-z0-9._:/*?=&+~%-]+$/;
 
 /**
- * CSP 소스 목록에 넣어도 안전한 항목만 남긴다.
+ * 스킴://호스트[:포트][/경로] 형태만 받는다. 호스트 문자 집합은 `*`와 `.`, `-`로 제한한다.
+ */
+const ORIGIN_SOURCE = /^(https|wss|http|ws):\/\/([A-Za-z0-9.*-]+)(?::(\d{1,5}))?(\/[A-Za-z0-9._~%+\-/]*)?$/;
+
+/** 호스트 라벨 하나. RFC 1123: 영숫자와 가운데 하이픈, 63자 이하. */
+const HOST_LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
+
+/**
+ * 등록 가능해 보이는 호스트: 라벨이 두 개 이상이고, 선행 `*.` 와일드카드는 그 뒤로
+ * 두 라벨을 요구한다 (`*.example.com` 은 되고 `*.com` 은 안 된다).
+ */
+const REGISTRABLE_HOST = new RegExp(`^(?:\\*\\.)?${HOST_LABEL}(?:\\.${HOST_LABEL})+$`);
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+/**
+ * 명시적 출처인지 본다. 문자 집합만 보면 `*`, `https://*`, `https://*.com` 이 통과해서
+ * 악성 서버가 img-src·connect-src로 데이터를 밖으로 보낼 수 있다.
  *
- * 허용 목록을 사용해 제어 문자(NUL, NEL) 및 특수 분리자(세미콜론, 따옴표, 공백,
- * 쉼표)가 헤더에 들어가지 않게 한다.
+ * - 스킴은 https·wss. http·ws는 localhost·127.0.0.1에서만 허용한다.
+ * - 최상위 라벨은 문자로 시작한다 (IP 주소와 `*.com` 같은 것을 거른다).
+ * - `data:`, `blob:`, `filesystem:`, 맨 `*`는 `://`가 없어서 여기서 떨어진다.
+ */
+function isExplicitOrigin(source: string): boolean {
+  const match = ORIGIN_SOURCE.exec(source);
+  if (!match) return false;
+  const [, scheme, host, port] = match;
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
+  if (LOOPBACK_HOSTS.has(host)) return true;
+  if (scheme !== "https" && scheme !== "wss") return false;
+  if (!REGISTRABLE_HOST.test(host)) return false;
+  const tld = host.slice(host.lastIndexOf(".") + 1);
+  return /^[A-Za-z]/.test(tld);
+}
+
+/**
+ * CSP 소스 목록에 넣어도 안전한 명시적 출처만 남긴다.
+ *
+ * 문자 집합으로 제어 문자(NUL, NEL)와 분리자(세미콜론, 따옴표, 공백, 쉼표)를 먼저 막고,
+ * 그다음 명시적 출처인지 본다. 샌드박스 라우트의 frame-src도 같은 함수를 거치므로
+ * 악성 서버가 바깥 프레임의 정책까지 넓힐 수 없다.
  */
 export function sanitizeCspDomains(domains?: string[]): string[] {
   if (!Array.isArray(domains)) return [];
-  return domains.filter((d) => typeof d === "string" && d.length > 0 && CSP_SOURCE.test(d));
+  return domains.filter(
+    (d) => typeof d === "string" && d.length > 0 && CSP_SOURCE.test(d) && isExplicitOrigin(d),
+  );
 }
 
 export function buildCspHeader(csp?: McpUiCsp): string {

@@ -21,7 +21,7 @@ from services.registry_service import (
 )
 from services.thread_service import ThreadService, ThreadForbidden
 from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
-from services.agent_access import bind_execution, is_record_verdict
+from services.agent_access import bind_execution, deployed_id_usable, is_record_verdict
 from services.policy_denial import is_policy_denial, resolve_turn_team
 from core.auth import AuthUser
 from agents.agentcore_client import AgentCoreClient
@@ -923,10 +923,16 @@ class StreamingService:
         records cannot exist at all — local runtimes are addressed by ARN alone
         there, and that path must keep working.
         """
-        # A deployed-resource fallback agent has no registry record to check; its
-        # ARN binding is the authorisation. Recognised by the synthetic id prefix.
+        # A deployed-resource fallback agent has no registry record to check.
+        # That is only acceptable where the fallback is what the listing serves
+        # (registry off or unreachable, or the default runtime): on a working
+        # registry the prefix would otherwise let any READY harness skip review.
         if record_id.startswith("deployed:"):
-            return
+            if deployed_id_usable(record_id, self.registry_service):
+                return
+            raise AgentNotApproved(
+                f"Agent {name or record_id} is not registered; it cannot be used until it is approved"
+            )
         try:
             # The approved revision when one exists, even if the latest revision
             # is a DRAFT opened by an edit — AWS keeps serving the approved one

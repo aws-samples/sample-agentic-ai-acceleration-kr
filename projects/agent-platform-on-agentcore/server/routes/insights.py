@@ -1857,6 +1857,7 @@ def record_threads(
     an admin sees everyone's. The record is public; the conversations under it are
     not.
     """
+    _require_record_visible(record_id, user)
     threads = _threads().search_threads(
         # None means unscoped, the same signal routes/threads.py uses.
         owner_sub=None if user.is_admin else user.sub,
@@ -2038,10 +2039,15 @@ def evaluation_status(
     """Get status of a batch evaluation.
 
     Any authenticated user can query the status of an evaluation — it is
-    attributable to a public record, like the leaderboard.
+    attributable to a public record, like the leaderboard. Per-session detail
+    is for admins only (`_scope_insights`).
     """
     try:
         result = _evaluations().status(batch_id)
+        # An insights batch carries each session's user messages. The record's
+        # analysis route scopes them to the reader; this one returned the same
+        # batch raw to anyone holding its id, which that route hands out.
+        result = _scope_insights(result, user)
         result["sources"] = {"evaluations": True}
         return result
     except EvaluationsUnavailable as exc:
@@ -2063,6 +2069,7 @@ def record_evaluation(
 
     Any authenticated user can query — it is a score on a public agent record.
     """
+    _require_record_visible(record_id, user)
     try:
         result = _evaluations().latest_for(record_id)
         if result is None:
@@ -2107,6 +2114,21 @@ def _thread_ids_checked(thread_ids: List[str], user: AuthUser) -> List[Any]:
             raise HTTPException(status_code=404, detail="Thread not found.")
         threads.append(thread)
     return threads
+
+
+def _require_record_visible(record_id: str, user: AuthUser) -> None:
+    """404 for a record the registry would not have shown this reader.
+
+    The registry's list and detail routes hide another team's record; these
+    routes took the id straight from the path, so its cost, models, tools and
+    evaluation were readable by anyone who had the id. Only a caller who can
+    be refused pays for the lookup.
+    """
+    from routes import registry as registry_routes  # lazy: routes import each other
+
+    if user.is_admin or not registry_routes._teams_enabled():
+        return
+    registry_routes._record_detail(record_id, user)
 
 
 def _scope_insights(
@@ -2221,6 +2243,7 @@ def record_analysis(
     user: AuthUser = Depends(current_user),
 ) -> Dict[str, Any]:
     """The latest insights run for a record, scoped to the reader."""
+    _require_record_visible(record_id, user)
     try:
         result = _evaluations().latest_insights_for(record_id)
     except EvaluationsUnavailable as exc:
@@ -2249,6 +2272,7 @@ def record_insights(
     days: int = Query(7),
     user: AuthUser = Depends(current_user),
 ) -> Dict[str, Any]:
+    _require_record_visible(record_id, user)
     out = _dashboard(
         ("record_insights", record_id, _supported_days(days), clock.today()),
         lambda: _compute_record_insights(record_id=record_id, days=days, user=_DASHBOARD_READER),

@@ -321,11 +321,21 @@ def update_team(name: str, body: TeamConfigUpdate, user: AuthUser = Depends(requ
         merged = svc.put(name, body, by=_actor(user))
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
-    if merged.managed_by == "platform" and merged.status == "ready" and _provisioner().enabled:
+    # An "error" team is re-applied too: skipping it answered 200 and wrote an
+    # audit entry while the Cedar policy still granted what the edit removed.
+    if merged.managed_by == "platform" and merged.status in ("ready", "error") and _provisioner().enabled:
         try:
             merged = svc.save(_provisioner().apply_settings(merged), by=_actor(user))
+            if merged.status == "error":
+                merged = svc.set_status(name, "ready") or merged
         except ProvisionError as exc:
             svc.set_status(name, "error", {"step": exc.step, "message": exc.message})
+            # The stored settings changed and the enforced ones did not: that is
+            # exactly what the ledger is for.
+            _audit().record(user, "team.update", name, result="error",
+                            before=before.model_dump(include=set(body.model_dump(exclude_none=True))),
+                            after=body.model_dump(exclude_none=True),
+                            message=f"{exc.step}: {exc.message}")
             raise HTTPException(status_code=502, detail=f"설정은 저장됐지만 {exc.step} 반영에 실패했습니다: {exc.message}")
     _audit().record(user, "team.update", name, before=before.model_dump(include=set(body.model_dump(exclude_none=True))),
                     after=body.model_dump(exclude_none=True))

@@ -23,7 +23,7 @@ variable "private_subnet_cidrs" {
 }
 
 variable "alb_ingress_cidrs" {
-  description = "CIDRs allowed inbound to the ALB (80/8081, plus 443/8443 when enable_https). Default open; set to office IPs or an external HTTPS proxy to lock down."
+  description = "CIDRs allowed inbound to the ALB (80 and 8081 without TLS; 443 and 8443 with enable_https). Default open; set to office IPs or an external HTTPS proxy to lock down."
   type        = list(string)
   default     = ["0.0.0.0/0"]
 }

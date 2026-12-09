@@ -1,6 +1,10 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+*.bak*
+tests/
+.pytest_cache/
 .venv/
 venv/
 .git/

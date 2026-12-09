@@ -34,6 +34,24 @@ def _relay() -> McpAppsRelay:
     return shared_relay()
 
 
+def _authorize(record_id: str, user: AuthUser) -> None:
+    """The caller must be someone chat would have served this record to."""
+    from core.dependencies import team_service  # lazy: avoids an import cycle
+
+    try:
+        _relay().authorize(
+            record_id, user, teams_enabled=bool(getattr(team_service, "enabled", False))
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        # Cannot tell whose record this is: refuse rather than relay.
+        logger.error("MCP record 권한 확인 실패: %s", exc)
+        raise HTTPException(status_code=502, detail="MCP 서버 정보를 확인할 수 없습니다.")
+
+
 # 이 라우트들은 일부러 `def`(동기)다. `async def`가 아니다.
 #
 # 릴레이 메서드는 `open_session`으로 MCP 세션을 여는데, 그 안에서
@@ -48,9 +66,10 @@ def _relay() -> McpAppsRelay:
 # (~60초)이 있어 스레드는 결국 풀린다. 다시 `async def`로 바꾸면 정지가 돌아온다.
 @router.post("/resources/read", response_model=McpAppResourceReadResponse)
 def read_ui_resource(
-    request: McpAppResourceReadRequest, _: AuthUser = Depends(current_user)
+    request: McpAppResourceReadRequest, user: AuthUser = Depends(current_user)
 ):
     """ui:// 리소스를 릴레이한다."""
+    _authorize(request.record_id, user)
     if not request.uri.startswith(UI_URI_SCHEME):
         # 임의 URL을 호스트가 가져오게 하면 안 된다.
         raise HTTPException(
@@ -77,13 +96,14 @@ def read_ui_resource(
 
 @router.post("/tools/call", response_model=McpAppToolCallResponse)
 def call_app_tool(
-    request: McpAppToolCallRequest, _: AuthUser = Depends(current_user)
+    request: McpAppToolCallRequest, user: AuthUser = Depends(current_user)
 ):
     """앱 발신 tools/call. visibility에 "app"이 없으면 거부한다 (규격 MUST).
 
     검사와 호출이 한 MCP 세션 안에서 일어난다 — 따로 열면 세션이 두 번 생기고, 그
     사이에 서버가 visibility를 바꾸면 검사한 것과 호출한 것이 달라진다.
     """
+    _authorize(request.record_id, user)
     relay = _relay()
 
     try:
@@ -104,13 +124,14 @@ def call_app_tool(
 
 @router.post("/tools/describe", response_model=McpAppToolDescribeResponse)
 def describe_app_tool(
-    request: McpAppToolDescribeRequest, _: AuthUser = Depends(current_user)
+    request: McpAppToolDescribeRequest, user: AuthUser = Depends(current_user)
 ):
     """앱을 띄운 툴의 정의를 돌려준다 — 호스트가 `hostContext.toolInfo` 로 View 에 넘긴다.
 
     visibility 를 보지 않는다: 이 툴은 모델이 이미 호출해 앱을 띄운 진입점이고, 정의를
     읽는 것은 호출이 아니다. 호출은 여전히 /tools/call 의 검사를 거친다.
     """
+    _authorize(request.record_id, user)
     try:
         tool = _relay().describe_tool(request.record_id, request.tool_name)
     except ValueError as exc:

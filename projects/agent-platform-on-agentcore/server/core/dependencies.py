@@ -35,6 +35,7 @@ from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
 from services.directory_service import DirectoryService
 from services.org_directory_service import OrgDirectoryService
+from services.token_revocation import TokenRevocations
 from services.audit_service import AuditService
 from services.registry_service import set_owner_resolver
 from agents.agentcore_client import AgentCoreClient
@@ -294,6 +295,11 @@ user_repository = (
     if USERS_TABLE
     else None
 )
+# Cut-off times for tokens issued before someone lost standing (services/
+# token_revocation.py). Lives in the users table; None without one.
+token_revocations = (
+    TokenRevocations(user_repository.table) if user_repository is not None else None
+)
 _cognito_client = boto3.client("cognito-idp", region_name=COGNITO_REGION)
 directory_service = DirectoryService(
     cognito=_cognito_client,
@@ -307,6 +313,7 @@ org_directory_service = OrgDirectoryService(
     cognito=_cognito_client,
     user_pool_id=COGNITO_USER_POOL_ID,
     users=user_repository,
+    revocations=token_revocations,
     entra_teams=team_service.teams_for_entra_groups,
     # The teams table carries the directory version every task checks its
     # snapshot against (None without a table: one process, nothing to share).

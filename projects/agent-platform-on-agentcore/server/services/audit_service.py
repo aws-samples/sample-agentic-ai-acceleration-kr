@@ -1,4 +1,4 @@
-"""Who did what on the Organization page.
+"""Who did what: the Organization page, curation, agents and admin tool calls.
 
 Only what the UI did: a change made in the Cognito console or in Entra never
 passes through here, which is why the page pairs this ledger with the drift
@@ -22,6 +22,12 @@ ACTIONS = (
     "member.add", "member.remove",
     "user.invite", "user.update_role", "user.update_teams", "user.disable", "user.enable",
     "user.reset_password", "user.delete",
+    # Curation and agents: who registered, approved, changed or removed what.
+    "record.create", "record.update", "record.submit", "record.approve", "record.reject",
+    "record.deprecate", "record.sync", "record.delete", "registry.sync",
+    "skill.publish", "skill.replace", "skill.delete",
+    "agent.compose", "agent.update", "agent.delete",
+    "mcp.tool_call", "knowledge.create", "knowledge.delete",
 )
 # Never persisted even when a caller passes them in before/after.
 SECRET_KEYS = {"temporary_password", "password", "secret"}
@@ -78,7 +84,10 @@ class AuditService:
             return None
         return entry
 
-    def list(self, start_iso: str, end_iso: str, actor: str = "", target: str = "", limit: int = 500) -> List[Dict[str, Any]]:
+    def list(self, start_iso: str, end_iso: str, actor: str = "", target: str = "", limit: int = 500,
+             strict: bool = False) -> List[Dict[str, Any]]:
+        """`strict` is for a caller that decides something from the ledger: a
+        month that cannot be read raises instead of reading as "no entries"."""
         if not self.configured:
             return []
         out: List[Dict[str, Any]] = []
@@ -86,6 +95,8 @@ class AuditService:
             try:
                 rows = self._repository.list_audit(month, start_iso, end_iso)
             except Exception:
+                if strict:
+                    raise
                 logger.warning("Audit read failed for %s", month, exc_info=True)
                 continue
             for row in rows:
@@ -96,3 +107,16 @@ class AuditService:
                 out.append(row)
         out.sort(key=lambda r: str(r.get("at", "")), reverse=True)
         return out[:limit]
+
+
+def audit(actor: Optional[AuthUser], action: str, target: str, **fields: Any) -> None:
+    """Record through the shared ledger from a route outside the Organization
+    page. A no-op without a ledger or an actor; never raises (see `record`)."""
+    if actor is None:
+        return
+    try:
+        from core.dependencies import audit_service  # lazy: dependencies import services
+
+        audit_service.record(actor, action, target, **fields)
+    except Exception:  # noqa: BLE001
+        logger.warning("Audit unavailable for %s %s", action, target, exc_info=True)

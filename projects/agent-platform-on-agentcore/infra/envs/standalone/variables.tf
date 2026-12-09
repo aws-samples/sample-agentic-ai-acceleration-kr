@@ -109,9 +109,15 @@ variable "agent_runtime_arn" {
 }
 
 variable "registry_auto_approval" {
-  description = "Approve registry records on creation instead of requiring manual approval."
+  description = <<-EOT
+    Approve registry records on creation. Off by default: a record published
+    to the registry is then DRAFT until an admin approves it, so a new stack does
+    not put unreviewed agents or MCP servers in front of every user. Turning it
+    on in a running stack also changes approval for records created afterwards
+    (the module re-applies it to the existing registry on the next apply).
+  EOT
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "activate_cost_allocation_tags" {
@@ -225,7 +231,7 @@ variable "alert_email" {
 }
 
 variable "alb_ingress_cidrs" {
-  description = "CIDRs allowed inbound to the ALB (80/8081, plus 443/8443 with TLS). Default open; narrow to office IPs or an external HTTPS proxy to lock the deployment down."
+  description = "CIDRs allowed inbound to the ALB (80 and 8081 without TLS; 443 and 8443 with TLS). Default open; narrow to office IPs or an external HTTPS proxy to lock the deployment down."
   type        = list(string)
   default     = ["0.0.0.0/0"]
 }
@@ -368,14 +374,14 @@ variable "allow_destroy" {
 
 variable "enable_gateway_policy" {
   type        = bool
-  description = "Create an AgentCore policy engine and attach it to the Lambda tools gateway. Terraform writes the platform permit; the Organization page writes each team's policies at runtime."
-  default     = false
+  description = "Create an AgentCore policy engine and attach it to the Lambda tools gateway. Terraform writes the platform permit; the Organization page writes each team's policies at runtime. On by default: without it a team's tool list is a UI setting the gateway does not enforce. A stack that had it off gets the engine on its next apply — list any extra gateway caller in extra_platform_role_names first, or start with policy_mode = \"LOG_ONLY\"."
+  default     = true
 }
 
 variable "policy_mode" {
   type        = string
-  description = "Gateway policy mode when enable_gateway_policy: LOG_ONLY (observe) or ENFORCE (deny)."
-  default     = "LOG_ONLY"
+  description = "Gateway policy mode when enable_gateway_policy: ENFORCE (deny) by default, or LOG_ONLY (observe, record decisions only). Start a stack in LOG_ONLY only to watch which calls would be denied before enforcing."
+  default     = "ENFORCE"
 }
 
 variable "team_shared_actions" {
@@ -402,8 +408,32 @@ variable "demo_expense_teams" {
   default     = []
 }
 
+variable "harness_guardrail" {
+  description = "Attach the stack's Bedrock Guardrail to every harness (composed agent) model call, as the agent runtime already does. Terraform grants bedrock:ApplyGuardrail to the platform harness role and the team-role boundary in the same apply, and the server rewrites each team role's policy when it starts, so no team has to be re-saved. Set false to run harnesses without a guardrail."
+  type        = bool
+  default     = true
+}
+
+variable "registry_allow_self_approval" {
+  description = "Let the person who registered a registry record also approve it. The default (false) requires a second admin. Set true only on a deployment with a single curator."
+  type        = bool
+  default     = false
+}
+
 variable "guardrail_tier" {
   description = "Bedrock Guardrail safeguard tier. STANDARD evaluates Korean (CLASSIC: English, French, Spanish only) and is routed within the region's geography (us/eu/apac guardrail profile)."
   type        = string
   default     = "STANDARD"
+}
+
+variable "enable_waf" {
+  description = "Put an AWS WAF web ACL on the ALB: a per-IP rate limit, Amazon's IP reputation list and the known-bad-inputs rule group. Off by default because a web ACL is billed monthly and per request."
+  type        = bool
+  default     = false
+}
+
+variable "waf_rate_limit" {
+  description = "With enable_waf: requests one IP address may send in five minutes before WAF blocks it. An office behind one NAT address shares this budget, so size it for the whole office."
+  type        = number
+  default     = 2000
 }

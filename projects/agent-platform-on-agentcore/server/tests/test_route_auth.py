@@ -246,7 +246,7 @@ GATED_ELSEWHERE = [
 # /api/auth/config is the login screen's bootstrap: which providers exist, the
 # OIDC client id and callback — public by design (PKCE has no secret) and read
 # before anyone has a token.
-UNGATED_PATHS = {"/", "/api/auth/login", "/api/auth/refresh", "/api/auth/config", "/api/config"}
+UNGATED_PATHS = {"/", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/config", "/api/config"}
 
 
 class StubThreadService:
@@ -461,3 +461,125 @@ def _is_covered(method, path, tabled):
     return any(
         m == method and re.fullmatch(pattern, p) for m, p in tabled
     )
+
+
+def test_the_person_who_registered_a_record_cannot_approve_it(monkeypatch):
+    """Approval is a second person's decision; the owner is server-stamped."""
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
+
+    import routes.registry as registry_routes
+    from core.auth import AuthUser
+
+    record = SimpleNamespace(custom_metadata={"owner": "Ann@Example.com"})
+    monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
+    monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
+    monkeypatch.setattr(registry_routes, "_edited_pending_revision", lambda rid, user: False)
+    ann = AuthUser(sub="s-ann", username="s-ann", email="ann@example.com", groups=["admin"])
+    bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
+
+    with _pytest.raises(HTTPException) as refused:
+        registry_routes._require_second_approver("r1", ann)
+    assert refused.value.status_code == 403
+    registry_routes._require_second_approver("r1", bob)
+
+    monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", True)
+    registry_routes._require_second_approver("r1", ann)
+
+
+def test_an_admin_who_edited_the_pending_revision_cannot_approve_it(monkeypatch):
+    """The owner check alone lets a second admin edit a record and approve their
+    own edit; the ledger says who touched the revision since the last approval."""
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
+
+    import core.dependencies as deps
+    import routes.registry as registry_routes
+    from core.auth import AuthUser
+
+    record = SimpleNamespace(custom_metadata={"owner": "ann@example.com"})
+    monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
+    monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
+    ledger = []  # newest first, as AuditService.list returns it
+    state = {"configured": True, "fail": False}
+
+    def listing(start, end, target="", limit=500, strict=False):
+        if state["fail"]:
+            raise RuntimeError("table unreadable")
+        return [e for e in ledger if e["target"] == target]
+
+    class Ledger:
+        configured = property(lambda self: state["configured"])
+        list = staticmethod(listing)
+        record = staticmethod(lambda *a, **k: None)
+
+    monkeypatch.setattr(deps, "audit_service", Ledger())
+    bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
+    cat = AuthUser(sub="s-cat", username="s-cat", email="cat@example.com", groups=["admin"])
+
+    def entry(action, sub, result="ok"):
+        return {"action": action, "actor_sub": sub, "target": "r1", "result": result}
+
+    ledger[:] = [entry("record.update", "s-bob"), entry("record.create", "s-ann")]
+    with _pytest.raises(HTTPException) as refused:
+        registry_routes._require_second_approver("r1", bob)
+    assert refused.value.status_code == 403
+    registry_routes._require_second_approver("r1", cat)
+
+    # An edit that failed changed nothing, and an edit from before the last
+    # approval belongs to a revision someone else already signed off.
+    ledger[:] = [entry("record.update", "s-bob", result="error")]
+    registry_routes._require_second_approver("r1", bob)
+    ledger[:] = [entry("record.approve", "s-cat"), entry("record.update", "s-bob")]
+    registry_routes._require_second_approver("r1", bob)
+    ledger[:] = [entry("skill.replace", "s-bob"), entry("record.approve", "s-cat")]
+    with _pytest.raises(HTTPException):
+        registry_routes._require_second_approver("r1", bob)
+
+    # The same record named by its ARN is the same record in the ledger.
+    with _pytest.raises(HTTPException):
+        registry_routes._require_second_approver("arn:aws:bedrock-agentcore:us-east-1:1:registry/x/record/r1", bob)
+
+    # No ledger, or one that cannot be read: nobody can be cleared, so refuse.
+    ledger[:] = []
+    for broken in ({"fail": True}, {"configured": False}):
+        state.update({"configured": True, "fail": False, **broken})
+        with _pytest.raises(HTTPException) as unavailable:
+            registry_routes._require_second_approver("r1", cat)
+        assert unavailable.value.status_code == 503
+
+    # An edit is on the ledger before it runs; a failed one does not count.
+    state.update({"configured": True, "fail": False})
+    started = {**entry("record.update", "s-bob", result="started"), "id": "op1"}
+    ledger[:] = [started]
+    with _pytest.raises(HTTPException):
+        registry_routes._require_second_approver("r1", bob)
+    ledger[:] = [{**entry("record.update", "s-bob", result="error"), "after": {"op": "op1"}}, started]
+    registry_routes._require_second_approver("r1", bob)
+
+
+def test_an_edit_that_cannot_be_recorded_does_not_happen(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest as _pytest
+    from fastapi import HTTPException
+
+    import core.dependencies as deps
+    import routes.registry as registry_routes
+    from core.auth import AuthUser
+
+    bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
+    monkeypatch.setattr(deps, "audit_service", SimpleNamespace(record=lambda *a, **k: None))
+    monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
+    with _pytest.raises(HTTPException) as refused:
+        registry_routes._begin_edit(bob, "record.update", "r1")
+    assert refused.value.status_code == 503
+
+    monkeypatch.setattr(deps, "audit_service", SimpleNamespace(record=lambda *a, **k: {"id": "op9"}))
+    assert registry_routes._begin_edit(bob, "record.update", "r1") == "op9"
+    monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", True)
+    assert registry_routes._begin_edit(bob, "record.update", "r1") is None

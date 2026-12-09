@@ -39,6 +39,9 @@ resource "aws_lb" "this" {
   security_groups    = [var.alb_sg_id]
   subnets            = var.public_subnet_ids
   enable_http2       = var.enable_http2
+  # A header name that is not valid HTTP is dropped rather than forwarded: such
+  # headers are how request-smuggling payloads reach the tasks behind the ALB.
+  drop_invalid_header_fields = true
 }
 
 resource "aws_lb_target_group" "web" {
@@ -121,6 +124,11 @@ resource "aws_lb_target_group" "sandbox" {
 
 resource "aws_lb_listener" "sandbox" {
   # MCP Apps 샌드박스 전용 출처. 호스트(:80)와 포트가 달라 브라우저 출처가 분리된다.
+  # Plaintext, so it exists only without TLS. With TLS the sandbox origin is
+  # :8443 (sandbox_https) and this listener would be a second unencrypted path to
+  # the web container. The sandbox target group stays either way; it is attached
+  # through whichever listener is present.
+  count             = var.enable_https ? 0 : 1
   load_balancer_arn = aws_lb.this.arn
   port              = 8081
   protocol          = "HTTP"
@@ -189,7 +197,7 @@ resource "aws_ecs_task_definition" "web" {
   cpu                      = var.web_cpu
   memory                   = var.web_memory
   execution_role_arn       = var.execution_role_arn
-  task_role_arn            = var.task_role_arn
+  task_role_arn            = var.web_task_role_arn
 
   container_definitions = jsonencode([{
     name      = "web"
@@ -287,5 +295,7 @@ resource "aws_ecs_service" "web" {
     container_port   = 3000
   }
 
-  depends_on = [aws_lb_listener.http, aws_lb_listener.sandbox]
+  # Each sandbox listener is count-gated, so both are named: a bare reference to a
+  # counted resource is valid in depends_on even when it has zero instances.
+  depends_on = [aws_lb_listener.http, aws_lb_listener.sandbox, aws_lb_listener.sandbox_https]
 }

@@ -277,3 +277,24 @@ def test_list_tools_follows_next_cursor_across_pages():
 
     tools = list_tools("https://g.example/mcp", timeout=2, _client_factory=client, _session_cls=PagedSession)
     assert [t.name for t in tools] == ["a", "b", "registry___search"]
+
+
+def test_a_lookalike_path_on_a_foreign_host_is_never_signed():
+    """The gate reads the host. A substring test also matched an attacker's
+    host with the AgentCore name in its path, and SigV4 headers went there."""
+    from mcp_core.app_session import (
+        _is_agentcore_gateway_url,
+        _is_agentcore_runtime_url,
+        _sigv4_client_factory,
+    )
+
+    for url in (
+        "https://attacker.example/.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
+        "https://attacker.example/bedrock-agentcore.us-west-2.amazonaws.com/runtimes/x/invocations",
+        "https://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com.attacker.example/mcp",
+        "https://user@x.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
+        "http://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
+    ):
+        assert not _is_agentcore_gateway_url(url), url
+        assert not _is_agentcore_runtime_url(url), url
+        assert _sigv4_client_factory(url) is None, url

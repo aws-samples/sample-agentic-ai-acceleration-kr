@@ -63,3 +63,9 @@ def is_model_visible(meta: Optional[Dict[str, Any]]) -> bool:
 
 def is_app_callable(meta: Optional[Dict[str, Any]]) -> bool:
     return "app" in visibility_of(meta)
+
+
+def declares_app_visibility(meta: Optional[Dict[str, Any]]) -> bool:
+    """The tool itself lists "app" — not the spec default filling in for silence."""
+    values = _ui_block(meta).get("visibility")
+    return isinstance(values, list) and "app" in values

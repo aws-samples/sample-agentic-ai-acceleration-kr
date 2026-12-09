@@ -25,6 +25,33 @@ resource "aws_iam_role" "task" {
   assume_role_policy = data.aws_iam_policy_document.assume.json
 }
 
+# Task role for the web container only. The web container is the internet-facing
+# Next.js proxy and makes no AWS calls, so this role carries no policies: a
+# compromise of the web container then gets no AWS permissions at all, instead
+# of the server's full set. The trust is pinned to this account so a role from
+# another account's ECS cannot be made to assume it. Nothing here needs ECS Exec
+# (no service sets enable_execute_command); if that is ever turned on, the
+# ssmmessages channel actions must be granted to this role.
+data "aws_iam_policy_document" "assume_web" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "web_task" {
+  name               = "${var.project}-ecs-web-task"
+  assume_role_policy = data.aws_iam_policy_document.assume_web.json
+}
+
 data "aws_iam_policy_document" "task" {
   statement {
     sid    = "Bedrock"
@@ -695,6 +722,9 @@ data "aws_iam_policy_document" "task_org" {
         "cognito-idp:AdminDisableUser",
         "cognito-idp:AdminEnableUser",
         "cognito-idp:AdminResetUserPassword",
+        # Revokes refresh tokens when an admin disables, deletes or demotes a user,
+        # so the user's existing sessions end instead of living until expiry.
+        "cognito-idp:AdminUserGlobalSignOut",
       ]
       resources = [statement.value]
     }

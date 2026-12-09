@@ -23,6 +23,7 @@ from fastapi import (
 from starlette.background import BackgroundTasks
 
 from core.auth import AuthUser, current_user
+from services.audit_service import audit
 from core.aws_errors import client_error_http
 from core.dependencies import knowledge_service
 from models.knowledge import (
@@ -111,6 +112,7 @@ def create_knowledge_base(
     try:
         record = _service().create(user, req)
         background.add_task(_service().advance, record.kb_key)
+        audit(user, "knowledge.create", record.kb_key, after={"name": getattr(record, "name", None)})
         return record
     except Exception as exc:
         _fail(exc)
@@ -160,9 +162,10 @@ def delete_knowledge_base(
 ):
     try:
         _service().delete(user, kb_key, force=force)
-        return {"deleted": kb_key}
     except Exception as exc:
         _fail(exc)
+    audit(user, "knowledge.delete", kb_key, after={"force": force})
+    return {"deleted": kb_key}
 
 
 # Plain `def`: storing the document (S3, the KB data source) is blocking boto3, so

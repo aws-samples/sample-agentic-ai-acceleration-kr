@@ -25,9 +25,10 @@ Terraform resource for *records*; CloudFormation has one.
 - `CreateRegistry` is asynchronous; the script polls until the registry is `READY`.
 - `destroy` deletes the registry's records first, since a non-empty registry
   cannot be deleted.
-- `auto_approval = true` (default) means a record is approved as soon as it is
-  submitted. Records are still created as `DRAFT` and must be submitted — the
-  server does that automatically on create.
+- `auto_approval` defaults to `false`: a submitted record waits for an admin to
+  approve it. `true` approves it as soon as it is submitted. Records are still
+  created as `DRAFT` and must be submitted — the server does that automatically
+  on create.
 - `custom_metadata_schema` (record type => JSON Schema string, `"DEFAULT"` for
   the default schema) is set on create and re-synced on every apply through
   `UpdateRegistry`. AWS only accepts additive changes — a saved field or enum

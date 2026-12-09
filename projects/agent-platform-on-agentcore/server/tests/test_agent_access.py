@@ -147,9 +147,18 @@ def test_without_a_record_only_the_default_runtime_may_be_invoked():
         _bind({"harness_arn": HARNESS})
 
 
-def test_without_a_record_or_a_default_runtime_the_request_passes_through():
+def test_without_a_record_a_default_runtime_or_a_registry_the_request_passes_through(monkeypatch):
+    monkeypatch.setattr(agent_access, "registry_enabled", lambda: False)
     config, learned = _bind({"agent_runtime_arn": FOREIGN}, client=NO_DEFAULT)
     assert config["agent_runtime_arn"] == FOREIGN and learned is None
+
+
+def test_with_a_registry_an_arn_sent_without_a_record_is_refused(monkeypatch):
+    monkeypatch.setattr(agent_access, "registry_enabled", lambda: True)
+    with pytest.raises(AgentTargetMismatch):
+        _bind({"agent_runtime_arn": FOREIGN}, client=NO_DEFAULT)
+    config, learned = _bind({}, client=NO_DEFAULT)
+    assert learned is None and not config.get("agent_runtime_arn")
 
 
 # --- registry failures --------------------------------------------------------

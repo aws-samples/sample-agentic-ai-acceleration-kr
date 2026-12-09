@@ -63,8 +63,8 @@ variable "policy_engine_arn" {
 
 variable "policy_mode" {
   type        = string
-  description = "LOG_ONLY records the decision every call would get; ENFORCE applies it. Ignored when policy_engine_arn is empty."
-  default     = "LOG_ONLY"
+  description = "LOG_ONLY records the decision every call would get; ENFORCE applies it. Ignored when policy_engine_arn is empty. Defaults to ENFORCE to match the standalone stack."
+  default     = "ENFORCE"
 
   validation {
     condition     = contains(["LOG_ONLY", "ENFORCE"], var.policy_mode)

@@ -30,6 +30,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Dict, Any, List, Optional
 from core.auth import AuthUser, require_admin
+from services.audit_service import audit
 from mcp_core import MCPClientManager
 from mcp_core.errors import root_causes
 from services.mcp_apps_service import shared_relay
@@ -305,7 +306,7 @@ def list_mcp_tools(
 
 @router.post("/tools/call", response_model=MCPToolCallResponse)
 def call_mcp_tool(
-    request: MCPToolCallRequest, _: AuthUser = Depends(require_admin)
+    request: MCPToolCallRequest, user: AuthUser = Depends(require_admin)
 ):
     """
     Call a specific tool from an MCP server
@@ -317,6 +318,7 @@ def call_mcp_tool(
     server_config = request.server_config
     tool_name = request.tool_name
     arguments = request.arguments
+    audit(user, "mcp.tool_call", str(server_name or "(ad hoc)"), after={"tool": str(tool_name)})
     
     # Validate inputs
     if not tool_name or not isinstance(tool_name, str):
@@ -434,7 +436,7 @@ def list_record_tools(record_id: str, _: AuthUser = Depends(require_admin)):
 
 @router.post("/records/tools/call", response_model=MCPToolCallResponse)
 def call_record_tool(
-    request: MCPRecordToolCallRequest, _: AuthUser = Depends(require_admin)
+    request: MCPRecordToolCallRequest, user: AuthUser = Depends(require_admin)
 ):
     """Call one tool on a registered MCP record.
 
@@ -444,6 +446,9 @@ def call_record_tool(
     Errors come back as a 200 with success=False, matching /tools/call — the UI
     renders a failed tool call as a result, not as a page-level failure.
     """
+    # The call runs as this server, not as the admin: the ledger is the only
+    # place that says who made it.
+    audit(user, "mcp.tool_call", request.record_id, after={"tool": request.tool_name})
     try:
         result = shared_relay().call_tool(
             request.record_id, request.tool_name, request.arguments

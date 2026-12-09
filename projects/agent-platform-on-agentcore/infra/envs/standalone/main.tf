@@ -205,6 +205,7 @@ module "harness_role" {
   region            = var.region
   skills_bucket_arn = module.s3_skills.bucket_arn
   create_boundary   = true
+  guardrail_arn     = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
 }
 
 module "gateway_policies" {
@@ -295,6 +296,7 @@ module "ecs" {
   server_sg_id       = module.network.server_sg_id
   execution_role_arn = module.iam.execution_role_arn
   task_role_arn      = module.iam.task_role_arn
+  web_task_role_arn  = module.iam.web_task_role_arn
   server_image       = var.server_image
   web_image          = var.web_image
   desired_count      = var.desired_count
@@ -332,6 +334,11 @@ module "ecs" {
     # Offered by the Register dialog as the IAM credential for record sync.
     REGISTRY_SYNC_ROLE_ARN     = local.registry_sync_role
     HARNESS_EXECUTION_ROLE_ARN = module.harness_role.role_arn
+    # The guardrail the server adds to every harness model call. Empty = none.
+    HARNESS_GUARDRAIL_ID      = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
+    HARNESS_GUARDRAIL_VERSION = var.harness_guardrail ? module.bedrock_guardrail.guardrail_version : ""
+    # Registry approval takes a second admin unless the operator opts out.
+    REGISTRY_ALLOW_SELF_APPROVAL = tostring(var.registry_allow_self_approval)
     # Organization page: teams the server creates at runtime live here; the
     # server fences their roles with the boundary and writes their Cedar
     # policies to the engine (empty when the stack has none).
@@ -389,6 +396,14 @@ module "ecs" {
       : "http://${module.ecs.alb_dns_name}:8081"
     )
   }
+}
+
+module "waf" {
+  source     = "../../modules/waf"
+  count      = var.enable_waf ? 1 : 0
+  project    = var.project
+  alb_arn    = module.ecs.alb_arn
+  rate_limit = var.waf_rate_limit
 }
 
 module "alarms" {

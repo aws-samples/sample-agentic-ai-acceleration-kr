@@ -63,7 +63,10 @@ export function AuditTab() {
                 <td>{auditActionLabel(e.action)}</td>
                 <td className="font-medium">{e.target}</td>
                 <td className="max-w-md break-all text-muted-foreground">{diff(e)}</td>
-                <td><ToneBadge label={e.result === "ok" ? "성공" : "실패"} tone={e.result === "ok" ? "ok" : "error"} /></td>
+                <td><ToneBadge
+                  label={e.result === "ok" ? "성공" : e.result === "started" ? "시작" : "실패"}
+                  tone={e.result === "ok" ? "ok" : e.result === "started" ? "muted" : "error"}
+                /></td>
               </tr>
             ))}
             {entries.length === 0 && <tr><td colSpan={6} className="py-6 text-center text-muted-foreground">기간 안에 기록이 없습니다.</td></tr>}

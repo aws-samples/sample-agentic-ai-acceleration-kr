@@ -45,6 +45,24 @@ data "aws_iam_policy_document" "harness_execution" {
     resources = var.allowed_model_arns
   }
 
+  # The server adds `guardrailConfig` to every harness model call when a
+  # guardrail is configured; Bedrock then evaluates it as this role. Without the
+  # grant every such call is an AccessDenied, so the two are switched together.
+  dynamic "statement" {
+    for_each = var.guardrail_arn != "" ? [1] : []
+    content {
+      sid     = "ApplyGuardrail"
+      effect  = "Allow"
+      actions = ["bedrock:ApplyGuardrail"]
+      resources = [
+        var.guardrail_arn,
+        # A Standard-tier guardrail is evaluated through its guardrail profile
+        # in any destination region of the geography (modules/bedrock_guardrail).
+        "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:guardrail-profile/*",
+      ]
+    }
+  }
+
   statement {
     sid    = "ContainerImagePull"
     effect = "Allow"
@@ -56,15 +74,37 @@ data "aws_iam_policy_document" "harness_execution" {
     resources = ["*"]
   }
 
+  # Writes are limited to the AgentCore log prefix. Unscoped, a session could write
+  # into any log group in the account, including the server's own. The prefix is
+  # the one the runtime role uses (/aws/bedrock-agentcore/runtimes/*), widened to
+  # the whole AgentCore prefix so harness-owned groups are covered too. This
+  # statement is also the permissions boundary for team roles (same document), so
+  # both are narrowed together.
   statement {
-    sid    = "Observability"
+    sid    = "ObservabilityLogWrite"
     effect = "Allow"
     actions = [
       "logs:CreateLogGroup",
       "logs:CreateLogStream",
       "logs:PutLogEvents",
-      "logs:DescribeLogGroups",
       "logs:DescribeLogStreams",
+    ]
+    resources = ["arn:aws:logs:${var.region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/bedrock-agentcore/*"]
+  }
+
+  # Read-only metadata. The runtime role grants the same action, on the account's
+  # log-group ARN rather than "*".
+  statement {
+    sid       = "ObservabilityLogDescribe"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "ObservabilityMetricsTraces"
+    effect = "Allow"
+    actions = [
       "xray:PutTraceSegments",
       "xray:PutTelemetryRecords",
       "xray:GetSamplingRules",
@@ -114,6 +154,8 @@ data "aws_iam_policy_document" "harness_execution" {
     resources = ["*"]
   }
 
+  # Not narrowed here on purpose: the server validates gateway ARNs at compose time,
+  # and narrowing this resource in IAM could break agents that are already live.
   statement {
     sid       = "InvokeGateway"
     effect    = "Allow"
@@ -129,6 +171,11 @@ data "aws_iam_policy_document" "harness_execution" {
       # session is what reads and writes the conversation's events — without
       # these a memoryful harness fails at invoke time rather than at create.
       "bedrock-agentcore:CreateEvent",
+      # A guardrail that blocks a turn has the harness replace the offending
+      # message in memory with the redacted one (delete, then create). Without
+      # the delete the message stays, and every later turn of that
+      # conversation is blocked again (seen live on bap, 2026-12-08).
+      "bedrock-agentcore:DeleteEvent",
       "bedrock-agentcore:GetEvent",
       "bedrock-agentcore:ListEvents",
       "bedrock-agentcore:ListSessions",

@@ -220,6 +220,16 @@ BEDROCK_MODEL_ID = os.getenv("BEDROCK_MODEL_ID", "global.anthropic.claude-sonnet
 # Use inference-profile ids (global.anthropic.…): Claude 5 foundation-model ids
 # are rejected by ConverseStream with an on-demand-throughput error.
 ALLOWED_MODELS = _csv("ALLOWED_MODELS")
+
+# Bedrock Guardrail applied to every harness model call (id or ARN). The agent
+# runtime carries its own GUARDRAIL_ID; a harness runs on AWS's side, so the
+# server puts it in the model block it sends. Empty = harness calls unfiltered.
+HARNESS_GUARDRAIL_ID = os.getenv("HARNESS_GUARDRAIL_ID", "").strip()
+HARNESS_GUARDRAIL_VERSION = os.getenv("HARNESS_GUARDRAIL_VERSION", "").strip() or "DRAFT"
+
+# Registry approval needs a second person by default (routes/registry.py). A
+# deployment with one curator sets this, accepting that it has no review.
+REGISTRY_ALLOW_SELF_APPROVAL = os.getenv("REGISTRY_ALLOW_SELF_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on")
 # The retired basic-chat path pinned this synthetic id onto its threads. Kept
 # only to recognise those threads: the next turn moves them onto the default
 # agent's record (services/agent_access.py). The usage rows that path wrote

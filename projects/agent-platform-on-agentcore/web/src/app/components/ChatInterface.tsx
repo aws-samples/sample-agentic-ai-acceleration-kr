@@ -47,6 +47,9 @@ import {
   type PendingAttachment,
 } from "@/lib/attachments";
 
+/** Longest `ui/message` text an MCP App may put in the composer. */
+const MAX_APP_MESSAGE_CHARS = 4000;
+
 interface ChatInterfaceProps {
   // Optional controlled view props from host app
   view?: "chat" | "workflow";
@@ -271,16 +274,30 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       stopStream,
     } = useChatContext();
 
-    // MCP App → 대화. 규격 SHOULD: `ui/message` 는 대화에 사용자 메시지로 들어간다.
-    // 응답이 진행 중이면 거부한다 — 진행 중 제출은 스트림을 끊고 새 턴을 시작하므로
-    // 사용자가 버튼을 눌렀다는 이유로 그 결정을 대신할 수 없다. 앱은 isError 로 안다.
+    // MCP App → composer. A malicious app must not be able to post turns in the
+    // user's name, so the text is never sent here: it lands in the input for the
+    // user to send with Enter or the send button. Only one app draft may sit in
+    // the composer at a time, so an app cannot keep stacking text on top of it.
+    // Refused while a response is running, as before: the app learns that from
+    // isError.
+    const appDraftPendingRef = useRef(false);
     const handleAppMessage = useCallback(
       (text: string): boolean => {
-        if (isLoading || readOnly || !text.trim()) return false;
-        sendMessage(text);
+        if (isLoading || readOnly) return false;
+        const incoming = text.trim().slice(0, MAX_APP_MESSAGE_CHARS);
+        if (!incoming) return false;
+        const current = textareaRef.current?.value ?? input;
+        if (appDraftPendingRef.current && current.trim()) return false;
+        appDraftPendingRef.current = true;
+        // Keep what the user already typed; the app text goes after it.
+        const next = current.trim()
+          ? `${current.replace(/\s+$/, "")}\n${incoming}`
+          : incoming;
+        setInput(next);
+        textareaRef.current?.focus();
         return true;
       },
-      [isLoading, readOnly, sendMessage],
+      [isLoading, readOnly, input, setInput],
     );
     const handleAppModelContext = useCallback(
       (context: Record<string, unknown>) => setAppModelContext(context),
@@ -334,6 +351,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         });
         setAttachments([]);
         pendingThreadIdRef.current = null;
+        appDraftPendingRef.current = false;
       },
       [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments]
     );

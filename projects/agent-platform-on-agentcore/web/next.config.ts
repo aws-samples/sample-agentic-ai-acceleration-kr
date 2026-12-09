@@ -39,6 +39,30 @@ const nextConfig: NextConfig = {
     // through `proxyTimeout || 30000`.
     proxyTimeout: 3_600_000,
   },
+  // Platform pages must not be framed by other sites (clickjacking) and must not
+  // be sniffed into another content type. The MCP Apps sandbox is the exception:
+  // the platform embeds it cross-origin from another port and it sets its own CSP
+  // per app, so it gets nosniff only. Its source pattern is the complement of the
+  // page pattern (checked with Next's path matcher): /sandbox, /sandbox/*, and the
+  // static /sandbox-proxy.js.
+  async headers() {
+    return [
+      {
+        source: "/((?!sandbox(?:/|$)|sandbox-proxy\\.js$).*)",
+        headers: [
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          // Only frame-ancestors: a full CSP would break Next's inline scripts.
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+      {
+        source: "/(sandbox(?:/.*)?|sandbox-proxy\\.js)",
+        headers: [{ key: "X-Content-Type-Options", value: "nosniff" }],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

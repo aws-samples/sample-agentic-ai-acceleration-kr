@@ -50,6 +50,34 @@ resource "aws_s3_bucket_public_access_block" "tfstate" {
   restrict_public_buckets = true
 }
 
+# State holds every secret Terraform was given (the seeded passwords among
+# them), so it is never read over plain HTTP.
+data "aws_iam_policy_document" "tfstate_tls" {
+  statement {
+    sid       = "DenyInsecureTransport"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.tfstate.arn, "${aws_s3_bucket.tfstate.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "tfstate" {
+  bucket     = aws_s3_bucket.tfstate.id
+  policy     = data.aws_iam_policy_document.tfstate_tls.json
+  depends_on = [aws_s3_bucket_public_access_block.tfstate]
+}
+
 resource "aws_dynamodb_table" "tflock" {
   name         = "${var.project}-tflock"
   billing_mode = "PAY_PER_REQUEST"
