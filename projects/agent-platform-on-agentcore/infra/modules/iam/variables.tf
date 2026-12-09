@@ -117,3 +117,39 @@ variable "gateway_arn" {
   type        = string
   default     = ""
 }
+
+variable "enable_app_hosting" {
+  description = "Grant the server the app-hosting permissions. A plain bool so the managed policy's count is known at plan time; off creates nothing."
+  type        = bool
+  default     = false
+}
+
+variable "app_hosting_bucket_arn" {
+  description = "Bundles bucket (modules/app_hosting): the validated zips."
+  type        = string
+  default     = ""
+}
+
+variable "app_hosting_site_bucket_arn" {
+  description = "Site bucket (modules/app_hosting): unpacked content CloudFront serves."
+  type        = string
+  default     = ""
+}
+
+variable "app_hosting_table_arn" {
+  description = "App hosting table (modules/dynamodb apps table)."
+  type        = string
+  default     = ""
+}
+
+variable "app_hosting_kvs_arn" {
+  description = "CloudFront KeyValueStore mapping app hosts to content (modules/app_hosting)."
+  type        = string
+  default     = ""
+}
+
+variable "app_hosting_signing_secret_arn" {
+  description = "Private key that signs the cookies (modules/app_hosting). The server reads its value and nothing else."
+  type        = string
+  default     = ""
+}

@@ -29,6 +29,21 @@ provider "aws" {
   }
 }
 
+# CloudFront's certificates live in us-east-1 whatever the stack's region
+# (modules/app_hosting). Unused unless app hosting issues its own certificate.
+provider "aws" {
+  alias  = "us_east_1"
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      Project    = var.project
+      Platform   = var.project
+      ManagedBy  = "terraform"
+      CostCenter = var.cost_center
+    }
+  }
+}
+
 provider "awscc" {
   region = var.region
 }

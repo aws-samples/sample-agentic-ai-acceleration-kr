@@ -10,12 +10,13 @@ import { authedFetch } from "./http";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 /** The menus an admin may hide from plain users, in sidebar order. */
-export type MenuKey = "knowledge" | "registry" | "harness";
+export type MenuKey = "knowledge" | "registry" | "harness" | "apps";
 
 export const MENU_LABELS: Record<MenuKey, string> = {
   knowledge: "Knowledge",
   registry: "Registry",
   harness: "Agent Harness",
+  apps: "앱",
 };
 
 export interface NavVisibility {

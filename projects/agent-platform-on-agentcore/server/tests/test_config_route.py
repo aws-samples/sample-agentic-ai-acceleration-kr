@@ -10,10 +10,12 @@ def test_config_reports_capabilities(monkeypatch):
     monkeypatch.setattr(cfg, "registry_enabled", lambda: False)
     monkeypatch.setattr(cfg, "HARNESS_EXECUTION_ROLE_ARN", "arn:role")
     monkeypatch.setattr(cfg, "ALLOWED_MODELS", [])
+    monkeypatch.setattr(cfg, "app_hosting_service", type("Off", (), {"configured": False})())
     assert cfg.get_config() == {
         "registryEnabled": False,
         "harnessEnabled": True,
         "allowedModels": [],
+        "appHostingEnabled": False,
     }
 
 

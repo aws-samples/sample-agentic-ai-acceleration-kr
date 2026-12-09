@@ -41,6 +41,7 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
 | 어떤 에이전트·툴·스킬이 있는지 어떻게 아나 | AgentCore Registry 를 카탈로그로 쓰고 하이브리드 검색과 승인 상태로 관리 |
 | 툴을 에이전트마다 붙여야 하나 | AgentCore Gateway 하나에 Lambda 툴·내장 툴·Knowledge Base 를 MCP 로 노출하고 IAM(SigV4)으로 호출 |
 | 사내 문서는 어떻게 붙이나 | 사용자가 만든 Amazon Bedrock Knowledge Base 를 게이트웨이 툴로 감싸 Harness 에 부착 |
+| 밖에서 만든 웹 앱은 어디에 올리나 | 정적 번들을 올리면 앱별 주소(CloudFront + S3)로 띄우고, 플랫폼 로그인과 공개 범위(본인·팀·전사 승인)로 여는 사람을 통제 (선택 기능, [docs/app-hosting.md](docs/app-hosting.md)) |
 | 안전한가, 잘 동작하나, 얼마 드나 | Guardrails 개입 집계, AgentCore Evaluations 점수·실패 분석, 턴 단위 사용량 원장과 AgentCore 기능별 청구 비용 |
 | 누가 무엇을 할 수 있나 | Amazon Cognito 또는 Microsoft Entra ID 로 로그인, 서버에서 역할(admin/user)과 리소스 소유권 강제 |
 | 팀 단위로 어떻게 통제하나 | 조직 관리 화면에서 팀을 만들면 Cognito 그룹·팀 실행 역할·AgentCore Policy(Cedar)가 함께 생기고, 팀별 허용 모델·툴·일일 비용 경고를 Insights 에서 본다 |

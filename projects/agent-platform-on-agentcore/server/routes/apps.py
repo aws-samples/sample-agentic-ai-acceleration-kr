@@ -1,0 +1,285 @@
+"""Hosted apps — static web bundles published behind the platform's sign-in.
+
+Two "forbidden" shapes, as in routes/knowledge.py: an app the caller may not
+see is 404 (a 403 would confirm it exists); one they may see but not change is
+403. Decisions (approve, reject, suspend, resume) are admin-only.
+
+Uploads are answered as soon as the record is written; putting the content in
+place runs after the response (`BackgroundTasks`) and the page polls the app's
+status.
+
+Opening an app is two calls. `POST /open` (signed in, on the platform) decides
+whether the caller may open a host and answers with an address on that host
+carrying a ticket. `GET /gate/enter` is where that address lands: CloudFront
+forwards `<app host>/__gate/enter` here, and the ticket is exchanged for the
+host's cookies. It takes no session — the ticket is the credential — and is
+listed as open in tests/test_route_auth.py.
+"""
+import logging
+import traceback
+
+from botocore.exceptions import ClientError
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
+from starlette.background import BackgroundTasks
+
+from core.auth import AuthUser, current_user, require_admin
+from core.aws_errors import client_error_http
+from core.dependencies import app_hosting_service
+from models.hosted_app import BundleReport, PublishBody, ReasonBody
+from services.app_bundle_service import MAX_BUNDLE_BYTES
+from services.app_hosting_service import (
+    AppBusy,
+    AppForbidden,
+    AppHostingService,
+    AppInvalid,
+    AppNotFound,
+)
+from services.app_site_store import NONCE_COOKIE, HostingNotConfigured
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/apps", tags=["apps"])
+
+_service_override = None
+
+
+def _service() -> AppHostingService:
+    return _service_override or app_hosting_service
+
+
+def _fail(exc: Exception) -> None:
+    if isinstance(exc, HTTPException):
+        raise exc
+    if isinstance(exc, HostingNotConfigured):
+        raise HTTPException(status_code=501, detail=str(exc))
+    if isinstance(exc, AppNotFound):
+        raise HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, AppForbidden):
+        raise HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, AppBusy):
+        raise HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, AppInvalid):
+        raise HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ClientError):
+        raise client_error_http(exc)
+    logger.error("Apps route error: %s", exc)
+    logger.error(traceback.format_exc())
+    raise HTTPException(status_code=500, detail="요청을 처리하지 못했습니다.")
+
+
+def _read(file: UploadFile) -> bytes:
+    # One byte past the limit is enough to know it is over; never read more.
+    body = file.file.read(MAX_BUNDLE_BYTES + 1)
+    if len(body) > MAX_BUNDLE_BYTES:
+        raise HTTPException(status_code=413, detail=f"파일이 너무 큽니다. 한도는 {MAX_BUNDLE_BYTES // (1024 * 1024)} MB입니다.")
+    return body
+
+
+@router.get("")
+def list_apps(user: AuthUser = Depends(current_user)):
+    service = _service()
+    if not service.configured:
+        return {"enabled": False, "apps": [], "quota": None, "teams": [], "is_admin": user.is_admin}
+    try:
+        everything = service.repository.list()
+        visible = [app for app in everything if service.can_view(app, user)]
+        return {
+            "enabled": True,
+            "apps": [service.view(app, user) for app in visible],
+            "quota": service.quota(user, everything),
+            "teams": list(user.teams or []) if not user.is_admin else sorted(service._team_names()),
+            "is_admin": user.is_admin,
+            "pending": sum(1 for app in everything if app.pending) if user.is_admin else 0,
+        }
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/validate", response_model=BundleReport)
+def validate_bundle(file: UploadFile = File(...), _: AuthUser = Depends(current_user)):
+    """Check a bundle without storing it, so the form can show what would be refused."""
+    try:
+        _service()._require()
+        return _service().validate(_read(file), file.filename or "")
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("")
+def create_app(
+    background: BackgroundTasks,
+    app_id: str = Form(...),
+    title: str = Form(""),
+    description: str = Form(""),
+    file: UploadFile = File(...),
+    user: AuthUser = Depends(current_user),
+):
+    try:
+        service = _service()
+        app = service.create(user, app_id, title, description, _read(file), file.filename or "")
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.get("/admin/overview")
+def admin_overview(user: AuthUser = Depends(require_admin)):
+    try:
+        service = _service()
+        out = service.overview()
+        if service.configured:
+            apps = service.repository.list()
+            out["apps"] = [service.view(app, user) for app in apps]
+            out["quota"] = service.quota(user, apps)
+        return out
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/admin/reconcile")
+def admin_reconcile(user: AuthUser = Depends(require_admin)):
+    try:
+        _service()._require()
+        _service().require_admin_now(user)
+        return _service().reconcile()
+    except Exception as exc:
+        _fail(exc)
+
+
+class OpenBody(BaseModel):
+    host: str
+    path: str = "/"
+    nonce: str = ""
+
+
+@router.post("/open")
+def open_app(body: OpenBody, user: AuthUser = Depends(current_user)):
+    """Whether the caller may open this app host, and the address that lets them in."""
+    try:
+        return {"url": _service().open_ticket(user, body.host, body.path, body.nonce)}
+    except Exception as exc:
+        _fail(exc)
+
+
+_PASS_COOKIES = ("CloudFront-Policy", "CloudFront-Signature", "CloudFront-Key-Pair-Id")
+
+
+@router.get("/gate/enter")
+def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/")):
+    """Reached as `https://<app host>/__gate/enter`. Sets the cookies CloudFront
+    checks, on the host the browser asked for, and sends it to the page."""
+    try:
+        location, cookies, max_age, host = _service().enter(ticket, path, request.cookies.get(NONCE_COOKIE, ""))
+    except Exception as exc:
+        _fail(exc)
+    response = RedirectResponse(location, status_code=302)
+    # Another app can plant cookies of these names for a domain above this host,
+    # and the browser would send them ahead of ours. Clear those first.
+    for domain in _service().store.parent_domains(host):
+        for name in _PASS_COOKIES:
+            response.set_cookie(name, "", max_age=0, path="/", domain=domain, secure=True)
+    for name, value in cookies.items():
+        # Host-only (no Domain), so they are sent to this app and no other.
+        response.set_cookie(name, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
+    response.set_cookie(NONCE_COOKIE, "", max_age=0, path="/", secure=True, samesite="lax")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get("/{app_id}")
+def get_app(app_id: str, user: AuthUser = Depends(current_user)):
+    try:
+        service = _service()
+        return service.view(service.get_for(app_id, user), user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/versions")
+def add_version(app_id: str, background: BackgroundTasks, file: UploadFile = File(...),
+                user: AuthUser = Depends(current_user)):
+    try:
+        service = _service()
+        app = service.add_version(user, app_id, _read(file), file.filename or "")
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/publish")
+def publish_app(app_id: str, body: PublishBody, background: BackgroundTasks,
+                user: AuthUser = Depends(current_user)):
+    try:
+        service = _service()
+        app = service.publish(user, app_id, body)
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/retry")
+def retry_app(app_id: str, background: BackgroundTasks, user: AuthUser = Depends(current_user)):
+    try:
+        service = _service()
+        app = service.retry(user, app_id)
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/approve")
+def approve_app(app_id: str, background: BackgroundTasks, user: AuthUser = Depends(require_admin)):
+    try:
+        service = _service()
+        app = service.approve(user, app_id)
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/reject")
+def reject_app(app_id: str, body: ReasonBody, user: AuthUser = Depends(require_admin)):
+    try:
+        service = _service()
+        return service.view(service.reject(user, app_id, body.reason), user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/suspend")
+def suspend_app(app_id: str, body: ReasonBody, background: BackgroundTasks,
+                user: AuthUser = Depends(require_admin)):
+    try:
+        service = _service()
+        app = service.suspend(user, app_id, body.reason)
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/{app_id}/resume")
+def resume_app(app_id: str, background: BackgroundTasks, user: AuthUser = Depends(require_admin)):
+    try:
+        service = _service()
+        app = service.resume(user, app_id)
+        background.add_task(service.converge, app.app_id)
+        return service.view(app, user)
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.delete("/{app_id}", status_code=204)
+def delete_app(app_id: str, user: AuthUser = Depends(current_user)) -> None:
+    try:
+        _service().delete(user, app_id)
+    except Exception as exc:
+        _fail(exc)

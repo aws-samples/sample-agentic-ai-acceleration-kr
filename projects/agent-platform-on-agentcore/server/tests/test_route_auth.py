@@ -160,6 +160,23 @@ ROUTES = [
 # test_knowledge_routes.py). Listed so the coverage guard below sees full
 # coverage; not exercised here, which would only duplicate those files.
 GATED_ELSEWHERE = [
+    # Hosted apps (test_app_hosting_routes.py): anyone signed in uploads and
+    # manages their own; deciding on someone's app is admin-only.
+    Route("GET", "/api/apps", False),
+    Route("POST", "/api/apps", False),
+    Route("POST", "/api/apps/validate", False),
+    Route("GET", "/api/apps/{app_id}", False),
+    Route("DELETE", "/api/apps/{app_id}", False),
+    Route("POST", "/api/apps/{app_id}/versions", False),
+    Route("POST", "/api/apps/{app_id}/publish", False),
+    Route("POST", "/api/apps/{app_id}/retry", False),
+    Route("POST", "/api/apps/{app_id}/approve", True),
+    Route("POST", "/api/apps/{app_id}/reject", True),
+    Route("POST", "/api/apps/{app_id}/suspend", True),
+    Route("POST", "/api/apps/{app_id}/resume", True),
+    Route("GET", "/api/apps/admin/overview", True),
+    Route("POST", "/api/apps/admin/reconcile", True),
+    Route("POST", "/api/apps/open", False),
     # Sidebar menu visibility (test_settings_routes.py): anyone signed in reads
     # which menus are hidden, only an admin changes it.
     Route("GET", "/api/settings/nav", False),
@@ -246,7 +263,13 @@ GATED_ELSEWHERE = [
 # /api/auth/config is the login screen's bootstrap: which providers exist, the
 # OIDC client id and callback — public by design (PKCE has no secret) and read
 # before anyone has a token.
-UNGATED_PATHS = {"/", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/config", "/api/config"}
+# /api/apps/gate/enter is where a hosted app's own host hands over the ticket
+# POST /api/apps/open issued; the browser has no platform session on that host,
+# so the ticket (signed, 30 seconds, one host) is the credential
+# (test_app_hosting_routes.py).
+UNGATED_PATHS = {
+    "/", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/config", "/api/config", "/api/apps/gate/enter",
+}
 
 
 class StubThreadService:

@@ -12,6 +12,8 @@ export interface Capabilities {
    * this. Absent (older server) or empty = no model override is offered.
    */
   allowedModels?: string[];
+  /** Whether the hosted-apps feature is on (the "앱" menu). Absent on older servers. */
+  appHostingEnabled?: boolean;
 }
 
 export async function getCapabilities(): Promise<Capabilities> {
@@ -19,7 +21,12 @@ export async function getCapabilities(): Promise<Capabilities> {
   if (!res.ok) {
     // A missing/failed capability probe must not blank the UI — assume the
     // conservative "registry off" so fallbacks (which always work) are shown.
-    return { registryEnabled: false, harnessEnabled: true, allowedModels: [] };
+    return {
+      registryEnabled: false,
+      harnessEnabled: true,
+      allowedModels: [],
+      appHostingEnabled: false,
+    };
   }
   return res.json();
 }

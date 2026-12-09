@@ -21,9 +21,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Import routers
-from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org
-from core.config import BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_SECONDS
-from core.dependencies import collector_service, streaming_service, verify_tables
+from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps
+from core.config import APP_HOSTING_RECONCILE_SECONDS, BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_SECONDS
+from core.dependencies import app_hosting_service, collector_service, streaming_service, verify_tables
 
 
 def _refresh_team_roles() -> None:
@@ -73,6 +73,12 @@ async def lifespan(app: FastAPI):
     # Team roles carry a policy this server generates; bring the ones created
     # by an earlier release up to date (services/team_provisioner.py).
     refresh = asyncio.create_task(asyncio.to_thread(_refresh_team_roles))
+    # Keeps every hosted app's sign-in gate equal to its record (and closed when
+    # it cannot be). Not started when the feature is off.
+    app_reconciler = None
+    if app_hosting_service.configured:
+        app_reconciler = asyncio.create_task(app_hosting_service.run_forever(APP_HOSTING_RECONCILE_SECONDS))
+        logger.info("App hosting reconciler started (every %ss)", APP_HOSTING_RECONCILE_SECONDS)
     heartbeat = None
     if streaming_service.run_broker.leases is not None:
         heartbeat = asyncio.create_task(streaming_service.run_broker.heartbeat_forever())
@@ -88,6 +94,8 @@ async def lifespan(app: FastAPI):
             heartbeat.cancel()
         if task is not None:
             task.cancel()
+        if app_reconciler is not None:
+            app_reconciler.cancel()
 
 
 app = FastAPI(
@@ -124,6 +132,7 @@ app.include_router(knowledge.router)
 app.include_router(insights.router)
 app.include_router(settings.router)
 app.include_router(org.router)
+app.include_router(apps.router)
 
 
 if __name__ == "__main__":
