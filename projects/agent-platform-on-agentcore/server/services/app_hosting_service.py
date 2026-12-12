@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import io
 import logging
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -142,6 +143,8 @@ class AppHostingService:
         self._s3 = s3
         # Takes the picture on each card (AppThumbnailer). None: no pictures.
         self.thumbnailer = thumbnailer
+        self._backfilling = threading.Lock()
+        self.backfill_thread: Optional[threading.Thread] = None
         self.last_reconcile: Dict[str, Any] = {}
         self._team_view: Dict[str, frozenset] = {}
 
@@ -1086,13 +1089,6 @@ class AppHostingService:
             (summary["repaired"] if after and after.status in (STATUS_LIVE, STATUS_SUSPENDED) else summary["failed"]).append(
                 {"app_id": app.app_id, "findings": [f["kind"] for f in findings],
                  "status": after.status if after else "gone"})
-        for app in apps:
-            # Apps served before thumbnails existed, captures a converge lost to
-            # a concurrent write, and failed tries that have tries left.
-            if app.status == STATUS_LIVE and any(
-                (v := app.version(n)) is not None and v.wants_thumbnail for n in app.served.values()
-            ):
-                self.capture_thumbnails(app.app_id)
         try:
             known = {self.store.label(a.app_id, env) for a in apps for env in ENVIRONMENTS}
             summary["orphans"] = sorted(label for label in self.store.labels() if label not in known)
@@ -1109,8 +1105,30 @@ class AppHostingService:
                 logger.warning("Could not remove orphan host %s", label, exc_info=True)
         self._forget_old_stamps({a.app_id for a in apps})
         self._watch_teams(apps)
+        self._backfill_thumbnails(apps)
         self.last_reconcile = {**summary, "at": now_iso()}
         return summary
+
+    def _backfill_thumbnails(self, apps: List[HostedApp]) -> None:
+        """Photograph what still wants a picture: apps served before thumbnails
+        existed, captures a converge lost to a concurrent write, and failed
+        tries with tries left. On a thread of its own, so the repairs above
+        never wait on someone's page; one backfill at a time."""
+        if self.thumbnailer is None or not getattr(self.thumbnailer, "configured", False):
+            return
+        wanted = [a.app_id for a in apps if a.status == STATUS_LIVE and any(
+            (v := a.version(n)) is not None and v.wants_thumbnail for n in a.served.values())]
+        if not wanted or not self._backfilling.acquire(blocking=False):
+            return
+
+        def run() -> None:
+            try:
+                for app_id in wanted:
+                    self.capture_thumbnails(app_id)
+            finally:
+                self._backfilling.release()
+        self.backfill_thread = threading.Thread(target=run, name="app-thumb-backfill", daemon=True)
+        self.backfill_thread.start()
 
     def _forget_old_stamps(self, known: set) -> None:
         """A deleted app's stamp has done its work once every pass issued

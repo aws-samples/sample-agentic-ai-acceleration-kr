@@ -15,6 +15,8 @@ import datetime
 import logging
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Dict, Optional
 from urllib.parse import urlparse
 
@@ -26,6 +28,11 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_BROWSER = "aws.browser.v1"
 VIEWPORT = {"width": 1280, "height": 800}
+# The whole capture, from session start to the last byte. The page is someone's
+# code: a busy loop in it would otherwise hold a Playwright call forever.
+DEADLINE_SECONDS = 60
+# What AgentCore itself allows the session, should the stop below never arrive.
+SESSION_SECONDS = 90
 
 
 class CaptureError(Exception):
@@ -41,6 +48,7 @@ class AppThumbnailer:
         browser_id: str = SYSTEM_BROWSER,
         settle_seconds: float = 2.0,
         navigate_timeout_seconds: float = 30.0,
+        deadline_seconds: float = DEADLINE_SECONDS,
         client=None,
     ):
         self.region = region
@@ -48,6 +56,7 @@ class AppThumbnailer:
         self.browser_id = browser_id
         self.settle_seconds = settle_seconds
         self.navigate_timeout_seconds = navigate_timeout_seconds
+        self.deadline_seconds = deadline_seconds
         self._client = client
 
     @property
@@ -89,9 +98,14 @@ class AppThumbnailer:
     def capture(self, url: str, cookies: Dict[str, str]) -> bytes:
         """A JPEG of `url`'s first screen, opened with `cookies` set on its host.
 
-        Raises CaptureError when the page does not load, or lands on another
-        host (a redirect away, or the gate's sign-in page): a picture of the
-        wrong page is worse than none.
+        Raises CaptureError when the page does not load, lands on another
+        host (a redirect away, or the gate's sign-in page) — a picture of the
+        wrong page is worse than none — or takes longer than the deadline.
+
+        The deadline is enforced from outside the Playwright calls, which a
+        page can stall (`evaluate` has no timeout of its own): the work runs in
+        a worker, and on time-out the remote browser session is stopped, which
+        closes the CDP connection and ends whatever call the worker is in.
         """
         host = urlparse(url).hostname or ""
         if not host:
@@ -101,10 +115,18 @@ class AppThumbnailer:
             session_id = self.client.start_browser_session(
                 browserIdentifier=self.browser_id,
                 name=f"app-thumb-{int(time.time())}",
-                sessionTimeoutSeconds=120,
+                sessionTimeoutSeconds=SESSION_SECONDS,
                 viewPort=VIEWPORT,
             )["sessionId"]
-            return self._shoot(session_id, url, host, cookies)
+            worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-thumb")
+            try:
+                return worker.submit(self._shoot, session_id, url, host, cookies).result(
+                    timeout=self.deadline_seconds)
+            except FutureTimeout as exc:
+                raise CaptureError(f"{self.deadline_seconds:.0f}초 안에 끝나지 않았습니다.") from exc
+            finally:
+                # Not waited for: stopping the session below is what ends it.
+                worker.shutdown(wait=False)
         finally:
             if session_id:
                 try:
@@ -127,6 +149,7 @@ class AppThumbnailer:
                     for name, value in cookies.items()
                 ])
                 page = context.new_page()
+                page.set_default_timeout(15000)
                 page.set_viewport_size(VIEWPORT)
                 context.new_cdp_session(page).send("Emulation.setScrollbarsHidden", {"hidden": True})
                 timeout_ms = int(self.navigate_timeout_seconds * 1000)
