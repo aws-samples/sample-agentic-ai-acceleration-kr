@@ -78,6 +78,11 @@ export interface AppView {
   created_at: string;
   can_manage: boolean;
   is_owner: boolean;
+  /**
+   * The version whose picture this caller may see (the published copy first,
+   * then, for whoever manages it, the preview), or null when none was taken.
+   */
+  thumbnail_version: number | null;
 
   step?: AppStep | string;
   error?: AppError | null;
@@ -122,6 +127,9 @@ export interface BundleReport {
   html_files: number;
   external_refs: string[];
   wrapper_stripped: string | null;
+  /** What index.html's <title> and meta description say; "" when absent. */
+  page_title: string;
+  page_description: string;
 }
 
 export interface PublishBody {
@@ -256,6 +264,25 @@ export async function deleteApp(appId: string): Promise<void> {
     { method: "DELETE" }
   );
   if (!response.ok) await fail(response);
+}
+
+/**
+ * The picture on an app's card as an object URL, or null when it cannot be read.
+ *
+ * Fetched rather than put in `<img src>`: the route needs the Authorization
+ * header, which a plain `<img>` does not send (see browserScreenshots.ts). The
+ * caller owns the URL and must `URL.revokeObjectURL` it.
+ */
+export async function fetchAppThumbnail(appId: string, version: number): Promise<string | null> {
+  try {
+    const response = await authedFetch(
+      `${API_BASE}/api/apps/${encodeURIComponent(appId)}/thumbnail/${version}`
+    );
+    if (!response.ok) return null;
+    return URL.createObjectURL(await response.blob());
+  } catch {
+    return null;
+  }
 }
 
 // ── admin ────────────────────────────────────────────────────────────────────

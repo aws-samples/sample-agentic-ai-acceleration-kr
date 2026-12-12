@@ -46,6 +46,16 @@ export function CreateAppDialog({
     selection !== null &&
     !reportBlocks(selection.report);
 
+  // AI-made pages usually name themselves; fill in only what is still empty.
+  const choose = (next: BundleSelection | null) => {
+    setSelection(next);
+    if (!next?.report.ok) return;
+    if (!title.trim() && next.report.page_title) setTitle(next.report.page_title);
+    if (!description.trim() && next.report.page_description) {
+      setDescription(next.report.page_description);
+    }
+  };
+
   const reset = () => {
     setAppId("");
     setTitle("");
@@ -134,7 +144,7 @@ export function CreateAppDialog({
             <Label>파일</Label>
             <BundlePicker
               selection={selection}
-              onSelect={setSelection}
+              onSelect={choose}
               disabled={saving}
             />
           </div>

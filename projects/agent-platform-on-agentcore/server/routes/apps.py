@@ -20,7 +20,7 @@ import traceback
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel
 from starlette.background import BackgroundTasks
 
@@ -197,6 +197,21 @@ def get_app(app_id: str, user: AuthUser = Depends(current_user)):
         return service.view(service.get_for(app_id, user), user)
     except Exception as exc:
         _fail(exc)
+
+
+@router.get("/{app_id}/thumbnail/{n}")
+def get_thumbnail(app_id: str, n: int, user: AuthUser = Depends(current_user)):
+    """The picture on the app's card. Addressed by version, so it never changes
+    under one address and the browser may keep it; private, because who may
+    see it is decided per caller."""
+    try:
+        image = _service().thumbnail(user, app_id, n)
+    except Exception as exc:
+        _fail(exc)
+    return Response(image, media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.post("/{app_id}/versions")

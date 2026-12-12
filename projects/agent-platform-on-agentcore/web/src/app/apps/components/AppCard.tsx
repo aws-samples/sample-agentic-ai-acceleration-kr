@@ -1,13 +1,15 @@
 "use client";
 
-import { AppWindow, Building2, ExternalLink, Loader2, Lock, Settings2, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Building2, ExternalLink, Loader2, Lock, Settings2, Users } from "lucide-react";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { type AppView } from "@/lib/apps";
+import { fetchAppThumbnail, type AppView } from "@/lib/apps";
 import {
   audienceLabel,
   httpsUrl,
+  placeholderArt,
   statusInfo,
   stepLabel,
 } from "../appsLogic.mjs";
@@ -39,13 +41,65 @@ export function AppStatusChip({ app }: { app: AppView }) {
 }
 
 /**
+ * The app's first screen, as the platform photographed it after deploying it.
+ * Until there is one (or when taking it failed), the title's first letter on
+ * the app's own colour, so cards still differ at a glance.
+ */
+function AppThumbnail({ app }: { app: AppView }) {
+  const version = app.thumbnail_version;
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (version == null) {
+      setSrc(null);
+      return;
+    }
+    let url: string | null = null;
+    let live = true;
+    fetchAppThumbnail(app.app_id, version).then((next) => {
+      if (live) setSrc((url = next));
+      else if (next) URL.revokeObjectURL(next);
+    });
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [app.app_id, version]);
+
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className="size-full object-cover object-top"
+        draggable={false}
+      />
+    );
+  }
+  const { letter, hue } = placeholderArt(app.app_id, app.title);
+  return (
+    <div
+      className="flex size-full items-center justify-center"
+      style={{ backgroundColor: `hsl(${hue} 55% 55% / 0.12)` }}
+    >
+      <span
+        className="text-4xl font-semibold tracking-tight"
+        style={{ color: `hsl(${hue} 45% 50%)` }}
+      >
+        {letter}
+      </span>
+    </div>
+  );
+}
+
+/**
  * One app in the listing. Links open in a new tab and only when the address is
  * https; the app is never framed inside the platform.
  *
- * Laid out like a registry card: what the app is (name, status, what it does)
- * carries the card; who can open it and the actions sit in a footer strip.
- * The publisher's address is left to the manage sheet — picking an app to
- * open never turns on who uploaded it.
+ * The picture says what the app is; under it the name, status and what it
+ * does; who can open it and the actions sit in a footer strip. The id and the
+ * publisher's address are left to the manage sheet — picking an app to open
+ * turns on neither.
  */
 export function AppCard({
   app,
@@ -59,35 +113,47 @@ export function AppCard({
   const href = live || preview;
   const AudienceIcon = app.visibility === "org" ? Building2 : app.visibility === "team" ? Users : Lock;
 
+  const picture = (
+    <div className="aspect-video overflow-hidden border-b border-border/70 bg-muted/40">
+      <AppThumbnail app={app} />
+    </div>
+  );
+
   return (
     <Card className="flex flex-col overflow-hidden">
-      <div className="flex flex-1 flex-col gap-2 px-5 pb-4 pt-5">
-        <div className="flex items-start gap-3">
-          <span
-            aria-hidden
-            className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50 text-muted-foreground"
-          >
-            <AppWindow className="size-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <p className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
-                {app.title}
-              </p>
-              <AppStatusChip app={app} />
-            </div>
-            <p className="mt-0.5 truncate text-xxs text-muted-foreground">{app.app_id}</p>
+      {href ? (
+        // The same address as the 열기 button, kept out of the tab order so
+        // keyboard users meet one link per app.
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          tabIndex={-1}
+          aria-hidden
+          className="block transition-opacity duration-150 hover:opacity-90"
+        >
+          {picture}
+        </a>
+      ) : (
+        picture
+      )}
+
+      <div className="flex flex-1 flex-col gap-1.5 px-5 pb-4 pt-4">
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
+            {app.title}
           </div>
+          <AppStatusChip app={app} />
         </div>
 
         {app.description ? (
-          <p className="line-clamp-2 text-sm leading-relaxed text-foreground/75">{app.description}</p>
+          <div className="line-clamp-2 text-sm leading-relaxed text-foreground/75">{app.description}</div>
         ) : (
-          <p className="text-sm text-muted-foreground">설명 없음</p>
+          <div className="text-sm text-muted-foreground">설명 없음</div>
         )}
 
         {app.status === "provisioning" && app.step && (
-          <p className="text-xxs text-muted-foreground">{stepLabel(app.step)}</p>
+          <div className="text-xxs text-muted-foreground">{stepLabel(app.step)}</div>
         )}
       </div>
 

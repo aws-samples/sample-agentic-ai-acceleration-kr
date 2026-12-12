@@ -41,6 +41,8 @@ from models.hosted_app import (
     STATUS_LIVE,
     STATUS_PROVISIONING,
     STATUS_SUSPENDED,
+    THUMB_FAILED,
+    THUMB_OK,
     VIS_ORG,
     VIS_PRIVATE,
     VIS_TEAM,
@@ -119,6 +121,7 @@ class AppHostingService:
         max_apps_per_user: int = 3,
         self_approval: bool = False,
         s3=None,
+        thumbnailer=None,
     ):
         self.repository = repository
         # Where content is served from and who signs the passes (AppSiteStore).
@@ -137,6 +140,8 @@ class AppHostingService:
         self.max_apps_per_user = max_apps_per_user
         self.self_approval = self_approval
         self._s3 = s3
+        # Takes the picture on each card (AppThumbnailer). None: no pictures.
+        self.thumbnailer = thumbnailer
         self.last_reconcile: Dict[str, Any] = {}
         self._team_view: Dict[str, frozenset] = {}
 
@@ -219,6 +224,7 @@ class AppHostingService:
             "created_at": app.created_at,
             "can_manage": manage,
             "is_owner": bool(user.sub) and user.sub == app.owner_sub,
+            "thumbnail_version": self.thumbnail_version(app, user),
         }
         if manage:
             out.update({
@@ -240,6 +246,86 @@ class AppHostingService:
     @staticmethod
     def _up(app: HostedApp, environment: str) -> bool:
         return app.served.get(environment) is not None and not app.is_suspended
+
+    # ── thumbnails ───────────────────────────────────────────────────────────
+    @staticmethod
+    def _thumb_key(app_id: str, n: int) -> str:
+        return f"thumbs/{app_id}/v{n}.jpg"
+
+    def _thumb_candidates(self, app: HostedApp, user: AuthUser) -> List[int]:
+        """Versions whose picture `user` may see, best first: exactly the ones
+        they could open. Everyone who sees the card sees the published copy;
+        the preview is the owner's and admins', as its host is."""
+        if app.is_suspended:
+            return []
+        out: List[int] = []
+        if app.published_version is not None and app.served.get(PRODUCTION) == app.published_version:
+            out.append(app.published_version)
+        if self.can_manage(app, user) and app.preview_version is not None \
+                and app.served.get(PREVIEW) == app.preview_version and app.preview_version not in out:
+            out.append(app.preview_version)
+        return out
+
+    def thumbnail_version(self, app: HostedApp, user: AuthUser) -> Optional[int]:
+        for n in self._thumb_candidates(app, user):
+            version = app.version(n)
+            if version is not None and version.thumbnail == THUMB_OK:
+                return n
+        return None
+
+    def thumbnail(self, user: AuthUser, app_id: str, n: int) -> bytes:
+        """The picture of version `n`, to a caller who may see that version.
+        Anything else answers as missing, like an app the caller cannot see."""
+        app = self.get_for(app_id, user)
+        version = app.version(n)
+        if n not in self._thumb_candidates(app, user) or version is None or version.thumbnail != THUMB_OK:
+            raise AppNotFound("썸네일이 없습니다.")
+        try:
+            return self.s3.get_object(Bucket=self.bucket, Key=self._thumb_key(app_id, n))["Body"].read()
+        except ClientError as exc:
+            raise AppNotFound("썸네일이 없습니다.") from exc
+
+    def capture_thumbnails(self, app_id: str) -> None:
+        """Photograph each served version that has no picture yet. Best effort
+        and after the fact: the app is already live, and a failure here only
+        leaves its card with the drawn placeholder."""
+        if self.thumbnailer is None or not getattr(self.thumbnailer, "configured", False):
+            return
+        try:
+            app = self.repository.get(app_id)
+        except Exception:
+            logger.warning("Could not read app %s for its thumbnail", app_id, exc_info=True)
+            return
+        if app is None or app.status != STATUS_LIVE or app.is_suspended:
+            return
+        for environment in ENVIRONMENTS:
+            n = app.served.get(environment)
+            version = app.version(n)
+            if version is None or not version.wants_thumbnail:
+                continue
+            tries = version.thumbnail_tries
+            host = self.store.host(app_id, environment)
+            try:
+                image = self.thumbnailer.capture(self.store.url(app_id, environment), self.store.cookies(host, 300))
+                self.s3.put_object(Bucket=self.bucket, Key=self._thumb_key(app_id, n), Body=image,
+                                   ContentType="image/jpeg")
+                result = THUMB_OK
+                logger.info("app.thumbnail app=%s v%s env=%s bytes=%s", app_id, n, environment, len(image))
+            except Exception as exc:
+                result = THUMB_FAILED
+                logger.warning("Thumbnail of %s v%s (%s) failed: %s", app_id, n, environment, exc)
+            # Re-read: the record may have moved on while the browser worked.
+            # Lost to a concurrent write, the try is not counted and the next
+            # pass takes it again.
+            current = self.repository.get(app_id)
+            target = current.version(n) if current is not None else None
+            if target is None or target.thumbnail == THUMB_OK or target.thumbnail_tries != tries:
+                continue
+            target.thumbnail = result
+            if result == THUMB_FAILED:
+                target.thumbnail_tries += 1
+            self._save_quietly(current)
+            app = self.repository.get(app_id) or app
 
     # ── opening an app ───────────────────────────────────────────────────────
     def may_open(self, app: HostedApp, user: AuthUser, environment: str) -> bool:
@@ -548,12 +634,18 @@ class AppHostingService:
         # Stored only once the claim holds: an upload that raced this one for the
         # same version number is refused by the claim and never overwrites the
         # zip the record points at.
+        pictured = {v.n for v in app.versions if v.thumbnail == THUMB_OK}
         app = self._claim(app, "queued", mutate)
         try:
             self._store(app_id, version.n, bundle)
         except Exception as exc:
             self._fail(app, "store", f"번들을 보관하지 못했습니다: {exc}")
             raise
+        for n in pictured - {v.n for v in app.versions}:   # trimmed away
+            try:
+                self.s3.delete_object(Bucket=self.bucket, Key=self._thumb_key(app_id, n))
+            except ClientError:
+                logger.warning("Could not delete thumbnail of %s v%s", app_id, n, exc_info=True)
         self._record(user, "app.version", app_id, after={
             "version": version.n, "sha256": version.sha256, "files": version.files, "size": version.size,
         })
@@ -760,6 +852,11 @@ class AppHostingService:
                 self.s3.delete_object(Bucket=self.bucket, Key=key)
             except ClientError:
                 logger.warning("Could not archive bundle %s", key, exc_info=True)
+            if version.thumbnail == THUMB_OK:
+                try:
+                    self.s3.delete_object(Bucket=self.bucket, Key=self._thumb_key(app_id, version.n))
+                except ClientError:
+                    logger.warning("Could not delete thumbnail of %s v%s", app_id, version.n, exc_info=True)
         self.repository.delete(app_id)
         self._record(user, "app.delete", app_id, before={
             "owner": app.owner_email, "visibility": app.visibility, "team": app.team,
@@ -816,6 +913,7 @@ class AppHostingService:
             return
         store = self.store
         step = "queued"
+        live = False
         try:
             if app.is_suspended:
                 step = "close"
@@ -884,6 +982,7 @@ class AppHostingService:
 
             app.status, app.step, app.error = STATUS_LIVE, "", None
             self.repository.save(app)
+            live = True
         except _GateBreach as exc:
             self._take_down(app, f"배포 후 확인에서 관문이 동작하지 않았습니다 ({exc}).")
             self._fail(app, step, f"로그인 없이 열리는 것이 확인되어 앱을 내렸습니다 ({exc}).")
@@ -894,6 +993,8 @@ class AppHostingService:
         except Exception as exc:  # boto errors, network, storage
             logger.error("Converge failed for app %s at %s", app_id, step, exc_info=True)
             self._fail(app, step, f"{type(exc).__name__}: {exc}")
+        if live:
+            self.capture_thumbnails(app_id)
 
     # ── reconciliation ───────────────────────────────────────────────────────
     def inspect(self, app: HostedApp) -> List[Dict[str, Any]]:
@@ -985,6 +1086,13 @@ class AppHostingService:
             (summary["repaired"] if after and after.status in (STATUS_LIVE, STATUS_SUSPENDED) else summary["failed"]).append(
                 {"app_id": app.app_id, "findings": [f["kind"] for f in findings],
                  "status": after.status if after else "gone"})
+        for app in apps:
+            # Apps served before thumbnails existed, captures a converge lost to
+            # a concurrent write, and failed tries that have tries left.
+            if app.status == STATUS_LIVE and any(
+                (v := app.version(n)) is not None and v.wants_thumbnail for n in app.served.values()
+            ):
+                self.capture_thumbnails(app.app_id)
         try:
             known = {self.store.label(a.app_id, env) for a in apps for env in ENVIRONMENTS}
             summary["orphans"] = sorted(label for label in self.store.labels() if label not in known)

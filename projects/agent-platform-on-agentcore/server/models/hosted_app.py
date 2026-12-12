@@ -44,6 +44,10 @@ RESERVED_WORDS = (
 
 MAX_VERSIONS_KEPT = 20
 
+THUMB_OK = "ok"
+THUMB_FAILED = "failed"
+MAX_THUMB_TRIES = 3
+
 
 def app_id_problem(app_id: str) -> Optional[str]:
     """Why `app_id` cannot be used, or None."""
@@ -69,6 +73,16 @@ class AppVersion(BaseModel):
     uploaded_at: str
     warnings: List[str] = []
     external_refs: List[str] = []
+    # The picture of its first screen (AppThumbnailer): "" not taken yet,
+    # THUMB_OK stored at `thumbs/<app>/v<n>.jpg`, THUMB_FAILED the last try failed.
+    thumbnail: str = ""
+    # Failed tries so far. Retried on later reconcile passes up to
+    # MAX_THUMB_TRIES: a failure is as often the browser service as the page.
+    thumbnail_tries: int = 0
+
+    @property
+    def wants_thumbnail(self) -> bool:
+        return self.thumbnail != THUMB_OK and self.thumbnail_tries < MAX_THUMB_TRIES
 
 
 class PublishRequest(BaseModel):
@@ -145,6 +159,10 @@ class BundleReport(BaseModel):
     html_files: int = 0
     external_refs: List[str] = []
     wrapper_stripped: Optional[str] = None
+    # From index.html's <title> and <meta name="description">, so the form can
+    # fill in what the page already says about itself.
+    page_title: str = ""
+    page_description: str = ""
 
 
 class PublishBody(BaseModel):

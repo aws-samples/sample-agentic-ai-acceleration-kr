@@ -40,6 +40,7 @@ from services.token_revocation import TokenRevocations
 from services.audit_service import AuditService
 from services.app_site_store import AppSiteStore
 from services.app_hosting_service import AppHostingService
+from services.app_thumbnailer import AppThumbnailer
 from services.registry_service import set_owner_resolver
 from agents.agentcore_client import AgentCoreClient
 from core.config import (
@@ -89,6 +90,7 @@ from core.config import (
     APP_HOSTING_SESSION_SECONDS,
     APP_HOSTING_SIGNING_SECRET_ARN,
     APP_HOSTING_SITE_BUCKET,
+    APP_HOSTING_THUMBNAILS,
     APPS_BUCKET,
     APPS_TABLE,
 )
@@ -412,6 +414,7 @@ app_hosting_service = AppHostingService(
     max_apps=APP_HOSTING_MAX_APPS,
     max_apps_per_user=APP_HOSTING_MAX_APPS_PER_USER,
     self_approval=APP_HOSTING_SELF_APPROVAL,
+    thumbnailer=AppThumbnailer(region=AWS_REGION, enabled=APP_HOSTING_THUMBNAILS),
 )
 
 

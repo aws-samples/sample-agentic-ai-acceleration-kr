@@ -203,9 +203,9 @@ export default function KnowledgePage() {
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-base font-semibold tracking-tight">
+                      <div className="truncate text-base font-semibold tracking-tight">
                         {kb.name}
-                      </p>
+                      </div>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
                         {kb.description || kb.kb_key}
                       </p>

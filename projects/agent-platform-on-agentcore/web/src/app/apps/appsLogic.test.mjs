@@ -16,6 +16,7 @@ import {
   httpsUrl,
   latestVersion,
   orgNeedsApproval,
+  placeholderArt,
   quotaLine,
   reconcileLine,
   reportBlocks,
@@ -172,4 +173,13 @@ test("the browser is only ever sent to the gate of the host it asked for", () =>
   assert.equal(gateUrl(`https://${host}.evil.example/__gate/enter?ticket=t`, host), "");
   assert.equal(gateUrl(`https://${host}/elsewhere`, host), "");
   assert.equal(gateUrl(undefined, host), "");
+});
+
+test("placeholderArt: first letter of the title, a hue fixed by the id", () => {
+  assert.deepEqual(placeholderArt("app-sales-dash", "분기 실적").letter, "분");
+  assert.equal(placeholderArt("demo", "").letter, "D");
+  const a = placeholderArt("app-sales-dash", "분기 실적");
+  assert.equal(placeholderArt("app-sales-dash", "새 이름").hue, a.hue);
+  assert.notEqual(placeholderArt("app-glossary", "x").hue, a.hue);
+  assert.ok(a.hue >= 0 && a.hue < 360);
 });

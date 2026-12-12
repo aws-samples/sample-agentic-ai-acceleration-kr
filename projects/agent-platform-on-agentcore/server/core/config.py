@@ -415,3 +415,7 @@ APP_HOSTING_MAX_APPS_PER_USER = int(os.getenv("APP_HOSTING_MAX_APPS_PER_USER", "
 # without a second admin. Off: four eyes on every org-wide publish.
 APP_HOSTING_SELF_APPROVAL = os.getenv("APP_HOSTING_SELF_APPROVAL", "false").lower() == "true"
 APP_HOSTING_RECONCILE_SECONDS = int(os.getenv("APP_HOSTING_RECONCILE_SECONDS", "300"))
+# A picture of each app's first screen for its card, taken in an AgentCore
+# Browser session after each deploy (services/app_thumbnailer.py). On wherever
+# app hosting is; "false" leaves every card with the drawn placeholder.
+APP_HOSTING_THUMBNAILS = os.getenv("APP_HOSTING_THUMBNAILS", "true").lower() == "true"
