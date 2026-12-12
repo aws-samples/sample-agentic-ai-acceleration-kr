@@ -57,7 +57,7 @@ export function AgentSwitcher({ className }: { className?: string }) {
   // says it cannot be continued, and imply picking that same agent is a no-op —
   // when in fact it starts a new thread.
   // With nothing picked, the default agent is what a new chat will reach, so
-  // the trigger names it rather than reading "Select agent" above a chat whose
+  // the trigger names it rather than reading "에이전트 선택" above a chat whose
   // header already says who answers. The saved config stays untouched.
   const { defaultAgent } = useDefaultAgent();
   const selected = problem
@@ -151,15 +151,15 @@ export function AgentSwitcher({ className }: { className?: string }) {
         <button
           type="button"
           className={cn(
-            "flex h-8 max-w-[240px] items-center gap-1.5 rounded-full border border-border",
+            "flex h-8 max-w-[240px] items-center gap-1.5 rounded-md border border-border",
             "bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent",
             className
           )}
-          title="Change agent"
+          title="에이전트 변경"
         >
           <Bot className="h-3.5 w-3.5 flex-shrink-0" />
           <span className="min-w-0 truncate">
-            {selected?.name ?? "Select agent"}
+            {selected?.name ?? "에이전트 선택"}
           </span>
           <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 opacity-60" />
         </button>
@@ -172,7 +172,7 @@ export function AgentSwitcher({ className }: { className?: string }) {
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search agents..."
+            placeholder="에이전트 검색…"
             className="h-8 pl-8 text-sm"
           />
         </div>
@@ -181,7 +181,7 @@ export function AgentSwitcher({ className }: { className?: string }) {
           {records === null ? (
             <div className="flex items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Loading agents...
+              에이전트를 불러오는 중…
             </div>
           ) : error ? (
             <p className="p-3 text-xs text-destructive">{error}</p>
@@ -216,16 +216,16 @@ export function AgentSwitcher({ className }: { className?: string }) {
                       <span className="min-w-0 truncate text-sm font-medium">
                         {record.name}
                       </span>
-                      <span className="flex-shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                        {record.harness_arn ? "Harness" : "Runtime"}
+                      <span className="flex-shrink-0 text-xxs uppercase tracking-wide text-muted-foreground">
+                        {record.harness_arn ? "하네스" : "Runtime"}
                       </span>
                       {record.is_default && (
-                        <span className="flex-shrink-0 rounded-sm bg-primary/10 px-1 text-[10px] uppercase tracking-wide text-primary">
-                          Default
+                        <span className="flex-shrink-0 rounded-sm border border-border px-1 text-xxs font-medium uppercase tracking-wide text-foreground/75">
+                          기본
                         </span>
                       )}
                       {record.source === "deployed" && (
-                        <span className="text-[10px] uppercase tracking-wide opacity-60">Deployed</span>
+                        <span className="text-xxs opacity-60">배포됨</span>
                       )}
                     </span>
                     {record.is_default && isSelected && overrides.modelId ? (
@@ -255,7 +255,7 @@ export function AgentSwitcher({ className }: { className?: string }) {
           className="flex w-full items-center gap-2 border-t px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
           <Library className="h-3.5 w-3.5" />
-          Browse Registry
+          레지스트리 둘러보기
         </button>
       </PopoverContent>
     </Popover>

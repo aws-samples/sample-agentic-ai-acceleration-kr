@@ -25,7 +25,6 @@ export function ReasonDialog({
   description,
   confirmLabel,
   required,
-  destructive,
   onConfirm,
 }: {
   open: boolean;
@@ -34,7 +33,6 @@ export function ReasonDialog({
   description: string;
   confirmLabel: string;
   required: boolean;
-  destructive?: boolean;
   onConfirm: (reason: string) => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
@@ -92,7 +90,7 @@ export function ReasonDialog({
             취소
           </Button>
           <Button
-            variant={destructive ? "destructive" : "default"}
+            variant="default"
             disabled={busy || (required && !reason.trim())}
             onClick={confirm}
           >

@@ -121,7 +121,7 @@ export function RecentTurns({ turns }: { turns: RecordTurn[] }) {
   const onLeave = () => setActive(null);
 
   return (
-    <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
       <div className="max-h-72 overflow-auto rounded-md border border-border">
         <table className="w-full text-xs">
           <thead>

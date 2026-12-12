@@ -82,7 +82,7 @@ function TimelineAxis({ totalMs }: { totalMs: number }) {
 
   return (
     <div className={ROW}>
-      <span className="text-xxs uppercase tracking-wider text-muted-foreground">
+      <span className="text-xxs text-muted-foreground">
         스팬
       </span>
       <span className="relative block h-4 min-w-0">
@@ -106,7 +106,7 @@ function TimelineAxis({ totalMs }: { totalMs: number }) {
           </span>
         ))}
       </span>
-      <span className="text-right text-xxs uppercase tracking-wider text-muted-foreground">
+      <span className="text-right text-xxs text-muted-foreground">
         소요
       </span>
     </div>
@@ -309,12 +309,12 @@ function TraceRow({
         <div className="px-2 pb-2">
           <div className="space-y-3 rounded-md bg-muted/40 p-2.5 text-xxs">
             {/* Metadata as an aligned label/value list: labels in a fixed column,
-                dim and uppercase; values in stronger ink so the eye lands on the id
+                dim; values in stronger ink so the eye lands on the id
                 and the counts, not the words naming them. The session id is here
                 because it is the handle you reach for once looking at a thread —
                 full and selectable, since a truncated id cannot be pasted. */}
             <dl className="grid grid-cols-[2.5rem_minmax(0,1fr)] gap-x-3 gap-y-1">
-              <dt className="uppercase tracking-wider text-muted-foreground/60">
+              <dt className="text-muted-foreground/60">
                 세션
               </dt>
               <dd className="select-all break-all font-mono text-foreground/90">
@@ -322,7 +322,7 @@ function TraceRow({
               </dd>
               {traces?.status === "ok" && (
                 <>
-                  <dt className="uppercase tracking-wider text-muted-foreground/60">
+                  <dt className="text-muted-foreground/60">
                     스팬
                   </dt>
                   <dd className="tabular-nums text-foreground/90">
@@ -353,7 +353,7 @@ function TraceRow({
             )}
             {traces?.status === "empty" && (
               <span className="text-muted-foreground">
-                이 스레드의 스팬이 없습니다. 추적을 켜기 전의 대화이거나, 계정에
+                이 대화의 스팬이 없습니다. 추적을 켜기 전의 대화이거나, 계정에
                 Transaction Search 가 꺼져 있을 수 있습니다.
               </span>
             )}
@@ -413,9 +413,9 @@ export function ThreadDrilldown({ recordId }: { recordId: string }) {
       {error ? (
         <EmptyPlot label={error} />
       ) : !threads ? (
-        <EmptyPlot label="스레드를 읽고 있습니다…" />
+        <EmptyPlot label="대화를 불러오는 중…" />
       ) : threads.length === 0 ? (
-        <EmptyPlot label="이 에이전트로 열린 스레드가 없습니다." />
+        <EmptyPlot label="이 에이전트로 열린 대화가 없습니다." />
       ) : (
         <div className="space-y-2">
           {/* The colour key once, above the rows it explains, rather than repeated

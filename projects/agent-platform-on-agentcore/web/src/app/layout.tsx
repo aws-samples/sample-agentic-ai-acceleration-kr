@@ -1,6 +1,11 @@
 import { NuqsAdapter } from "nuqs/adapters/next/app";
 import { Toaster } from "sonner";
 import { Suspense } from "react";
+// Pretendard: Inter-derived Latin with Hangul drawn to the same metrics, so
+// mixed Korean/English lines read as one face on every OS (Windows would
+// otherwise fall back to Malgun Gothic). Served from our own origin, split
+// into unicode-range subsets so a page fetches only the glyphs it uses.
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "./globals.css";
 import { AppShell } from "@/app/components/AppShell";
 import {

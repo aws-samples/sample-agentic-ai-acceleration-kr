@@ -163,7 +163,7 @@ export function ThreadOverrides({ className }: { className?: string }) {
         <button
           type="button"
           className={cn(
-            "relative flex h-8 items-center gap-1.5 rounded-full border border-border",
+            "relative flex h-8 items-center gap-1.5 rounded-md border border-border",
             "bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent",
             active && "border-primary/50 text-primary",
             className
@@ -173,7 +173,7 @@ export function ThreadOverrides({ className }: { className?: string }) {
               ? "이 대화에 모델/프롬프트 덮어쓰기가 적용돼 있습니다"
               : "이 대화만 다른 모델이나 추가 지시로 실행"
           }
-          aria-label="Thread overrides"
+          aria-label="대화별 설정"
         >
           <SlidersHorizontal className="h-3.5 w-3.5 flex-shrink-0" />
           {active && (
@@ -197,7 +197,7 @@ export function ThreadOverrides({ className }: { className?: string }) {
         {showModel && (
           <div className="grid gap-1.5">
             <Label htmlFor="ov-model" className="text-xs">
-              Model
+              모델
             </Label>
             <Select
               value={modelId || DEFAULT_MODEL}
@@ -228,7 +228,7 @@ export function ThreadOverrides({ className }: { className?: string }) {
 
         <div className="grid gap-1.5">
           <Label htmlFor="ov-prompt" className="text-xs">
-            System prompt
+            시스템 프롬프트
             {defaults?.system_prompt && !overrides.systemPrompt && (
               <span className="ml-1.5 font-normal text-muted-foreground">
                 에이전트 기본값

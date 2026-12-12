@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { ko } from "date-fns/locale";
 import { format } from "date-fns";
 import { Bot, Loader2, MessageSquare, RefreshCw, Trash2 } from "lucide-react";
 import { useQueryState } from "nuqs";
@@ -24,10 +25,10 @@ import { getThreadColor, useThreadFilter } from "@/app/components/ThreadFilter";
 // it held while yanking the thread out of the axis people actually search by.
 // The row's warning dot and the status filter already surface it.
 const GROUP_LABELS = {
-  today: "Today",
-  yesterday: "Yesterday",
-  week: "This Week",
-  older: "Older",
+  today: "오늘",
+  yesterday: "어제",
+  week: "이번 주",
+  older: "이전",
 } as const;
 
 function formatTime(date: Date, now = new Date()): string {
@@ -35,8 +36,8 @@ function formatTime(date: Date, now = new Date()): string {
   const days = Math.floor(diff / (1000 * 60 * 60 * 24));
 
   if (days === 0) return format(date, "HH:mm");
-  if (days === 1) return "Yesterday";
-  if (days < 7) return format(date, "EEEE");
+  if (days === 1) return "어제";
+  if (days < 7) return format(date, "EEEE", { locale: ko });
   return format(date, "MM/dd");
 }
 
@@ -313,7 +314,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
           {!threads.error && !threads.isLoading && isEmpty && <EmptyState />}
 
           {!threads.error && !isEmpty && (
-            <div className="box-border w-full max-w-full overflow-hidden px-2 pb-2 pt-1">
+            <div className="box-border w-full max-w-full overflow-hidden px-3 pb-3">
               {(
                 Object.keys(GROUP_LABELS) as Array<keyof typeof GROUP_LABELS>
               ).map((group) => {
@@ -321,11 +322,8 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                 if (groupThreads.length === 0) return null;
 
                 return (
-                  <div
-                    key={group}
-                    className="mb-3"
-                  >
-                    <h4 className="m-0 px-2 pb-1 pt-2 caps-label-xs text-muted-foreground">
+                  <div key={group} className="pt-3 first:pt-1">
+                    <h4 className="m-0 px-3 pb-1.5 text-xs font-medium text-muted-foreground">
                       {GROUP_LABELS[group]}
                     </h4>
                     <div className="flex flex-col gap-0.5">
@@ -347,12 +345,12 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                             disabled={deletingThreadId === thread.id}
                             title={thread.title}
                             className={cn(
-                              "flex w-full cursor-pointer flex-col rounded-md px-2 py-1.5 text-left transition-colors",
-                              "hover:bg-accent",
+                              "flex w-full cursor-pointer flex-col rounded-md px-3 py-2 text-left transition-colors",
+                              "hover:bg-foreground/[0.045]",
                               deletingThreadId === thread.id &&
                                 "cursor-not-allowed opacity-50",
                               currentThreadId === thread.id
-                                ? "bg-primary-tint font-medium text-primary"
+                                ? "bg-foreground/[0.07] font-medium text-foreground hover:bg-foreground/[0.07]"
                                 : "bg-transparent"
                             )}
                             aria-current={currentThreadId === thread.id}
@@ -362,7 +360,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                                 so the space goes to showing more threads. The agent
                                 gets a second line — it is what tells two otherwise
                                 similar conversations apart. */}
-                            <span className="flex w-full items-center gap-2">
+                            <span className="flex w-full items-center gap-2.5">
                               {deletingThreadId === thread.id ? (
                                 <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin text-muted-foreground" />
                               ) : (
@@ -371,16 +369,16 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                                 thread.status !== "idle" && (
                                   <span
                                     className={cn(
-                                      "h-2 w-2 flex-shrink-0 rounded-full",
+                                      "size-1.5 flex-shrink-0 rounded-full",
                                       getThreadColor(thread.status)
                                     )}
                                   />
                                 )
                               )}
-                              <span className="min-w-0 flex-1 truncate text-xs">
+                              <span className="min-w-0 flex-1 truncate text-sm leading-5">
                                 {thread.title}
                               </span>
-                              <span className="flex-shrink-0 text-[10px] text-muted-foreground">
+                              <span className="flex-shrink-0 text-xxs tabular-nums text-muted-foreground">
                                 {formatTime(thread.updatedAt)}
                               </span>
                             </span>
@@ -390,8 +388,8 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                                 look for a conversation, and adding an agent axis
                                 would leave a near-empty group per agent. */}
                             {thread.agentName && (
-                              <span className="mt-0.5 flex w-full items-center gap-1 text-[10px] text-muted-foreground">
-                                <Bot className="size-2.5 flex-shrink-0" />
+                              <span className="mt-0.5 flex w-full items-center gap-1.5 text-xxs text-muted-foreground">
+                                <Bot className="size-3 flex-shrink-0" />
                                 <span className="min-w-0 truncate">
                                   {thread.agentName}
                                 </span>
@@ -448,7 +446,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
           only reachable after scrolling to the very bottom, which is exactly the
           position where a user has no idea more pages exist. */}
       {!threads.error && !isEmpty && !isReachingEnd && (
-        <div className="flex flex-shrink-0 px-2 pb-1">
+        <div className="flex flex-shrink-0 px-3 pb-1">
           <Button
             variant="ghost"
             size="sm"

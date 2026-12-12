@@ -67,7 +67,7 @@ export function McpEndpointCard({ endpoint }: { endpoint: string }) {
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[28rem] space-y-3 text-sm">
         <div className="space-y-1.5">
-          <p className="caps-label-xs text-muted-foreground">MCP endpoint</p>
+          <p className="text-xxs font-semibold text-muted-foreground">MCP 엔드포인트</p>
           <div className="flex items-start gap-2">
             <code className="min-w-0 flex-1 break-all rounded-md bg-muted px-2 py-1.5 font-mono text-xs">
               {endpoint}
@@ -85,7 +85,7 @@ export function McpEndpointCard({ endpoint }: { endpoint: string }) {
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <p className="caps-label-xs text-muted-foreground">mcp.json</p>
+            <p className="text-xxs font-semibold text-muted-foreground">mcp.json</p>
             <Button size="sm" variant="ghost" onClick={() => copy(snippet, "설정을")}>
               <Copy className="size-3.5" />
               복사

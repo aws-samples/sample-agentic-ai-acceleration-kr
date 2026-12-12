@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { driftTitle } from "../orgTable.mjs";
 import type { DriftItem } from "@/lib/org";
@@ -46,8 +47,11 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
   };
 
   return (
-    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
-      <div className="text-xs font-semibold">드리프트 {items.length}건</div>
+    <div className="rounded-lg border border-warning/30 bg-warning/[0.05] p-3">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
+        <AlertTriangle className="size-3.5" />
+        드리프트 {items.length}건
+      </div>
       <p className="mt-0.5 text-xxs text-muted-foreground">
         콘솔·IdP·외부 스택에서 바뀐 것은 감사 로그에 남지 않습니다. 여기서 맞춥니다.
       </p>
@@ -64,7 +68,8 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
                 <Button
                   key={action}
                   size="sm"
-                  variant={action === "cleanup" ? "outline" : "default"}
+                  variant="outline"
+                  className="h-7 px-2.5 text-xs"
                   disabled={busy !== null}
                   onClick={() => run(item, action)}
                 >

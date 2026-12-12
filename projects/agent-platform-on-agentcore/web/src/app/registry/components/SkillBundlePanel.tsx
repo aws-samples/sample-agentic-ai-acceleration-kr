@@ -87,14 +87,14 @@ export function SkillBundlePanel({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <p className="caps-label-xs text-muted-foreground">
-          Bundle{files.length > 0 ? ` (${files.length})` : ""}
+        <p className="text-xxs font-semibold text-muted-foreground">
+          번들{files.length > 0 ? ` (${files.length})` : ""}
         </p>
         {editable && !replacing && (
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 gap-1 px-1.5 text-xs"
+            className="h-7 gap-1 px-2.5 text-xs"
             onClick={() => setReplacing(true)}
           >
             <RefreshCw className="size-3" />

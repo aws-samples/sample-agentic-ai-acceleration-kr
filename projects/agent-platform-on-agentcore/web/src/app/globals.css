@@ -17,88 +17,68 @@
 @layer base {
   :root {
     /*
-     * OS-installed faces only — no web font is downloaded. Each stack names the
-     * platform's bundled face that carries both Latin and Hangul, so one family
-     * renders both scripts and they match in weight and width. Malgun Gothic
-     * sits ahead of Segoe UI on purpose: Segoe has no Hangul, and listing it
-     * first gave Latin in Segoe and Korean in Malgun on Windows.
+     * Pretendard (self-hosted, imported in layout.tsx) covers Latin and
+     * Hangul with matched metrics. The platform faces after it only show
+     * while the subset is still loading. Malgun Gothic sits ahead of Segoe UI
+     * on purpose: Segoe has no Hangul.
      */
-    --font-sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
-      "Malgun Gothic", "Segoe UI", "Noto Sans KR", "Noto Sans CJK KR", Roboto,
-      "Helvetica Neue", Arial;
+    --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont,
+      "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", "Noto Sans KR",
+      "Noto Sans CJK KR", Roboto, "Helvetica Neue", Arial;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas,
       "Liberation Mono";
 
-    /*
-     * Brand: slate blue-grey. 600 is `#3F5266` exactly — the odd-looking 23.6%
-     * / 32.4% is what round-trips to that hex, so don't "tidy" it to 24%/32%
-     * (that lands on #3E5165).
-     *
-     * Saturation stays flat at ~24-26% the whole way up. An earlier version
-     * pushed the pale end to 46% to stop the tints collapsing into grey, but that
-     * overshot badly: the tint was twice as chromatic as the anchor, so tinted
-     * buttons read as "blue" instead of as slate. Pale steps get *darker* rather
-     * than more saturated — brand-50 at 91% clears ΔE 5.7 from the page and ΔE 9
-     * from a white card while staying unmistakably the same colour.
-     */
-    --brand-50: 211 24% 91%;
-    --brand-100: 211 24% 86%;
-    --brand-200: 211 25% 78%;
-    --brand-300: 211 26% 68%;
-    --brand-400: 211 25% 50%;
-    --brand-500: 211 24% 40%;
-    --brand-600: 211 23.6% 32.4%;
-    --brand-700: 211 25% 26%;
-    --brand-800: 211 26% 20%;
-    --brand-900: 211 27% 15%;
-    --brand-950: 211 28% 9%;
+    /* Brand: Linear-style indigo, used sparingly — the primary action, focus,
+       selection. 600 is the filled-control colour (white text clears 4.5:1
+       on it); 50 is the selected-row wash. */
+    --brand-50: 235 70% 97.5%;
+    --brand-100: 235 65% 94.5%;
+    --brand-200: 235 60% 89%;
+    --brand-300: 235 58% 81%;
+    --brand-400: 235 56% 71%;
+    --brand-500: 235 56% 62%;
+    --brand-600: 235 48% 54%;
+    --brand-700: 236 44% 46%;
+    --brand-800: 237 42% 38%;
+    --brand-900: 238 40% 30%;
+    --brand-950: 240 40% 18%;
 
     /*
-     * Neutrals: pushed to a near-hueless 220 at very low chroma.
-     *
-     * These used to be a cool 240 at 4-6%, which was fine against a teal brand
-     * but is only ~10 ΔE from the slate above — greys and brand would have read
-     * as the same muddy family. Dropping the neutrals' chroma is what lets the
-     * slate register as a colour at all.
+     * Neutrals: a low-chroma warm grey, the direction of Linear's refresh —
+     * crisp but less cold than a blue-grey, and kept at 2-6% saturation because
+     * any warmer reads as muddy.
      */
-    --neutral-50: 0 0% 98%;
-    --neutral-100: 220 3% 96%;
-    --neutral-200: 220 3% 90%;
-    --neutral-300: 220 3% 84%;
-    --neutral-400: 220 2% 65%;
-    --neutral-500: 220 2% 46%;
-    /* Between 500 and 600: the lightest grey that still clears AA for small text
-       on the page background (4.57:1). Dropping the neutrals' chroma cost a
-       little contrast here, so this is 44% rather than the old 45%. */
-    --neutral-550: 220 2% 44%;
-    --neutral-600: 220 3% 34%;
-    --neutral-700: 220 3% 26%;
-    --neutral-800: 220 4% 16%;
-    --neutral-900: 220 5% 10%;
-    --neutral-950: 220 7% 4%;
+    --neutral-50: 45 8% 98%;
+    --neutral-100: 45 6% 95.5%;
+    --neutral-200: 45 5% 91%;
+    --neutral-300: 45 4% 84%;
+    --neutral-400: 45 3% 64%;
+    --neutral-500: 45 2% 46%;
+    /* The lightest grey that still clears AA for small text on the page. */
+    --neutral-550: 45 2% 40%;
+    --neutral-600: 45 2% 33%;
+    --neutral-700: 45 3% 25%;
+    --neutral-800: 45 4% 15%;
+    --neutral-900: 45 6% 10%;
+    --neutral-950: 45 8% 5%;
 
-    /* Semantic surfaces. `background` sits a step below `card` so cards read as
-       raised without needing a drop shadow. */
-    --background: var(--neutral-100);
+    /* Semantic surfaces. The content area is plain white and cards separate by
+       their hairline border, not by a grey page behind them. */
+    --background: 0 0% 100%;
     --foreground: var(--neutral-900);
     --card: 0 0% 100%;
     --card-foreground: var(--neutral-900);
     --popover: 0 0% 100%;
     --popover-foreground: var(--neutral-900);
-    --sidebar: 0 0% 100%;
+    /* The app frame: the rail and the margin around the content panel. Dimmed
+       a step below the panel, so navigation recedes and the content leads. */
+    --sidebar: 45 6% 95.5%;
 
     --primary: var(--brand-600);
     --primary-foreground: 0 0% 100%;
-    /* Filled-button hover: darker, not translucent — a translucent brand colour
-       over a white card washes out instead of reading as pressed. */
+    /* Filled-button hover: darker, not translucent. */
     --primary-hover: var(--brand-700);
-    /*
-     * Wash for selected rows and active chips.
-     *
-     * Sits at 94%, not the 97% a `50` step usually takes: this hue is so close to
-     * the neutrals that a 97% tint measured ΔE 1.4 from the page background —
-     * literally invisible. 94% clears ΔE 4 against both the page and white cards.
-     */
+    /* Wash for selected rows, active nav items and chips. */
     --primary-tint: var(--brand-50);
 
     --secondary: var(--neutral-100);
@@ -109,31 +89,29 @@
     --accent-foreground: var(--neutral-900);
 
     /*
-     * Semantic tones, muted to sit beside the brand.
-     *
-     * These were 72-85% saturation against a 24%-saturation brand, so a status
-     * badge was three times more chromatic than the primary button next to it and
-     * the green in particular fought the slate. Now ~46-52%, with hues pulled
-     * cooler (success 158->168, info 214->206) so they read as the same family.
-     *
-     * Lightness is not arbitrary: a chip renders its text on its own colour at
-     * 8% over the page, and that tint darkens the background just enough to cost
-     * contrast. These are the lightest values that still clear AA in that
-     * composited case (~4.6:1), which is stricter than plain text on white.
-     *
-     * Measured in LCh chroma (the honest "how loud is this" metric), the brand
-     * sits at 14 and these land at 26-42, i.e. 1.9-3.0x. That gap is deliberate —
-     * a status badge should be able to raise its hand — but `destructive` was at
-     * 3.9x and became the loudest thing on any screen it appeared on, so it is
-     * pulled back to 3.0x while staying unmistakably red.
+     * Semantic tones. A chip renders its text on its own colour at ~10% over
+     * the page, so lightness is held where that composited case still clears
+     * AA. Chroma is held in one band (OKLCH C 0.12–0.18) so no status shouts
+     * over the others or over the brand indigo. Orange is the hard one: held
+     * dark enough for AA it turns brown, so it leans toward vermilion (OKLCH
+     * hue ~48) where the gamut still allows real chroma, and red leans to
+     * crimson (~21) to keep the two apart. Info shares the brand's blue side rather than a
+     * louder sky blue.
      */
-    --destructive: 4 42% 44%;
+    --destructive: 355 60% 46%;
     --destructive-foreground: 0 0% 100%;
-    --success: 168 46% 31%;
+    --success: 151 78% 26%;
     --success-foreground: 0 0% 100%;
-    --warning: 38 52% 34%;
+    --warning: 26 100% 34%;
     --warning-foreground: 0 0% 100%;
-    --info: 206 46% 40%;
+    --info: 220 55% 49%;
+    /* Status dots. Brighter than the text tones above: a dot is a mark, not
+       text, so it needs 3:1 against the page rather than 4.5:1, and the darker
+       text greens read as grey at 6px. */
+    --dot-success: 141 60% 43%;
+    --dot-warning: 30 100% 50%;
+    --dot-destructive: 357 75% 58%;
+    --dot-info: 233 73% 66%;
     --info-foreground: 0 0% 100%;
 
     /* Categorical series colours, for charts only.
@@ -146,37 +124,34 @@
      * so a filter that drops a series must not repaint the survivors. Past eight,
      * fold into "Other" rather than generating a ninth hue.
      *
-     * Muted to this app's loudness, not a stock palette. The previous set was a
-     * generic reference palette at OKLCH chroma 0.14-0.19, which put the charts
-     * at four to five times the brand slate (0.04) and twice the status tones
-     * (0.07-0.11) — on a console the charts were the loudest thing on screen. All
-     * eight now sit at a flat chroma 0.105, the same register as a status chip.
+     * Pitched to the brand, not below it. The previous set sat at a flat OKLCH
+     * chroma 0.105 on warm earth hues (terracotta, olive, rose); next to the
+     * crisp brand blue (C 0.17) they read as dusty and off-key, so every chart
+     * looked like it came from another product. This set holds C 0.11-0.16 —
+     * still quieter than the brand — on clean hues, and slot 1 sits next to the
+     * brand hue so the headline series sits in the brand family.
      *
-     * Validated, not eyeballed: hue held, lightness re-stepped until the whole set
-     * cleared the lightness band, the chroma floor, adjacent-pair CVD separation
-     * (worst ΔE 9.9 protan, up from 9.1) and the normal-vision floor (worst ΔE
-     * 17.0) against the white card. Two of them — aqua and amber — sit below 3:1
-     * there, so a chart using them owes the reader relief: a visible label, or the
-     * table kind. That was three before.
+     * Validated, not eyeballed (dataviz validate_palette.js against the white
+     * card): all eight inside the lightness band and over the chroma floor,
+     * worst adjacent CVD ΔE 14.7 (protan), worst normal-vision ΔE 15.0. Two —
+     * teal and orange — sit below 3:1, so a chart using them owes the reader
+     * relief: a visible label, or the table kind.
      *
-     * The dark values below are a separate validated set, not an automatic flip —
-     * and the set they replace actually failed the band against this app's own
-     * `--card` (the old --chart-8 measured L 0.679 against a 0.48-0.67 ceiling).
+     * The dark values below are a separate validated set, not an automatic flip.
      */
-    --chart-1: 203 67.6% 36.3%;
-    --chart-2: 5.4 38.2% 54.3%;
-    --chart-3: 166.4 45.7% 54.5%;
-    --chart-4: 31.5 60% 60.8%;
-    --chart-5: 324.2 34.6% 59.2%;
-    --chart-6: 83 59.3% 24.1%;
-    --chart-7: 226.7 41.1% 38.6%;
-    --chart-8: 350.3 31.7% 49.4%;
+    --chart-1: 217.5 59.4% 46.7%;
+    --chart-2: 173.9 54.8% 45.7%;
+    --chart-3: 327.1 48.9% 41.6%;
+    --chart-4: 29.5 67% 51%;
+    --chart-5: 192.6 100% 33.5%;
+    --chart-6: 123.2 30.9% 43.9%;
+    --chart-7: 258.3 36.5% 44.5%;
+    --chart-8: 1.5 51.9% 51.8%;
     /* Cost is its own nature, not a categorical series, so it sits outside
        --chart-1..8 (extending that set would move SERIES_CAP and change the
-       "기타" fold). Violet, landing in the palette's empty 226°→324° arc — well
-       clear of the tool-call orange (chart-4) and the turns blue in both themes,
-       which an amber/gold would collide with (dark chart-4 is already 39.5°). */
-    --chart-cost: 275 45% 50%;
+       "기타" fold). Orchid, between output-token plum (chart-3) and cache-read
+       indigo (chart-7); normal-vision ΔE >= 15 from every series. */
+    --chart-cost: 304.4 42.6% 57.2%;
 
     /* Hairlines. `border` is the default 1px rule; `border-strong` is for
        dividers that need to survive next to a filled surface. */
@@ -188,8 +163,11 @@
     --scrollbar-thumb: var(--neutral-300);
     --scrollbar-thumb-hover: var(--neutral-400);
 
-    /* 8px is the widest corner in the system; anything rounder started to read
-       as a consumer app rather than a console. */
+    /* 8px on cards; controls step down (md 6px, sm 4px), dialogs and the
+       content sheet step up (xl 12px). Crisp, not pill-shaped: full pills on
+       every button read as a consumer / Material app, where current pro tools
+       (Linear, Vercel Geist) keep controls near-square and reserve pills for
+       marketing pages. */
     --radius: 0.5rem;
 
     /* Layout. */
@@ -213,67 +191,61 @@
   [data-joy-color-scheme="dark"] {
     /* Dark mode inverts the surface ladder: the page is the darkest layer and
        each panel steps *up*, which is the opposite of the light theme. */
-    --background: var(--neutral-950);
-    --foreground: var(--neutral-100);
-    --card: var(--neutral-900);
-    --card-foreground: var(--neutral-100);
-    --popover: var(--neutral-800);
-    --popover-foreground: var(--neutral-100);
-    --sidebar: var(--neutral-900);
+    --background: 40 3% 8%;
+    --foreground: 40 6% 93%;
+    --card: 40 3% 9.5%;
+    --card-foreground: 40 6% 93%;
+    --popover: 40 3% 12%;
+    --popover-foreground: 40 6% 93%;
+    --sidebar: 40 3% 5%;
 
-    /*
-     * Lifted well up the ramp: brand-600 is 2.5:1 on a near-black page, and even
-     * 400 only reaches 4.7:1. 300 gives 9:1 and still carries dark ink at 8:1,
-     * so filled buttons stay legible in both directions.
-     */
-    --primary: var(--brand-300);
-    --primary-foreground: var(--brand-950);
-    --primary-hover: var(--brand-200);
-    /*
-     * Not brand-950 here. On a #18191B card that step measured only ΔE 6 from the
-     * surface, so a tinted button read as an empty outline rather than a fill.
-     * 18% lightness puts it at ΔE 13 — unmistakably a filled control, at the
-     * ramp's own 26% chroma so it stays slate rather than drifting blue.
-     */
-    --primary-tint: 211 26% 18%;
+    /* The same indigo with white text. Not lifted to 500 for the dark page:
+       white on 500 is 4.3:1, under AA; 600 keeps 5.8:1 and still reads. */
+    --primary: var(--brand-600);
+    --primary-foreground: 0 0% 100%;
+    --primary-hover: var(--brand-500);
+    --primary-tint: 235 30% 17%;
 
-    --secondary: var(--neutral-800);
-    --secondary-foreground: var(--neutral-100);
-    --muted: var(--neutral-800);
+    --secondary: 40 3% 13%;
+    --secondary-foreground: 40 6% 93%;
+    --muted: 40 3% 13%;
     --muted-foreground: var(--neutral-400);
-    --accent: var(--neutral-800);
-    --accent-foreground: var(--neutral-50);
+    --accent: 40 3% 14%;
+    --accent-foreground: 40 6% 97%;
 
     /* Same muted hues, lifted for a dark page; see the light-mode note above. */
-    --destructive: 4 52% 64%;
+    --destructive: 358 78% 68%;
     --destructive-foreground: var(--neutral-950);
-    --success: 168 52% 58%;
+    --success: 150 51% 54%;
     --success-foreground: var(--neutral-950);
-    --warning: 38 62% 60%;
+    --warning: 28 96% 60%;
     --warning-foreground: var(--neutral-950);
-    --info: 206 52% 62%;
+    --info: 216 95% 70%;
+    --dot-success: 144 57% 48%;
+    --dot-warning: 32 100% 55%;
+    --dot-destructive: 358 82% 65%;
+    --dot-info: 235 91% 74%;
     --info-foreground: var(--neutral-950);
 
-    /* The same eight hues at the same chroma 0.105, re-stepped for the dark card —
-     * a selected set, not a flip of the light values. Validated against `--card`
-     * here: all eight inside the dark lightness band (the set this replaces was
-     * not — its --chart-8 measured L 0.679), worst adjacent CVD ΔE 9.6, worst
-     * normal-vision ΔE 16.1. Only olive sits below 3:1, at 2.85. */
-    --chart-1: 203.7 57.4% 42.4%;
-    --chart-2: 4.9 34.7% 48.6%;
-    --chart-3: 168.4 54.8% 40.8%;
-    --chart-4: 39.5 57.1% 40.2%;
-    --chart-5: 327 29% 48%;
-    --chart-6: 84.2 51.4% 27.5%;
-    --chart-7: 228.1 47.8% 64.7%;
-    --chart-8: 348.1 36.3% 56.3%;
+    /* The same eight hues re-stepped for the dark card (#191817) — a selected
+     * set, not a flip of the light values. All eight inside the dark lightness
+     * band and >= 3:1 on the card; worst adjacent CVD ΔE 13.0, worst
+     * normal-vision ΔE 17.3. */
+    --chart-1: 217.4 64.4% 58.7%;
+    --chart-2: 173.9 54.8% 45.7%;
+    --chart-3: 328.6 38.9% 49.3%;
+    --chart-4: 29.9 62.2% 51.8%;
+    --chart-5: 193.9 100% 29.8%;
+    --chart-6: 123 29.3% 46.4%;
+    --chart-7: 251.3 36.3% 53.9%;
+    --chart-8: 2.4 53.5% 55.5%;
     /* Cost — see the light block. Lifted for the dark surface. */
-    --chart-cost: 276 50% 68%;
+    --chart-cost: 301.4 47% 62%;
 
-    --border: var(--neutral-800);
-    --border-strong: var(--neutral-700);
-    --input: var(--neutral-700);
-    --ring: var(--brand-300);
+    --border: 40 3% 16%;
+    --border-strong: 40 3% 23%;
+    --input: 40 3% 21%;
+    --ring: var(--brand-400);
 
     --scrollbar-thumb: var(--neutral-700);
     --scrollbar-thumb-hover: var(--neutral-600);
@@ -428,7 +400,10 @@ button {
   font-size: inherit;
   line-height: inherit;
   letter-spacing: inherit;
-  border: none;
+  /* No `border: none` here. It resets border-style too, and an element rule
+     beats preflight's `* { border-style: solid }`, so every `border` utility on
+     a button rendered at 0px — outline buttons had no outline. Preflight already
+     zeroes the width; `.border` now turns it back on. */
   background: none;
   cursor: pointer;
 }

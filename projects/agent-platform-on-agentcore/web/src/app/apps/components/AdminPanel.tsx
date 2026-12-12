@@ -159,7 +159,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
             <span className="grid gap-1">
               <span>{reconcileLine(run)}</span>
               {run.failed.map((item) => (
-                <span key={item.app_id} className="font-mono text-[11px]">
+                <span key={item.app_id} className="font-mono text-xxs">
                   {item.app_id}: {item.message || item.findings?.join(", ") || item.status || "실패"}
                 </span>
               ))}
@@ -171,14 +171,14 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
           <Notice tone="warning" icon={AlertTriangle}>
             <span className="grid gap-1">
               <span>레코드가 없는 주소를 내렸습니다.</span>
-              <span className="font-mono text-[11px] break-all">{orphans.join(", ")}</span>
+              <span className="font-mono text-xxs break-all">{orphans.join(", ")}</span>
             </span>
           </Notice>
         )}
       </section>
 
       <section className="grid gap-2">
-        <h2 className="text-xs font-semibold">승인 대기 ({pendingApps.length})</h2>
+        <h2 className="text-sm font-semibold">승인 대기 ({pendingApps.length})</h2>
         {pendingApps.length === 0 ? (
           <p className="text-xs text-muted-foreground">대기 중인 요청이 없습니다.</p>
         ) : (
@@ -189,7 +189,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                 <li key={app.app_id} className="grid gap-2 p-3 text-sm sm:grid-cols-[1fr_auto] sm:items-center">
                   <div className="min-w-0 text-xs">
                     <p className="truncate text-sm font-medium">{app.title}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground">{app.app_id}</p>
+                    <p className="font-mono text-xxs text-muted-foreground">{app.app_id}</p>
                     <p className="mt-1 text-muted-foreground">
                       {audienceLabel(pending.visibility, pending.team)} 공개 요청 · v{pending.version} ·{" "}
                       {pending.requested_by_email}
@@ -200,6 +200,8 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                   <div className="flex items-center gap-1.5">
                     <Button
                       size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-xs"
                       disabled={busy !== null}
                       onClick={() => void decide(`approve:${app.app_id}`, () => approveApp(app.app_id))}
                     >
@@ -208,6 +210,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                     <Button
                       size="sm"
                       variant="outline"
+                      className="h-7 px-2.5 text-xs"
                       disabled={busy !== null}
                       onClick={() => setReasonFor({ kind: "reject", app })}
                     >
@@ -222,7 +225,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
       </section>
 
       <section className="grid gap-2">
-        <h2 className="text-xs font-semibold">모든 앱 ({apps.length})</h2>
+        <h2 className="text-sm font-semibold">모든 앱 ({apps.length})</h2>
         {apps.length === 0 ? (
           <p className="text-xs text-muted-foreground">아직 올라온 앱이 없습니다.</p>
         ) : (
@@ -232,7 +235,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{app.title}</span>
-                    <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                    <span className="block truncate font-mono text-xxs text-muted-foreground">
                       {app.app_id} · {app.owner_email}
                     </span>
                   </span>
@@ -242,6 +245,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                     <Button
                       size="sm"
                       variant="outline"
+                      className="h-7 px-2.5 text-xs"
                       disabled={busy !== null}
                       onClick={() => void decide(`resume:${app.app_id}`, () => resumeApp(app.app_id))}
                     >
@@ -251,6 +255,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                     <Button
                       size="sm"
                       variant="outline"
+                      className="h-7 px-2.5 text-xs"
                       disabled={busy !== null || app.status === "deleting"}
                       onClick={() => setReasonFor({ kind: "suspend", app })}
                     >
@@ -274,7 +279,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
                           {severityLabel(finding.severity)}
                         </Badge>
                         {finding.env && (
-                          <span className="font-mono text-[11px] text-muted-foreground">{finding.env}</span>
+                          <span className="font-mono text-xxs text-muted-foreground">{finding.env}</span>
                         )}
                         <span>{finding.detail}</span>
                       </li>
@@ -296,7 +301,6 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
           description="반려하면 요청한 공개 범위는 바뀌지 않습니다."
           confirmLabel="반려"
           required={false}
-          destructive
           onConfirm={async (reason) => {
             await rejectApp(reasonFor.app.app_id, reason);
             await refreshAll();
@@ -312,7 +316,6 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
           description="중지하면 관리자만 열 수 있고, 대기 중인 공개 요청도 취소됩니다."
           confirmLabel="중지"
           required
-          destructive
           onConfirm={async (reason) => {
             await suspendApp(reasonFor.app.app_id, reason);
             await refreshAll();

@@ -114,12 +114,12 @@ export function SkillBundleUpload({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <p className="caps-label-xs text-muted-foreground">Skill bundle</p>
+        <p className="text-xxs font-semibold text-muted-foreground">스킬 번들</p>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 px-1.5 text-xs"
+          className="h-7 gap-1 px-2.5 text-xs"
           disabled={disabled}
           onClick={() => switchMode(mode === "file" ? "paste" : "file")}
         >
@@ -256,8 +256,8 @@ export function SkillBundleUpload({
 
           {info.files.length > 0 && (
             <div>
-              <p className="mb-1.5 caps-label-xs text-muted-foreground">
-                Files ({info.files.length}) · {formatBytes(info.total_bytes)}
+              <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                파일 ({info.files.length}) · {formatBytes(info.total_bytes)}
               </p>
               <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
                 {info.files.map((file) => (
@@ -306,7 +306,7 @@ export function SkillBundleUpload({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-1.5 text-xs text-muted-foreground"
+              className="h-7 px-2.5 text-xs text-muted-foreground"
               disabled={disabled}
               onClick={clear}
             >

@@ -35,6 +35,13 @@ const STATUS_COLORS: Record<ThreadItem["status"], string> = {
   error: "bg-destructive",
 };
 
+const STATUS_LABELS: Record<ThreadItem["status"], string> = {
+  idle: "대기",
+  busy: "실행 중",
+  interrupted: "중단됨",
+  error: "오류",
+};
+
 export function getThreadColor(status: ThreadItem["status"]): string {
   return STATUS_COLORS[status] ?? "bg-muted-foreground";
 }
@@ -131,7 +138,7 @@ export function ThreadFilterButton() {
         <Tooltip>
           <TooltipTrigger asChild>
             <SelectTrigger
-              aria-label="Filter threads by status"
+              aria-label="상태로 대화 필터"
               // Ghost, to match the collapse toggle next to it: the default
               // bordered field read as a stray input dropped in the header.
               className={cn(
@@ -157,42 +164,42 @@ export function ThreadFilterButton() {
             </SelectTrigger>
           </TooltipTrigger>
           <TooltipContent side="bottom">
-            {status === "all" ? "All statuses" : `Filter: ${status}`}
+            {status === "all" ? "모든 상태" : `필터: ${STATUS_LABELS[status]}`}
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
       <SelectContent align="end">
-        <SelectItem value="all">All statuses</SelectItem>
+        <SelectItem value="all">모든 상태</SelectItem>
         <SelectSeparator />
         <SelectGroup>
-          <SelectLabel>Active</SelectLabel>
+          <SelectLabel>진행</SelectLabel>
           <SelectItem value="idle">
             <StatusFilterItem
               status="idle"
-              label="Idle"
+              label={STATUS_LABELS.idle}
             />
           </SelectItem>
           <SelectItem value="busy">
             <StatusFilterItem
               status="busy"
-              label="Busy"
+              label={STATUS_LABELS.busy}
             />
           </SelectItem>
         </SelectGroup>
         <SelectSeparator />
         <SelectGroup>
-          <SelectLabel>Attention</SelectLabel>
+          <SelectLabel>확인 필요</SelectLabel>
           <SelectItem value="interrupted">
             <StatusFilterItem
               status="interrupted"
-              label="Interrupted"
+              label={STATUS_LABELS.interrupted}
               badge={interruptedCount}
             />
           </SelectItem>
           <SelectItem value="error">
             <StatusFilterItem
               status="error"
-              label="Error"
+              label={STATUS_LABELS.error}
             />
           </SelectItem>
         </SelectGroup>

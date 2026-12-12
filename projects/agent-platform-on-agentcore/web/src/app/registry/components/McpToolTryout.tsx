@@ -161,16 +161,16 @@ export function McpToolTryout({ record }: McpToolTryoutProps) {
   return (
     <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="caps-label-xs text-muted-foreground">도구 살펴보기</p>
+        <p className="text-xxs font-semibold text-muted-foreground">도구 살펴보기</p>
         {tools !== null && (
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 text-xs"
+            className="h-7 px-2.5 text-xs"
             onClick={() => void connect()}
             disabled={loading}
           >
-            새로 고침
+            새로고침
           </Button>
         )}
       </div>
@@ -214,7 +214,7 @@ export function McpToolTryout({ record }: McpToolTryoutProps) {
               이 서버가 노출하는 도구가 없습니다.
             </p>
           ) : (
-            <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-background">
+            <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-muted/40">
               {tools.map((tool) => {
                 const isOpen = expanded === tool.name;
                 const state = states[tool.name];
@@ -235,13 +235,13 @@ export function McpToolTryout({ record }: McpToolTryoutProps) {
                           <span className="font-mono text-xs">{tool.name}</span>
                           {argCount > 0 && (
                             <span className="text-xxs text-muted-foreground">
-                              {argCount} {argCount === 1 ? "arg" : "args"}
+                              인자 {argCount}개
                             </span>
                           )}
                           {hasApp && (
                             <span className="flex items-center gap-0.5 text-xxs text-muted-foreground">
                               <Sparkles className="size-2.5" />
-                              app
+                              앱
                             </span>
                           )}
                         </div>
@@ -446,13 +446,13 @@ function ToolResult({
         "overflow-hidden rounded-md border",
         failed
           ? "border-destructive/25 bg-destructive/[0.07]"
-          : "border-border bg-background"
+          : "border-border bg-muted/40"
       )}
     >
       <div className="flex items-center justify-between gap-2 px-2 pt-1.5">
         <span
           className={cn(
-            "caps-label-xs",
+            "text-xxs font-semibold",
             failed ? "text-destructive" : "text-muted-foreground"
           )}
         >

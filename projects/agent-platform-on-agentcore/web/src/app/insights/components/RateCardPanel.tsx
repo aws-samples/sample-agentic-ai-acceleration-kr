@@ -375,7 +375,7 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
                         <td className="px-2 py-1.5 text-right">
                           {editing ? (
                             <div className="flex justify-end gap-1">
-                              <Button size="sm" variant="default" className="h-7" disabled={busy} onClick={() => saveDraft(row)}>
+                              <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => saveDraft(row)}>
                                 저장
                               </Button>
                               <Button
@@ -440,7 +440,7 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
                     }}
                   />
                   <select
-                    className="h-7 rounded-md border bg-background pl-2 pr-6 text-xxs"
+                    className="h-7 rounded-md border border-input bg-card py-0 pl-2 pr-7 text-xxs shadow-xs"
                     value={newRouting}
                     disabled={busy}
                     onChange={(event) => setNewRouting(event.target.value as "global" | "regional")}

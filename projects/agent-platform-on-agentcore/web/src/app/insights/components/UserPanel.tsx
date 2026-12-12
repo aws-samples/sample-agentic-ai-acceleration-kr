@@ -213,7 +213,7 @@ export function UserPanel({ days }: { days: number }) {
                   턴
                 </th>
                 <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
-                  스레드
+                  대화
                 </th>
                 <th className="whitespace-nowrap px-3 py-2 text-right font-medium">
                   입력
@@ -509,7 +509,7 @@ function UserDetail({
       <div className="@container space-y-4 p-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
           <span>
-            스레드당 턴{" "}
+            대화당 턴{" "}
             <span className="text-muted-foreground">
               {threads > 0 ? (row.turns / threads).toFixed(1) : "—"}
             </span>

@@ -37,11 +37,11 @@ function revisionNotice(status?: string | null): string | null {
     case "DRAFT":
       return null;
     case "PENDING_APPROVAL":
-      return "심사 대기 중인 리비전이 폐기되고 새 DRAFT가 만들어집니다. 다시 제출해야 합니다.";
+      return "심사 대기 중인 리비전이 폐기되고 새 초안이 만들어집니다. 다시 제출해야 합니다.";
     case "APPROVED":
       return "검색에는 기존 승인본이 계속 노출됩니다. 새 리비전은 승인 후 반영됩니다.";
     case "REJECTED":
-      return "새 DRAFT가 만들어지고, 제출·승인 절차를 다시 거칩니다.";
+      return "새 초안이 만들어지고, 제출·승인 절차를 다시 거칩니다.";
     default:
       return null;
   }
@@ -147,10 +147,9 @@ export function RecordEditDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>Edit record</DialogTitle>
+          <DialogTitle>레코드 편집</DialogTitle>
           <DialogDescription>
-            이름·설명·메타데이터를 수정합니다. 저장하면 새 DRAFT 리비전이 만들어지며,
-            승인본이 있으면 검색과 채팅에 계속 제공됩니다.
+            이름, 설명, 메타데이터를 수정하고 새 초안 리비전으로 저장합니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -170,7 +169,7 @@ export function RecordEditDialog({
 
         <div className="grid gap-4 py-2">
           <div className="grid gap-2">
-            <Label htmlFor="edit-name">Name</Label>
+            <Label htmlFor="edit-name">이름</Label>
             <Input
               id="edit-name"
               value={name}
@@ -187,7 +186,7 @@ export function RecordEditDialog({
             </p>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="edit-description">Description</Label>
+            <Label htmlFor="edit-description">설명</Label>
             <Textarea
               id="edit-description"
               rows={4}
@@ -202,10 +201,10 @@ export function RecordEditDialog({
           {formFields.length > 0 && (
             <div className="grid gap-2">
               <div>
-                <p className="caps-label-xs text-muted-foreground">Custom metadata</p>
+                <p className="text-xxs font-semibold text-muted-foreground">메타데이터</p>
                 <p className="text-xs text-muted-foreground">
                   검색 필터와 분류에 쓰입니다. 지운 값은 기록에서도 사라집니다.
-                  owner 는 등록한 사용자로 고정됩니다.
+                  owner는 등록한 사용자로 고정됩니다.
                 </p>
               </div>
               <CustomMetadataFields
@@ -220,14 +219,14 @@ export function RecordEditDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            취소
           </Button>
           <Button
             onClick={save}
             disabled={saving || !changed || !NAME_PATTERN.test(name.trim())}
           >
             {saving && <Loader2 className="size-4 animate-spin" />}
-            Save
+            저장
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -43,7 +43,7 @@ export function FilesPopover({
     <>
       {Object.keys(files).length === 0 ? (
         <div className="flex h-full items-center justify-center p-4 text-center">
-          <p className="text-xs text-muted-foreground">No files created yet</p>
+          <p className="text-xs text-muted-foreground">아직 만든 파일이 없습니다</p>
         </div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(256px,1fr))] gap-2">
@@ -168,9 +168,9 @@ export const TasksFilesSidebar = React.memo<{
   }, [todos]);
 
   const groupedLabels = {
-    pending: "Pending",
-    in_progress: "In Progress",
-    completed: "Completed",
+    pending: "대기",
+    in_progress: "진행 중",
+    completed: "완료",
   };
 
   return (
@@ -178,8 +178,8 @@ export const TasksFilesSidebar = React.memo<{
       <div className="font-inter flex h-full w-full flex-col p-0">
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
           <div className="flex items-center justify-between px-3 pb-1.5 pt-2">
-            <span className="caps-label-xs text-muted-foreground">
-              AGENT TASKS
+            <span className="text-xxs font-semibold text-muted-foreground">
+              에이전트 작업
             </span>
             <button
               onClick={() => setTasksOpen((v) => !v)}
@@ -187,25 +187,25 @@ export const TasksFilesSidebar = React.memo<{
                 "flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-transform duration-200 hover:bg-muted",
                 tasksOpen ? "rotate-180" : "rotate-0"
               )}
-              aria-label="Toggle tasks panel"
+              aria-label="작업 패널 열고 닫기"
             >
               <ChevronDown size={14} />
             </button>
           </div>
           {tasksOpen && (
-            <div className="bg-muted-secondary rounded-xl px-3 pb-2">
+            <div className="rounded-lg bg-muted/50 px-3 pb-2">
               <ScrollArea className="h-full">
                 {todos.length === 0 ? (
                   <div className="flex h-full items-center justify-center p-4 text-center">
                     <p className="text-xs text-muted-foreground">
-                      No tasks created yet
+                      아직 만든 작업이 없습니다
                     </p>
                   </div>
                 ) : (
                   <div className="ml-1 p-0.5">
                     {Object.entries(groupedTodos).map(([status, todos]) => (
                       <div className="mb-4">
-                        <h3 className="mb-1 caps-label-xs text-muted-foreground">
+                        <h3 className="mb-1 text-xxs font-semibold text-muted-foreground">
                           {groupedLabels[status as keyof typeof groupedLabels]}
                         </h3>
                         {todos.map((todo, index) => (
@@ -228,8 +228,8 @@ export const TasksFilesSidebar = React.memo<{
           )}
 
           <div className="flex items-center justify-between px-3 pb-1.5 pt-2">
-            <span className="caps-label-xs text-muted-foreground">
-              FILE SYSTEM
+            <span className="text-xxs font-semibold text-muted-foreground">
+              파일
             </span>
             <button
               onClick={() => setFilesOpen((v) => !v)}
@@ -237,7 +237,7 @@ export const TasksFilesSidebar = React.memo<{
                 "flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-transform duration-200 hover:bg-muted",
                 filesOpen ? "rotate-180" : "rotate-0"
               )}
-              aria-label="Toggle files panel"
+              aria-label="파일 패널 열고 닫기"
             >
               <ChevronDown size={14} />
             </button>

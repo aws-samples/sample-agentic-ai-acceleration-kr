@@ -16,12 +16,14 @@ import { DriftBand } from "./DriftBand";
 import { TeamCreateDialog } from "./TeamCreateDialog";
 import { TeamDetail } from "./TeamDetail";
 import { TeamTable } from "./TeamTable";
-import { ToneBadge } from "./ToneBadge";
+import { ToneDot } from "./ToneBadge";
 import { UserList } from "./UserList";
 import { UserSheet } from "./UserSheet";
 
 const POLL_MS = 3000;
 // Past this many teams the rail gets a filter box; below it the list is the search.
+// Which flag the rail dot shows when a team has more than one.
+const RAIL_SEVERITY: Record<string, number> = { error: 3, warn: 2, muted: 1 };
 const TEAM_FILTER_AT = 8;
 
 type OrgView = ReturnType<typeof viewFromParams>;
@@ -119,7 +121,7 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
         </p>
       )}
       <div className="grid grid-cols-[220px_minmax(0,1fr)] gap-4">
-        <nav className="flex flex-col gap-0.5 rounded-lg border bg-card p-2 shadow-sm">
+        <nav className="flex flex-col gap-0.5 rounded-lg border bg-card p-2 shadow-xs">
           {railItem("teams", view.kind === "teams", () => go({ kind: "teams" }), "모든 팀", teams.teams.length)}
           {railItem("users", view.kind === "users", () => go({ kind: "users" }), "모든 사용자", users ? users.length : "…")}
           {railItem("noteam", view.kind === "noteam", () => go({ kind: "noteam" }), "팀 없음", teamless)}
@@ -130,14 +132,20 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           <div className="max-h-[calc(100vh-22rem)] overflow-auto">
           {shownTeams.map((t) => {
             const status = teamStatusLabel(t);
-            // The rail flags only what needs a look: a team mid-change, or one near or over its alert.
+            // The rail flags only what needs a look — a team mid-change, or one
+            // near or over its alert — and as one dot for the worst of them:
+            // the table on the right already spells each one out.
             const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd).tone;
             const budgetWord = budget === "warn" || budget === "error" ? budgetLabel(budget) : null;
+            const flags = [
+              ...(t.status !== "ready" ? [{ label: status.label, tone: status.tone }] : []),
+              ...(budgetWord ? [{ label: budgetWord, tone: budget }] : []),
+            ];
+            const worst = flags.sort((x, y) => (RAIL_SEVERITY[y.tone] ?? 0) - (RAIL_SEVERITY[x.tone] ?? 0))[0];
             return railItem(t.name, view.kind === "team" && view.name === t.name, () => go({ kind: "team", name: t.name }), t.label || t.name, (
               <>
-                {t.status !== "ready" && <ToneBadge label={status.label} tone={status.tone} />}
-                {budgetWord && <ToneBadge label={budgetWord} tone={budget} />}
-                {t.members}
+                {worst && <ToneDot tone={worst.tone} label={flags.map((f) => f.label).join(" · ")} />}
+                <span className="min-w-4 text-right tabular-nums">{t.members}</span>
               </>
             ));
           })}
@@ -147,20 +155,20 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           </Button>
         </nav>
 
-        <section className="min-w-0 rounded-lg border bg-card p-4 shadow-sm">
+        <section className="min-w-0 rounded-lg border bg-card p-4 shadow-xs">
           {view.kind === "teams" && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold">모든 팀 <span className="font-normal text-muted-foreground">{teams.teams.length}</span></h3>
-                <Button size="sm" variant="outline" onClick={() => void loadTeams()}><RefreshCw className="mr-1 size-3" />새로 고침</Button>
+                <h3 className="text-base font-semibold">모든 팀 <span className="font-normal text-muted-foreground">{teams.teams.length}</span></h3>
+                <Button size="sm" variant="outline" onClick={() => void loadTeams()}><RefreshCw className="mr-1 size-3" />새로고침</Button>
               </div>
               <TeamTable teams={teams.teams} onSelect={(name) => go({ kind: "team", name })} />
             </div>
           )}
           {(view.kind === "users" || view.kind === "noteam") && (
             <div className="flex flex-col gap-3">
-              <h3 className="text-sm font-semibold">{view.kind === "users" ? "모든 사용자" : "팀 없음"}</h3>
-              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 Insights 에서 미귀속으로 집계됩니다.</p>}
+              <h3 className="text-base font-semibold">{view.kind === "users" ? "모든 사용자" : "팀 없음"}</h3>
+              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 인사이트에서 미귀속으로 집계됩니다.</p>}
               {!users ? <p className="text-xs text-muted-foreground">불러오는 중…</p> : <UserList key={view.kind} users={users} teams={teamNames} scope={view.kind === "users" ? "all" : "none"}
                 showProvider={showProvider} onOpen={setPerson} onRefresh={() => void loadUsers(true)} />}
             </div>

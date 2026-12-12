@@ -215,7 +215,7 @@ export function TriagePanel({ recordId }: { recordId: string }) {
     try {
       const threads = await fetchRecordThreads(recordId, 20);
       if (threads.threads.length === 0) {
-        setError("분석할 스레드가 없습니다.");
+        setError("분석할 대화가 없습니다.");
         return;
       }
       setRun(
@@ -257,7 +257,7 @@ export function TriagePanel({ recordId }: { recordId: string }) {
             size="sm"
             disabled={busy || running}
             onClick={() => void start()}
-            title="최근 스레드의 세션을 분석합니다. 세션 수만큼 요금이 붙습니다."
+            title="최근 대화의 세션을 분석합니다. 세션 수만큼 요금이 붙습니다."
           >
             <Play className={cn("size-3.5", busy && "animate-pulse")} />
             분석 실행
@@ -271,7 +271,7 @@ export function TriagePanel({ recordId }: { recordId: string }) {
         )}
         {threadCount !== null && !active && (
           <span className="text-xxs text-muted-foreground">
-            스레드 {threadCount}개의 세션이 분석됩니다
+            대화 {threadCount}개의 세션이 분석됩니다
           </span>
         )}
       </div>

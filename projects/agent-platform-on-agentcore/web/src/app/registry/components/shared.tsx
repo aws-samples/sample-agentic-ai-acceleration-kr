@@ -15,6 +15,14 @@ export const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_\-./]*$/;
 
 export const STATUS_ACTIONS: StatusAction[] = ["submit", "approve", "reject", "deprecate"];
 
+/** Korean verbs for the lifecycle buttons; the action ids themselves go to the API unchanged. */
+export const STATUS_ACTION_LABELS: Record<StatusAction, string> = {
+  submit: "제출",
+  approve: "승인",
+  reject: "반려",
+  deprecate: "사용 중단",
+};
+
 /**
  * A record's lifecycle status, as a dot + label chip.
  *
@@ -65,7 +73,7 @@ export function Field({
 }) {
   return (
     <div>
-      <p className="mb-0.5 caps-label-xs text-muted-foreground">{label}</p>
+      <p className="mb-0.5 text-xxs font-semibold text-muted-foreground">{label}</p>
       <p className={"break-all text-xs" + (mono ? " font-mono" : "")}>{value}</p>
     </div>
   );
@@ -155,15 +163,15 @@ export function DescriptorDetail({ record }: { record: RegistryRecordDetail }) {
     return (
       <div className="space-y-3">
         <p className="font-medium">
-          {content.server?.gatewayArn ? "AgentCore Gateway" : "MCP server"}
+          {content.server?.gatewayArn ? "AgentCore Gateway" : "MCP 서버"}
         </p>
         {content.server?.name && (
-          <Field label="Server name" value={content.server.name} mono />
+          <Field label="서버 이름" value={content.server.name} mono />
         )}
         {tools.length > 0 && (
           <div>
-            <p className="mb-1.5 caps-label-xs text-muted-foreground">
-              Tools ({tools.length})
+            <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+              도구 ({tools.length})
             </p>
             {/* A single bordered block with internal dividers, rather than one
                 bordered box per tool — at a dozen tools the stack of separate
@@ -189,7 +197,7 @@ export function DescriptorDetail({ record }: { record: RegistryRecordDetail }) {
   if (record.descriptor_type === "AGENT_SKILLS" && content.skillMd) {
     return (
       <div>
-        <p className="mb-1.5 caps-label-xs text-muted-foreground">SKILL.md</p>
+        <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">SKILL.md</p>
         <pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs">
           {content.skillMd}
         </pre>
@@ -217,18 +225,18 @@ export function McpSystemInfo({ record }: { record: RegistryRecordDetail }) {
     <>
       {gatewayArn && <Field label="Gateway ARN" value={gatewayArn} mono />}
       <Field
-        label="Endpoint"
+        label="엔드포인트"
         value={
           url ||
           (gatewayArn
             ? "ARN으로 조합됩니다"
-            : "등록되지 않음 — Agent Harness에서 조합할 수 없습니다")
+            : "등록되지 않음 — 하네스에서 조합할 수 없습니다")
         }
         mono={Boolean(url)}
       />
       {gatewayArn && (
         <p className="text-xs leading-normal text-muted-foreground">
-          Gateway는 SigV4 인증이 필요하므로 Agent Harness에서 전용 gateway 도구로
+          Gateway는 SigV4 인증이 필요하므로 하네스에서 전용 gateway 도구로
           붙습니다. 일반 MCP 엔드포인트로는 호출할 수 없습니다.
         </p>
       )}
@@ -255,12 +263,12 @@ export function HarnessDetail({ harness }: { harness: HarnessSummary }) {
   return (
     <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3">
       <p className="text-sm font-semibold tracking-tight">
-        Harness configuration
+        하네스 설정
       </p>
-      {harness.model_id && <Field label="Model" value={harness.model_id} mono />}
+      {harness.model_id && <Field label="모델" value={harness.model_id} mono />}
       <div>
-        <p className="mb-1 caps-label-xs text-muted-foreground">
-          Tools ({tools.length})
+        <p className="mb-1 text-xxs font-semibold text-muted-foreground">
+          도구 ({tools.length})
         </p>
         {tools.length === 0 ? (
           <p className="text-xs text-muted-foreground">
@@ -270,7 +278,7 @@ export function HarnessDetail({ harness }: { harness: HarnessSummary }) {
           <ul className="flex flex-wrap gap-1">
             {tools.map((tool, i) => (
               <li key={`${tool.name}-${i}`}>
-                <Badge shape="code" variant="secondary">
+                <Badge shape="code" variant="secondary" className="font-mono">
                   {tool.name || tool.type}
                 </Badge>
               </li>
@@ -279,8 +287,8 @@ export function HarnessDetail({ harness }: { harness: HarnessSummary }) {
         )}
       </div>
       <div>
-        <p className="mb-1 caps-label-xs text-muted-foreground">
-          Skills ({skills.length})
+        <p className="mb-1 text-xxs font-semibold text-muted-foreground">
+          스킬 ({skills.length})
         </p>
         {skills.length === 0 ? (
           <p className="text-xs text-muted-foreground">없음</p>

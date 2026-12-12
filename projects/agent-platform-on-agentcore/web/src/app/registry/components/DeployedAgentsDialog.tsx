@@ -94,12 +94,9 @@ export function DeployedAgentsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Deployed resources</DialogTitle>
+          <DialogTitle>배포된 리소스</DialogTitle>
           <DialogDescription>
-            AgentCore에 배포된 runtime, harness, gateway입니다. Registry에 없는
-            항목을 등록하고 승인 요청까지 제출합니다. 에이전트는 A2A 레코드로,
-            gateway는 도구 표면이므로 MCP 레코드로 등록되어 Agent Harness에서
-            조합할 수 있습니다.
+            레지스트리에 없는 배포 항목을 등록하고 승인 요청까지 제출합니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -125,7 +122,7 @@ export function DeployedAgentsDialog({
             </div>
           ) : targets.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              배포된 runtime, harness, gateway가 없습니다.
+              배포된 런타임, 하네스, 게이트웨이가 없습니다.
             </p>
           ) : (
             <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
@@ -148,18 +145,18 @@ export function DeployedAgentsDialog({
                     <StatusBadge status={target.status} />
                     {target.registered ? (
                       <Badge shape="tag" variant="success">
-                        Registered
+                        등록됨
                         {target.record_status
                           ? ` · ${humanizeStatus(target.record_status)}`
                           : ""}
                       </Badge>
                     ) : target.retired ? (
                       <Badge shape="tag" variant="secondary">
-                        Deprecated
+                        사용 중단
                       </Badge>
                     ) : (
                       <Badge shape="tag" variant="warning">
-                        Not in registry
+                        레지스트리에 없음
                       </Badge>
                     )}
                   </div>
@@ -175,8 +172,7 @@ export function DeployedAgentsDialog({
                   )}
                   {target.retired && !target.reason && (
                     <p className="mt-1 text-xs leading-normal text-muted-foreground">
-                      이전 레코드가 DEPRECATED 되었습니다. 폐기는 되돌릴 수 없어
-                      재등록은 새 레코드를 만듭니다 — 일괄 등록에서는 제외됩니다.
+                      이전 레코드가 사용 중단되었습니다. 되돌릴 수 없어 재등록은 새 레코드를 만들며, 일괄 등록에서는 제외됩니다.
                     </p>
                   )}
                 </div>
@@ -187,7 +183,7 @@ export function DeployedAgentsDialog({
                     disabled={syncing}
                     onClick={() => sync(target)}
                   >
-                    {target.retired ? "Re-register" : "Register"}
+                    {target.retired ? "다시 등록" : "등록"}
                   </Button>
                 )}
               </div>
@@ -199,7 +195,7 @@ export function DeployedAgentsDialog({
         <DialogFooter>
           <Button variant="outline" size="sm" disabled={loading} onClick={load}>
             <RefreshCw className="size-4" />
-            Refresh
+            새로고침
           </Button>
           <Button
             size="sm"
@@ -208,8 +204,8 @@ export function DeployedAgentsDialog({
           >
             {syncing && <Loader2 className="size-4 animate-spin" />}
             {pending.length > 0
-              ? `Register all (${pending.length})`
-              : "Nothing to register"}
+              ? `전체 등록 (${pending.length})`
+              : "등록할 항목 없음"}
           </Button>
         </DialogFooter>
       </DialogContent>

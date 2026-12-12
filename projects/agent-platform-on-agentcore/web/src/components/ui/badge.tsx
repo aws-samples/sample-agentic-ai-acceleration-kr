@@ -11,12 +11,15 @@ import { cn } from "@/lib/utils";
  * undifferentiated noise. `shape` encodes what kind of thing a badge is;
  * `variant` only chooses its tone:
  *
- *   code   — a fixed taxonomy value (A2A, MCP, AGENT_SKILLS). Monospace and
- *            sharp-cornered, because it is an identifier, not prose.
- *   chip   — a lifecycle status (Approved, Ready, Create failed). Tinted, with a
- *            leading dot that carries the colour.
- *   tag    — a capability or flag the thing has (Harness, 공용). A soft filled
- *            pill; rounder than the rest so it does not read as a state.
+ *   code   — a fixed taxonomy value (A2A, MCP, AGENT_SKILLS). A grey plate
+ *            marks it as an identifier; it stays in the UI face, since a
+ *            monospace fallback read as a stray typewriter word. Pass
+ *            `font-mono` for real code identifiers such as tool names.
+ *   chip   — a lifecycle status (Approved, Ready, Create failed). A hairline
+ *            pill; the caller adds the leading StatusDot that carries colour.
+ *   tag    — a capability or flag the thing has (Harness, 공용). A neutral
+ *            hairline pill; a toned one (success / warning / destructive)
+ *            leads with its dot.
  *   count  — a bare number or version. Tabular, no chrome at all.
  */
 const badgeVariants = cva(
@@ -24,10 +27,12 @@ const badgeVariants = cva(
   {
     variants: {
       shape: {
-        code: "gap-1 rounded-xs border px-1.5 py-px font-mono text-xxs font-medium tracking-normal",
-        chip: "gap-1 rounded-sm border px-1.5 py-0.5 text-xxs font-medium",
-        tag: "gap-1 rounded-full px-2 py-0.5 text-xxs font-medium",
-        count: "gap-1 font-mono text-xxs tabular-nums",
+        code: "gap-1 rounded-xs bg-muted px-1.5 py-px text-xxs font-medium tabular-nums tracking-normal text-muted-foreground",
+        // A hairline pill with a bright leading dot, the way Linear marks a
+        // status: the dot carries the colour, the word stays readable ink.
+        chip: "gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-xxs font-medium",
+        tag: "gap-1.5 rounded-full border border-border px-2 py-0.5 text-xxs font-medium",
+        count: "gap-1 text-xxs tabular-nums",
       },
       variant: {
         default: "",
@@ -39,39 +44,23 @@ const badgeVariants = cva(
         info: "",
       },
     },
+    /*
+     * Colour lives only in the dot. Tinted fills and coloured words read as
+     * loud and dated next to the rest of the UI, so every badge keeps neutral
+     * ink on a hairline; what needs attention is marked by its dot and a
+     * heavier, darker word, not by paint. `code` is always neutral — a type is
+     * not good or bad.
+     */
     compoundVariants: [
-      // `code` stays neutral whatever the tone: a type is not good or bad.
-      { shape: "code", variant: "outline", class: "border-border-strong text-muted-foreground" },
-      { shape: "code", variant: "secondary", class: "border-border bg-muted text-muted-foreground" },
-      { shape: "code", variant: "default", class: "border-primary/25 text-primary" },
+      { shape: "chip", variant: ["default", "secondary", "outline", "success", "info"], class: "text-foreground/75" },
+      { shape: "chip", variant: ["warning", "destructive"], class: "font-semibold text-foreground" },
 
-      { shape: "chip", variant: "default", class: "border-primary/20 bg-primary/[0.08] text-primary" },
-      { shape: "chip", variant: "secondary", class: "border-border bg-muted text-muted-foreground" },
-      { shape: "chip", variant: "outline", class: "border-border-strong text-muted-foreground" },
-      { shape: "chip", variant: "success", class: "border-success/20 bg-success/[0.08] text-success" },
-      { shape: "chip", variant: "warning", class: "border-warning/20 bg-warning/[0.08] text-warning" },
-      { shape: "chip", variant: "destructive", class: "border-destructive/20 bg-destructive/[0.08] text-destructive" },
-      { shape: "chip", variant: "info", class: "border-info/20 bg-info/[0.08] text-info" },
+      { shape: "tag", variant: ["default", "secondary", "outline", "info"], class: "text-foreground/75" },
+      { shape: "tag", variant: "success", class: "text-foreground/75" },
+      { shape: "tag", variant: ["warning", "destructive"], class: "font-semibold text-foreground" },
 
-      // `tag` is borderless — the fill alone separates it from a status chip.
-      // The brand tag uses the ramp step rather than an alpha wash: at 24%
-      // saturation a 12% brand-over-white lands on #E8EAED, i.e. plain grey, so
-      // the "Harness" tag lost its colour entirely.
-      { shape: "tag", variant: "default", class: "bg-primary-tint text-primary" },
-      { shape: "tag", variant: "secondary", class: "bg-muted text-muted-foreground" },
-      { shape: "tag", variant: "outline", class: "bg-muted text-muted-foreground" },
-      { shape: "tag", variant: "success", class: "bg-success/[0.12] text-success" },
-      { shape: "tag", variant: "warning", class: "bg-warning/[0.12] text-warning" },
-      { shape: "tag", variant: "destructive", class: "bg-destructive/[0.12] text-destructive" },
-      { shape: "tag", variant: "info", class: "bg-info/[0.12] text-info" },
-
-      { shape: "count", variant: "default", class: "text-primary" },
-      { shape: "count", variant: "secondary", class: "text-muted-foreground" },
-      { shape: "count", variant: "outline", class: "text-muted-foreground" },
-      { shape: "count", variant: "success", class: "text-success" },
-      { shape: "count", variant: "warning", class: "font-semibold text-warning" },
-      { shape: "count", variant: "destructive", class: "font-semibold text-destructive" },
-      { shape: "count", variant: "info", class: "text-info" },
+      { shape: "count", variant: ["default", "secondary", "outline", "success", "info"], class: "text-muted-foreground" },
+      { shape: "count", variant: ["warning", "destructive"], class: "font-semibold text-foreground" },
     ],
     defaultVariants: {
       shape: "chip",
@@ -87,12 +76,21 @@ export interface BadgeProps
   extends React.HTMLAttributes<HTMLDivElement>,
     VariantProps<typeof badgeVariants> {}
 
-function Badge({ className, variant, shape, ...props }: BadgeProps) {
+// A tag whose tone means something gets the tone's dot, since the word itself
+// no longer carries colour.
+const TONED_TAG = new Set<BadgeVariant>(["success", "warning", "destructive"]);
+
+function Badge({ className, variant, shape, children, ...props }: BadgeProps) {
   return (
     <div
       className={cn(badgeVariants({ variant, shape }), className)}
       {...props}
-    />
+    >
+      {shape === "tag" && variant && TONED_TAG.has(variant) && (
+        <StatusDot variant={variant} />
+      )}
+      {children}
+    </div>
   );
 }
 
@@ -132,14 +130,38 @@ export function statusVariant(status?: string | null): BadgeVariant {
 }
 
 /**
- * `PENDING_APPROVAL` → `Pending approval`.
+ * The status the API returns, as a short Korean label.
  *
- * The APIs return SCREAMING_SNAKE_CASE, and printing that verbatim is both the
- * loudest thing in the row and the widest — `PENDING_APPROVAL` at badge size ran
- * wider than the card title it was describing. The raw value is kept in a
- * `title` tooltip by StatusBadge, so nothing is actually hidden.
+ * The APIs speak SCREAMING_SNAKE_CASE; printing that verbatim was both the
+ * loudest and the widest thing in a row, and the rest of the console is in
+ * Korean. Known values get a fixed label; anything new falls back to a
+ * sentence-cased form of the raw value. StatusBadge keeps the raw value in a
+ * `title` tooltip, which is what a bug report needs to quote.
  */
+const STATUS_LABELS: Record<string, string> = {
+  READY: "준비됨",
+  APPROVED: "승인됨",
+  TEXT_INDEXED: "색인 완료",
+  INDEXED: "색인 완료",
+  PENDING_APPROVAL: "승인 대기",
+  CREATING: "생성 중",
+  UPDATING: "업데이트 중",
+  PENDING: "대기 중",
+  INDEXING: "색인 중",
+  REJECTED: "반려됨",
+  CREATE_FAILED: "생성 실패",
+  UPDATE_FAILED: "업데이트 실패",
+  DELETE_FAILED: "삭제 실패",
+  FAILED: "실패",
+  DEPRECATED: "사용 중단",
+  NOT_FOUND: "찾을 수 없음",
+  DELETING: "삭제 중",
+  DRAFT: "초안",
+};
+
 export function humanizeStatus(status: string): string {
+  const known = STATUS_LABELS[status.toUpperCase()];
+  if (known) return known;
   const words = status.replace(/_/g, " ").trim().toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -153,13 +175,13 @@ export function StatusDot({
   className?: string;
 }) {
   const tone: Record<BadgeVariant, string> = {
-    default: "bg-primary",
-    secondary: "bg-muted-foreground",
-    outline: "bg-muted-foreground",
-    success: "bg-success",
-    warning: "bg-warning",
-    destructive: "bg-destructive",
-    info: "bg-info",
+    default: "bg-dot-info",
+    secondary: "bg-neutral-400",
+    outline: "bg-neutral-400",
+    success: "bg-dot-success",
+    warning: "bg-dot-warning",
+    destructive: "bg-dot-destructive",
+    info: "bg-dot-info",
   };
   return (
     <span

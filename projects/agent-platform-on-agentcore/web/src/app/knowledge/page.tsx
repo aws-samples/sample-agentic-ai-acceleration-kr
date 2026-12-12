@@ -141,8 +141,8 @@ export default function KnowledgePage() {
     <>
       <PageHeader
         icon={BookOpen}
-        title="Knowledge"
-        hint="파일을 올리면 에이전트가 검색할 수 있는 Knowledge Base가 만들어집니다"
+        title="지식 베이스"
+        hint="파일을 올리면 에이전트가 검색할 수 있는 지식 베이스가 만들어집니다"
         actions={
           <>
             <Button
@@ -158,7 +158,7 @@ export default function KnowledgePage() {
             </Button>
             <Button size="sm" onClick={() => setCreating(true)}>
               <Plus className="size-3.5" />
-              새 Knowledge Base
+              새 지식 베이스
             </Button>
           </>
         }
@@ -172,21 +172,21 @@ export default function KnowledgePage() {
         )}
 
         {loading ? (
-          <LoadingState label="Knowledge Base를 불러오는 중…" />
+          <LoadingState label="지식 베이스를 불러오는 중…" />
         ) : records.length === 0 ? (
           <EmptyState
             icon={BookOpen}
-            title="아직 Knowledge Base가 없습니다"
-            description="만들고 파일을 올리면 Agent Harness에서 검색 도구로 붙일 수 있습니다."
+            title="아직 지식 베이스가 없습니다"
+            description="만들고 파일을 올리면 하네스에서 검색 도구로 붙일 수 있습니다."
             action={
               <Button size="sm" onClick={() => setCreating(true)}>
                 <Plus className="size-3.5" />
-                새 Knowledge Base
+                새 지식 베이스
               </Button>
             }
           />
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             {records.map((kb, i) => {
               const variant = statusVariant(kb.status);
               const counts = stats[kb.kb_key];
@@ -203,7 +203,7 @@ export default function KnowledgePage() {
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold tracking-tight">
+                      <p className="truncate text-base font-semibold tracking-tight">
                         {kb.name}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   EmptyState,
   LoadingState,
@@ -348,24 +349,34 @@ export default function InsightsPage() {
     <>
       <PageHeader
         icon={BarChart3}
-        title="Insights"
+        title="인사이트"
         hint="등록된 에이전트의 통계를 확인합니다"
         actions={
           <>
-            {WINDOWS.map((window) => (
-              <Button
-                key={window}
-                variant={days === window ? "default" : "ghost"}
-                size="sm"
-                onClick={() => setDays(window)}
-              >
-                {window}일
-              </Button>
-            ))}
-            <span className="text-xxs text-muted-foreground">
+            {/* One toolbar: the range is a segmented switch, and every control
+                after it is an outline button of the same height. */}
+            <Tabs
+              value={String(days)}
+              onValueChange={(value) => setDays(Number(value))}
+            >
+              <TabsList>
+                {WINDOWS.map((window) => (
+                  <TabsTrigger key={window} value={String(window)}>
+                    {window}일
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <span className="text-xs tabular-nums text-muted-foreground">
               {stampLabel(lastAt, now)}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => void load()}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2"
+              onClick={() => void load()}
+              aria-label="새로고침"
+            >
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             </Button>
             {/* The one control on this page that spends money, so it is a button
@@ -373,7 +384,7 @@ export default function InsightsPage() {
                 chose. Its label says which source, not "새로고침", because the
                 refresh beside it is free and this is not. */}
             <Button
-              variant={telemetry ? "ghost" : "outline"}
+              variant="outline"
               size="sm"
               disabled={vendedLoading}
               onClick={() => void loadTelemetry()}

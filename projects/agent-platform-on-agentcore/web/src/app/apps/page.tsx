@@ -75,7 +75,7 @@ export default function AppsPage() {
           }
         />
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {listing.apps.map((app) => (
             <AppCard key={app.app_id} app={app} onManage={(a) => setManageId(a.app_id)} />
           ))}
@@ -124,7 +124,7 @@ export default function AppsPage() {
 
         {listing && enabled && isAdmin && (
           <Tabs value={tab} onValueChange={(v) => setTab(v as "apps" | "admin")}>
-            <TabsList>
+            <TabsList variant="line">
               <TabsTrigger value="apps">앱</TabsTrigger>
               <TabsTrigger value="admin">
                 관리{pending > 0 ? ` · 대기 ${pending}` : ""}

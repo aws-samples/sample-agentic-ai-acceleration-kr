@@ -100,10 +100,9 @@ export function BucketSkillsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Skills</DialogTitle>
+          <DialogTitle>스킬</DialogTitle>
           <DialogDescription>
-            스킬 번들을 버킷에 업로드합니다. Registry 없이도 Agent Harness의 스킬
-            선택에서 바로 사용할 수 있습니다.
+            스킬 번들을 버킷에 올리면 레지스트리 없이도 하네스의 스킬 선택에서 바로 쓸 수 있습니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -148,11 +147,11 @@ export function BucketSkillsDialog({
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Close
+            닫기
           </Button>
           <Button disabled={busy || !bundle} onClick={upload}>
             {busy && <Loader2 className="size-4 animate-spin" />}
-            Upload
+            업로드
           </Button>
         </DialogFooter>
       </DialogContent>

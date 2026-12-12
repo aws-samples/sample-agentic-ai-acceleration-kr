@@ -2,7 +2,10 @@
 
 import type { ComponentType, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { navEntryFor, navGroupLabel } from "@/lib/navigation";
 
 interface PageHeaderProps {
   icon: LucideIcon | ComponentType<{ className?: string }>;
@@ -18,10 +21,10 @@ interface PageHeaderProps {
 /**
  * The route header.
  *
- * Every page had its own copy of this markup at `h-16` with an `h-5 w-5` icon
- * and an `text-xl` title — a 64px bar for one line of text, which on a console
- * is a lot of chrome to carry on every screen. 52px with a smaller title reads
- * the same and gives the row back to the content.
+ * Two lines in 64px: where you are ("관리 › 인사이트") over what this page is
+ * for. The group comes from the shared menu table, so the header and the
+ * sidebar can never disagree about where a page lives. It is the top of the
+ * inset content panel, so it carries no fill of its own.
  */
 export function PageHeader({
   icon: Icon,
@@ -30,27 +33,45 @@ export function PageHeader({
   meta,
   actions,
 }: PageHeaderProps) {
+  const pathname = usePathname();
+  const entry = navEntryFor(pathname);
+  const group = entry ? navGroupLabel(entry.group) : "";
+
   return (
     <header
       className={cn(
-        "flex h-13 flex-shrink-0 items-center justify-between gap-3",
-        "border-b border-border bg-card/60 px-4 backdrop-blur-sm"
+        "flex h-16 flex-shrink-0 items-center justify-between gap-4",
+        "border-b border-border/70 px-6 lg:px-8"
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon className="size-4 shrink-0 text-muted-foreground" />
-        <h1 className="shrink-0 text-sm font-semibold tracking-tight">
-          {title}
-        </h1>
-        {meta}
-        {hint && (
-          <span className="hidden min-w-0 truncate border-l border-border pl-2 text-xs text-muted-foreground lg:block">
-            {hint}
-          </span>
-        )}
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground">
+          <Icon className="size-4" />
+        </span>
+        <div className="flex min-w-0 flex-col">
+          <div className="flex min-w-0 items-center gap-1.5 leading-tight">
+            {group && (
+              <>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {group}
+                </span>
+                <ChevronRight className="size-3 shrink-0 text-muted-foreground/60" />
+              </>
+            )}
+            <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight">
+              {title}
+            </h1>
+            {meta}
+          </div>
+          {hint && (
+            <p className="m-0 mt-0.5 truncate text-xs leading-snug text-muted-foreground">
+              {hint}
+            </p>
+          )}
+        </div>
       </div>
       {actions && (
-        <div className="flex shrink-0 items-center gap-1.5">{actions}</div>
+        <div className="flex shrink-0 items-center gap-2">{actions}</div>
       )}
     </header>
   );
@@ -65,7 +86,7 @@ export function PageBody({
   children: ReactNode;
 }) {
   return (
-    <div className={cn("flex-1 overflow-auto p-4", className)}>{children}</div>
+    <div className={cn("flex-1 overflow-auto px-6 py-6 lg:px-8", className)}>{children}</div>
   );
 }
 
@@ -83,7 +104,7 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-      <div className="mb-3 flex size-10 items-center justify-center rounded-lg border border-border bg-muted">
+      <div className="mb-4 flex size-12 items-center justify-center rounded-xl bg-muted">
         <Icon className="size-5 text-muted-foreground" />
       </div>
       <p className="text-sm font-medium">{title}</p>
@@ -112,13 +133,14 @@ export function Notice({
   const tones = {
     error: "border-destructive/30 bg-destructive/[0.07] text-destructive",
     warning: "border-warning/30 bg-warning/[0.07] text-warning",
-    info: "border-info/30 bg-info/[0.07] text-info",
+    // Neutral: an FYI is not an alert, so it does not get an alert colour.
+    info: "border-border bg-muted/50 text-foreground",
   } as const;
 
   return (
     <div
       className={cn(
-        "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs",
+        "mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-xs",
         tones[tone]
       )}
     >

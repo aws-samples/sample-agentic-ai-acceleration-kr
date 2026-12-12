@@ -237,27 +237,27 @@ export function createWidgetRegistry(ctx: WidgetRegistryContext): Record<WidgetI
                   </FoldBand>
                 )}
                 <FoldBand
-                  title="최근 스레드"
+                  title="최근 대화"
                   /* The cost warning belongs here too. The CloudWatch button says in
                      so many words that it is metered, and then opening one of these
                      rows fires a Logs Insights StartQuery, which is billed on the
                      bytes it scans — the same page warning about one metered read
                      and staying silent about the other. */
-                  hint="스레드를 열면 그 대화의 스팬 타임라인을 조회합니다 — CloudWatch Logs Insights 쿼리이므로 스캔한 용량만큼 요금이 붙고, 그래서 목록에서는 미리 읽지 않습니다. 가로축은 스레드 전체 구간이고, 막대는 그 안에서 각 스팬이 차지한 위치와 길이입니다. 색은 스팬의 종류이고, 무엇이 무엇인지는 타임라인 위 범례에 있습니다. 관리자가 아니면 자기 대화만 보입니다."
+                  hint="대화를 열면 스팬 타임라인을 조회합니다. CloudWatch Logs Insights 쿼리라 요금이 붙어 목록에서는 미리 읽지 않습니다. 관리자가 아니면 자기 대화만 보입니다."
                   defaultOpen={false}
                 >
                   <ThreadDrilldown recordId={ctx.detail.record_id} />
                 </FoldBand>
                 <FoldBand
                   title="품질 평가"
-                  hint="AgentCore 배치 평가입니다. 판정 모델 호출마다 요금이 붙기 때문에 자동으로 돌지 않고, 관리자가 누를 때만 최근 스레드를 채점합니다."
+                  hint="판정 모델 호출마다 요금이 붙어 자동으로 돌지 않습니다. 관리자가 누를 때만 최근 대화를 채점합니다."
                   defaultOpen={false}
                 >
                   <QualityPanel recordId={ctx.detail.record_id} />
                 </FoldBand>
                 <FoldBand
                   title="실패 분석 · AgentCore Insights"
-                  hint="세션 트레이스를 판정 모델이 읽어 실패 원인, 사용자 의도, 실행 패턴을 묶어 줍니다. 세션마다 요금이 붙기 때문에 자동으로 돌지 않고, 관리자가 누를 때만 최근 스레드를 분석합니다."
+                  hint="판정 모델이 세션 트레이스를 읽어 실패 원인, 사용자 의도, 실행 패턴을 묶습니다. 세션마다 요금이 붙어 관리자가 누를 때만 최근 대화를 분석합니다."
                   defaultOpen={false}
                 >
                   <TriagePanel recordId={ctx.detail.record_id} />

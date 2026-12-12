@@ -140,7 +140,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
       return (
         <div className="flex h-full flex-col border-l border-border">
           <PanelHeader
-            title={streamed?.title ?? "Artifact"}
+            title={streamed?.title ?? "아티팩트"}
             subtitle={
               streamed
                 ? [streamed.kind, streamed.language].filter(Boolean).join(" · ")
@@ -155,7 +155,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
                 불러오는 중...
               </span>
             ) : (
-              fetchError ?? "Artifact를 찾을 수 없습니다."
+              fetchError ?? "아티팩트를 찾을 수 없습니다."
             )}
           </div>
         </div>
@@ -176,7 +176,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
       return (
         <div className="flex h-full flex-col border-l border-border">
           <PanelHeader
-            title="Artifact"
+            title="아티팩트"
             onClose={onClose}
           />
           <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
@@ -205,7 +205,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
                   className={cn(
                     "rounded-md border px-2 py-1 text-xs transition-colors",
                     v.version === version
-                      ? "border-primary bg-primary text-primary-foreground"
+                      ? "border-border-strong bg-accent font-medium text-foreground"
                       : "border-border bg-card text-muted-foreground hover:bg-accent"
                   )}
                 >
@@ -299,8 +299,8 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
         ) : (
           <Tabs defaultValue="preview" className="flex min-h-0 flex-1 flex-col gap-0">
             <TabsList className="mx-4 mt-3 w-fit">
-              <TabsTrigger value="preview">Preview</TabsTrigger>
-              <TabsTrigger value="source">Source</TabsTrigger>
+              <TabsTrigger value="preview">미리보기</TabsTrigger>
+              <TabsTrigger value="source">소스</TabsTrigger>
             </TabsList>
 
             <TabsContent value="preview" className="min-h-0 flex-1">
@@ -373,7 +373,7 @@ function PanelHeader({
           <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
         )}
       </div>
-      <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close artifact">
+      <Button variant="ghost" size="sm" onClick={onClose} aria-label="아티팩트 닫기">
         <X className="h-4 w-4" />
       </Button>
     </div>

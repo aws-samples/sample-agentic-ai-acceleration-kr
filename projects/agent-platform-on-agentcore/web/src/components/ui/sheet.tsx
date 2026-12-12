@@ -73,9 +73,9 @@ const SheetContent = React.forwardRef<
     >
       {children}
       {showCloseButton && (
-        <DialogPrimitive.Close className="absolute right-3.5 top-3.5 inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none">
+        <DialogPrimitive.Close className="absolute right-3.5 top-3.5 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none">
           <XIcon className="h-4 w-4" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">닫기</span>
         </DialogPrimitive.Close>
       )}
     </DialogPrimitive.Content>

@@ -23,19 +23,19 @@ export const SubAgentIndicator = React.memo<SubAgentIndicatorProps>(
         >
           <div className="flex w-full items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="font-sans text-[15px] font-bold leading-[140%] tracking-[-0.6px] text-[#3F3F46]">
+              <span className="text-sm font-semibold tracking-tight text-foreground">
                 {subAgent.subAgentName}
               </span>
             </div>
             {isExpanded ? (
               <ChevronUp
                 size={14}
-                className="shrink-0 text-[#70707B]"
+                className="shrink-0 text-muted-foreground"
               />
             ) : (
               <ChevronDown
                 size={14}
-                className="shrink-0 text-[#70707B]"
+                className="shrink-0 text-muted-foreground"
               />
             )}
           </div>

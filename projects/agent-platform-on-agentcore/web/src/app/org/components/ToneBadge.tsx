@@ -1,18 +1,36 @@
-import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
+import { Badge, StatusDot, type BadgeVariant } from "@/components/ui/badge";
 
-const TONE: Record<string, string> = {
-  ok: "border-emerald-500/40 text-emerald-700 dark:text-emerald-300",
-  warn: "border-amber-500/40 text-amber-700 dark:text-amber-300",
-  error: "border-destructive/50 text-destructive",
-  muted: "border-border text-muted-foreground",
+// Tone names come from orgTable.mjs / teamBudget.mjs; each maps to a semantic badge tone.
+const TONE: Record<string, BadgeVariant> = {
+  ok: "success",
+  warn: "warning",
+  error: "destructive",
+  muted: "outline",
 };
 
 /** A status word with one of four tones; the tone names come from orgTable.mjs. */
 export function ToneBadge({ label, tone }: { label: string; tone: string }) {
+  const variant = TONE[tone] ?? "outline";
+  // The dot carries the tone; the word is grey unless it needs attention.
   return (
-    <Badge variant="outline" className={cn("font-normal", TONE[tone] ?? TONE.muted)}>
+    <Badge shape="chip" variant={variant}>
+      <StatusDot variant={variant} />
       {label}
     </Badge>
+  );
+}
+
+/**
+ * The same tone as a bare dot, for places where the word is said elsewhere —
+ * the team rail, whose table on the right already spells the status out.
+ * The word stays on hover and for screen readers.
+ */
+export function ToneDot({ label, tone }: { label: string; tone: string }) {
+  const variant = TONE[tone] ?? "outline";
+  return (
+    <span title={label} className="inline-flex size-4 items-center justify-center">
+      <StatusDot variant={variant} className="size-2" />
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }

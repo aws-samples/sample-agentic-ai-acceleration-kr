@@ -144,7 +144,7 @@ function GroupedPicker({
               return (
                 <div key={group.key} className="py-1">
                   <div className="flex items-center justify-between px-2 py-1">
-                    <span className="text-xxs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <span className="text-xxs font-semibold text-muted-foreground">
                       {group.label}
                       <span className="ml-1.5 font-normal normal-case tracking-normal tabular-nums">
                         {picked}/{ids.length}
@@ -370,9 +370,9 @@ export function ThreadPicker({
       total={threads.length}
       selected={selected}
       onChange={onChange}
-      triggerLabel="스레드 선택"
+      triggerLabel="대화 선택"
       placeholder="질문 내용으로 검색"
-      emptyHint="평가할 스레드를 하나 이상 고르세요."
+      emptyHint="평가할 대화를 하나 이상 고르세요."
     />
   );
 }

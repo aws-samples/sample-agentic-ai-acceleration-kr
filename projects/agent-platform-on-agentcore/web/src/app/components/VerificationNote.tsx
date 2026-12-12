@@ -55,7 +55,7 @@ export const VerificationNote = React.memo<Props>(function VerificationNote({
   return (
     <div
       className={cn(
-        "flex items-start gap-2 rounded-md border border-border bg-background px-2.5 py-2",
+        "flex items-start gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2",
         className
       )}
     >

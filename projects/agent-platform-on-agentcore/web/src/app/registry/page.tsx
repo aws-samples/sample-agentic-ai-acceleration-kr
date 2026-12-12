@@ -40,6 +40,7 @@ import {
 import { getCapabilities } from "@/lib/capabilities";
 import { RecordSearch } from "./components/RecordSearch";
 import {
+  deleteHarness,
   getHarness,
   harnessIdFromArn,
   type HarnessSummary,
@@ -171,6 +172,27 @@ export default function RegistryPage() {
     await Promise.all([load(), loadDrift()]);
   }, [load, loadDrift]);
 
+  const removeHarness = async (target: HarnessSummary) => {
+    if (
+      !window.confirm(
+        `하네스 ${target.harness_name}을 삭제합니다. 연결된 레지스트리 레코드는 사용 중단됩니다. 계속할까요?`
+      )
+    )
+      return;
+    try {
+      const { deprecated_records: deprecated } = await deleteHarness(target.harness_id);
+      toast.success(
+        deprecated.length > 0
+          ? `하네스를 삭제하고 레코드 ${deprecated.length}건을 사용 중단했습니다.`
+          : "하네스를 삭제했습니다."
+      );
+      setDetailOpen(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const openDetail = async (id: string) => {
     setDetailOpen(true);
     setDetail(null);
@@ -301,12 +323,13 @@ export default function RegistryPage() {
     <>
       <PageHeader
         icon={Library}
-        title="Registry"
+        title="레지스트리"
+        hint="사내 에이전트, MCP 서버, 스킬을 찾아 쓰고 등록합니다"
         meta={
           info?.name && (
-            <span className="truncate font-mono text-xs text-muted-foreground">
+            <Badge shape="tag" variant="secondary" className="truncate">
               {info.name}
-            </span>
+            </Badge>
           )
         }
         actions={
@@ -318,7 +341,7 @@ export default function RegistryPage() {
                 {registryEnabled && (
                   <Button size="sm" variant="outline" onClick={() => setShowDeployed(true)}>
                     <Cloud className="size-3.5" />
-                    Sync deployed
+                    배포 동기화
                     {unregistered > 0 && (
                       <Badge shape="count" variant="warning" className="ml-0.5">
                         {unregistered}
@@ -332,13 +355,13 @@ export default function RegistryPage() {
                 {!registryEnabled && (
                   <Button size="sm" variant="outline" onClick={() => setShowSkills(true)}>
                     <Sparkles className="size-3.5" />
-                    Skills
+                    스킬
                   </Button>
                 )}
                 {registryEnabled && (
                   <Button size="sm" onClick={() => setShowCreate(true)}>
                     <Plus className="size-3.5" />
-                    Register
+                    등록
                   </Button>
                 )}
               </>
@@ -389,7 +412,7 @@ export default function RegistryPage() {
               title="등록된 레코드가 없습니다"
               description={
                 isAdmin
-                  ? "우측 상단 Register 버튼으로 배포된 에이전트를 등록하세요."
+                  ? "우측 상단 등록 버튼으로 배포된 에이전트를 등록하세요."
                   : undefined
               }
             />
@@ -414,6 +437,8 @@ export default function RegistryPage() {
         onStatus={registryEnabled ? doStatus : async () => {}}
         onEdit={registryEnabled ? () => setShowEdit(true) : undefined}
         onDelete={registryEnabled ? setDeleteTarget : undefined}
+        onRecomposeHarness={(h) => router.push(`/harness?edit=${encodeURIComponent(h.harness_id)}`)}
+        onDeleteHarness={removeHarness}
         // Replacing a skill bundle drafts a new revision, so both the panel and
         // the grid behind it are stale until they are re-read.
         onRefresh={() => {
@@ -484,9 +509,7 @@ export default function RegistryPage() {
             <DialogHeader>
               <DialogTitle>레코드 삭제</DialogTitle>
               <DialogDescription>
-                &lsquo;{deleteTarget?.name}&rsquo; 레코드를 영구히 삭제합니다.
-                Deprecated 상태는 AWS에서 되돌릴 수 없으므로 삭제해도 복원할
-                내용이 없습니다.
+                &lsquo;{deleteTarget?.name}&rsquo; 레코드를 영구히 삭제합니다. 되돌릴 수 없습니다.
               </DialogDescription>
             </DialogHeader>
             {deleteError && (
