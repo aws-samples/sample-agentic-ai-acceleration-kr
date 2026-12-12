@@ -109,7 +109,39 @@ def model_arns_for(model_ids: List[str], region: str, account_id: str) -> List[s
     return arns
 
 
-def role_policy_document(model_arns: List[str], skills_bucket: str) -> Dict[str, Any]:
+def llm_endpoint_key_statements(region: str, account_id: str, project: str) -> List[Dict[str, Any]]:
+    """Read access to the API keys of the platform's LLM endpoints
+    (services/llm_endpoint_service.py), and to no other key in the token vault.
+
+    A harness on an endpoint fetches its key as the execution role when it calls
+    the model: GetResourceApiKey through the workload identity, then the Secrets
+    Manager secret AgentCore keeps the key in (AgentCore harness docs, "API key
+    credential provider"). Same statements as infra/modules/harness_role.
+    """
+    vault = f"arn:aws:bedrock-agentcore:{region}:{account_id}"
+    return [
+        {"Sid": "LlmEndpointApiKey", "Effect": "Allow", "Action": ["bedrock-agentcore:GetResourceApiKey"],
+         "Resource": [f"{vault}:token-vault/default",
+                      f"{vault}:token-vault/default/apikeycredentialprovider/{project}-llm-*",
+                      f"{vault}:workload-identity-directory/default",
+                      f"{vault}:workload-identity-directory/default/workload-identity/*"]},
+        # Only through AgentCore Identity: code running in the harness holds this
+        # role's credentials, and a direct GetSecretValue would hand it the key.
+        {"Sid": "LlmEndpointApiKeySecret", "Effect": "Allow", "Action": ["secretsmanager:GetSecretValue"],
+         "Resource": [f"arn:aws:secretsmanager:{region}:{account_id}:secret:"
+                      f"bedrock-agentcore-identity!default/apikey/{project}-llm-*"],
+         "Condition": {"ForAnyValue:StringEquals": {"aws:CalledVia": ["bedrock-agentcore.amazonaws.com"]}}},
+    ]
+
+
+def role_policy_document(
+    model_arns: List[str],
+    skills_bucket: str,
+    *,
+    region: str = "",
+    account_id: str = "",
+    project: str = "",
+) -> Dict[str, Any]:
     """infra/modules/harness_role/main.tf, statement for statement."""
     skills = [f"arn:aws:s3:::{skills_bucket}", f"arn:aws:s3:::{skills_bucket}/*"] if skills_bucket else []
     statements: List[Dict[str, Any]] = [
@@ -139,6 +171,8 @@ def role_policy_document(model_arns: List[str], skills_bucket: str) -> Dict[str,
     if skills:
         statements.append({"Sid": "SkillsBucketRead", "Effect": "Allow",
                            "Action": ["s3:GetObject", "s3:ListBucket"], "Resource": skills})
+    if region and account_id and project:
+        statements.extend(llm_endpoint_key_statements(region, account_id, project))
     # With a harness guardrail configured every model call carries it, and
     # Bedrock evaluates it as this role (same statement as the terraform module).
     guardrail = cfg.HARNESS_GUARDRAIL_ID
@@ -238,7 +272,10 @@ class TeamProvisioner:
 
     def _role_policy(self, team: TeamConfig) -> None:
         name = role_name(self._project, team.name)
-        doc = role_policy_document(model_arns_for(team.allowed_models, self._region, self._account), self._skills)
+        doc = role_policy_document(
+            model_arns_for(team.allowed_models, self._region, self._account), self._skills,
+            region=self._region, account_id=self._account, project=self._project,
+        )
         try:
             self._iam.put_role_policy(RoleName=name, PolicyName=f"{name}-policy", PolicyDocument=json.dumps(doc))
         except ClientError as exc:

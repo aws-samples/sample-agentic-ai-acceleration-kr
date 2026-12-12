@@ -124,6 +124,40 @@ data "aws_iam_policy_document" "harness_execution" {
     resources = ["*"]
   }
 
+  # A harness on an LLM endpoint (LiteLLM proxy, LLM gateway) fetches the
+  # endpoint's API key as this role when it calls the model: GetResourceApiKey
+  # through its workload identity, then the Secrets Manager secret AgentCore
+  # keeps the key in. Scoped to the keys the server registers
+  # (`<project>-llm-*`, services/llm_endpoint_service.py), not the whole vault.
+  # Mirrored for team roles in services/team_provisioner.py.
+  statement {
+    sid     = "LlmEndpointApiKey"
+    effect  = "Allow"
+    actions = ["bedrock-agentcore:GetResourceApiKey"]
+    resources = [
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default/apikeycredentialprovider/${var.project}-llm-*",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/*",
+    ]
+  }
+
+  # Only when AgentCore Identity reads it on the role's behalf: code running
+  # in the harness holds these credentials, and a direct GetSecretValue would
+  # hand it the key.
+  statement {
+    sid       = "LlmEndpointApiKeySecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:bedrock-agentcore-identity!default/apikey/${var.project}-llm-*"]
+
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "aws:CalledVia"
+      values   = ["bedrock-agentcore.amazonaws.com"]
+    }
+  }
+
   # The session APIs alone are not enough for the *built-in* browser tool. It
   # drives the session over a CDP WebSocket rather than the InvokeBrowser API, and
   # opening that socket is its own action — without it the tool starts a session

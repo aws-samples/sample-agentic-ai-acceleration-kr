@@ -1,10 +1,11 @@
 """Models for the AgentCore Managed Agent Harness."""
 import copy
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 
+from models.llm_endpoint import LlmEndpoint
 from models.registry import RegistryRecordSummary
 from models.skill import DiscoveredSkill
 from core import config as cfg
@@ -92,6 +93,57 @@ def harness_model_config(
     if guardrail:
         config.setdefault("additionalParams", {})["guardrailConfig"] = guardrail
     return config
+
+
+# Model blocks for a backend outside Bedrock. Key = `HarnessModelConfiguration`
+# member, value = the provider kind an LlmEndpoint records.
+ENDPOINT_MODEL_KEYS = {
+    "litellm": "liteLlmModelConfig",
+    "openai": "openAiModelConfig",
+}
+MODEL_PROVIDER_BEDROCK = "bedrock"
+
+
+def endpoint_model_block(
+    provider: str,
+    model_id: str,
+    api_base: str,
+    api_key_arn: str,
+    api_format: Optional[str] = None,
+    max_tokens: Optional[int] = None,
+) -> Dict[str, Any]:
+    """The `model` block for a harness that calls an LLM endpoint.
+
+    Same output cap as Bedrock (HARNESS_MAX_TOKENS), for the same reason: the
+    block is replaced wholesale and a provider default may be far lower. No
+    guardrail and no thinking parameters: `guardrailConfig` is a Bedrock
+    Converse argument, and `additionalParams` here go to the provider unchanged.
+    """
+    key = ENDPOINT_MODEL_KEYS.get(provider)
+    if key is None:
+        raise ValueError(f"Unknown model provider: {provider}")
+    config: Dict[str, Any] = {
+        "modelId": model_id,
+        "apiBase": api_base,
+        "apiKeyArn": api_key_arn,
+        "maxTokens": max_tokens or HARNESS_MAX_TOKENS,
+    }
+    if provider == "openai" and api_format:
+        config["apiFormat"] = api_format
+    return {key: config}
+
+
+def model_block_parts(model: Optional[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
+    """(provider kind, config) of a stored or returned `model` block.
+
+    `bedrock` with an empty config when the block is absent: a harness created
+    without one runs on the service default, which is a Bedrock model.
+    """
+    model = model or {}
+    for provider, key in ENDPOINT_MODEL_KEYS.items():
+        if model.get(key):
+            return provider, model[key]
+    return MODEL_PROVIDER_BEDROCK, model.get("bedrockModelConfig") or {}
 
 
 def guardrail_params() -> Optional[Dict[str, Any]]:
@@ -219,6 +271,9 @@ class ComposeHarnessRequest(BaseModel):
     description: Optional[str] = None
     system_prompt: Optional[str] = None
     model_id: Optional[str] = None
+    # A registered LLM endpoint (models.llm_endpoint) to call instead of
+    # Bedrock; `model_id` is then that endpoint's model id. Never a URL.
+    model_endpoint: Optional[str] = None
     # Registry records to compose in, by record id.
     mcp_record_ids: List[str] = []
     skill_record_ids: List[str] = []
@@ -263,6 +318,8 @@ class UpdateHarnessRequest(BaseModel):
     """
     system_prompt: Optional[str] = None
     model_id: Optional[str] = None
+    # Read together with `model_id`: the form sends both. Empty = Bedrock.
+    model_endpoint: Optional[str] = None
     mcp_record_ids: Optional[List[str]] = None
     skill_record_ids: Optional[List[str]] = None
     skill_bucket_uris: Optional[List[str]] = None
@@ -302,6 +359,10 @@ class HarnessSummary(BaseModel):
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     model_id: Optional[str] = None
+    # `bedrock`, or the kind of LLM endpoint the harness calls (`litellm`,
+    # `openai`) — and that endpoint's name, when it is one registered here.
+    model_provider: Optional[str] = None
+    model_endpoint: Optional[str] = None
     tools: Optional[List[Dict[str, Any]]] = None
     skills: Optional[List[Dict[str, Any]]] = None
     # --- GetHarness-only detail, for the edit form. None on a ListHarnesses row
@@ -357,3 +418,5 @@ class HarnessCatalog(BaseModel):
     builtin_tools: List[str]
     default_model_id: str
     configured: bool
+    # Registered model backends outside Bedrock (LiteLLM proxies, LLM gateways).
+    llm_endpoints: List[LlmEndpoint] = []

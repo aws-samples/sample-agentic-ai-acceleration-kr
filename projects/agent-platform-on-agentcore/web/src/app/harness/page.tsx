@@ -68,9 +68,16 @@ import {
   type ComposableRecord,
   type HarnessCatalog,
   type HarnessSummary,
+  type LlmEndpoint,
   type TruncationSettings,
 } from "@/lib/harness";
 import { compositionFromHarness } from "./harnessComposition.mjs";
+import {
+  EndpointModelFields,
+  ModelSourceToggle,
+  PROVIDER_LABELS,
+  type ModelSource,
+} from "./ModelBackend";
 import {
   listDeployedTargets,
   syncDeployedAgents,
@@ -503,6 +510,12 @@ export default function HarnessPage() {
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [modelId, setModelId] = useState("");
+  // Bedrock, or a registered LLM endpoint. The endpoint's model id is kept
+  // apart from the Bedrock pick so switching back and forth loses neither.
+  const [modelSource, setModelSource] = useState<ModelSource>("bedrock");
+  const [endpointName, setEndpointName] = useState("");
+  const [endpointModelId, setEndpointModelId] = useState("");
+  const [llmEndpoints, setLlmEndpoints] = useState<LlmEndpoint[]>([]);
   const [mcpIds, setMcpIds] = useState<string[]>([]);
   const [skillIds, setSkillIds] = useState<string[]>([]);
   // Bucket skills, selected by S3 uri: the registry-off skill picker (registry-on
@@ -573,6 +586,7 @@ export default function HarnessPage() {
         )
       );
       setModelId((prev) => prev || cat.default_model_id);
+      setLlmEndpoints(cat.llm_endpoints ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -593,6 +607,9 @@ export default function HarnessPage() {
     setDescription("");
     setSystemPrompt("");
     setModelId(catalog?.default_model_id ?? "");
+    setModelSource("bedrock");
+    setEndpointName("");
+    setEndpointModelId("");
     setMcpIds([]);
     setSkillIds([]);
     setSkillBucketUris([]);
@@ -632,7 +649,11 @@ export default function HarnessPage() {
       setName(detail.harness_name);
       setDescription("");
       setSystemPrompt(detail.system_prompt ?? "");
-      setModelId(detail.model_id ?? catalog.default_model_id);
+      const onEndpoint = !!detail.model_provider && detail.model_provider !== "bedrock";
+      setModelSource(onEndpoint ? "endpoint" : "bedrock");
+      setEndpointName(onEndpoint ? detail.model_endpoint ?? "" : "");
+      setEndpointModelId(onEndpoint ? detail.model_id ?? "" : "");
+      setModelId(onEndpoint ? catalog.default_model_id : detail.model_id ?? catalog.default_model_id);
       setMcpIds(composition.mcpIds);
       setSkillIds(composition.skillIds);
       setSkillBucketUris(composition.skillBucketUris);
@@ -663,6 +684,12 @@ export default function HarnessPage() {
   };
 
   const nameValid = editing ? true : HARNESS_NAME_PATTERN.test(name.trim());
+  const onEndpoint = modelSource === "endpoint";
+  const selectedEndpoint = llmEndpoints.find((e) => e.name === endpointName);
+  // What the request names: the endpoint's model with the endpoint, or Bedrock's.
+  const effectiveModelId = (onEndpoint ? endpointModelId : modelId).trim();
+  const modelValid = !onEndpoint || (!!selectedEndpoint && !!effectiveModelId);
+  const stepOneValid = nameValid && modelValid;
 
   const truncation: TruncationSettings = {
     strategy: truncationStrategy,
@@ -682,7 +709,8 @@ export default function HarnessPage() {
       // the model block is sent, and the cap lives inside that block.
       await updateHarness(editing.harness_id, {
         system_prompt: systemPrompt.trim(),
-        model_id: modelId.trim() || undefined,
+        model_id: effectiveModelId || undefined,
+        model_endpoint: onEndpoint ? endpointName : undefined,
         max_tokens: optionalInt(maxTokens),
         mcp_record_ids: mcpIds,
         skill_record_ids: skillIds,
@@ -734,7 +762,8 @@ export default function HarnessPage() {
         team: team || undefined,
         description: description.trim() || undefined,
         system_prompt: systemPrompt.trim() || undefined,
-        model_id: modelId.trim() || undefined,
+        model_id: effectiveModelId || undefined,
+        model_endpoint: onEndpoint ? endpointName : undefined,
         mcp_record_ids: mcpIds,
         skill_record_ids: skillIds,
         skill_bucket_uris: skillBucketUris,
@@ -1061,6 +1090,22 @@ export default function HarnessPage() {
                   )}
 
                   <div className="grid gap-2">
+                    <Label>모델 백엔드</Label>
+                    <ModelSourceToggle value={modelSource} onChange={setModelSource} />
+                  </div>
+
+                  {onEndpoint ? (
+                    <EndpointModelFields
+                      endpoints={llmEndpoints}
+                      endpointName={endpointName}
+                      onEndpointName={setEndpointName}
+                      modelId={endpointModelId}
+                      onModelId={setEndpointModelId}
+                      isAdmin={isAdmin}
+                      onEndpointsChanged={setLlmEndpoints}
+                    />
+                  ) : (
+                  <div className="grid gap-2">
                     <Label htmlFor="h-model">모델</Label>
                     <Select value={modelId} onValueChange={setModelId}>
                       <SelectTrigger id="h-model">
@@ -1083,6 +1128,7 @@ export default function HarnessPage() {
                       {modelId}
                     </p>
                   </div>
+                  )}
 
                   <div className="grid gap-2">
                     <Label htmlFor="h-prompt">시스템 프롬프트</Label>
@@ -1462,7 +1508,17 @@ export default function HarnessPage() {
                         )}
                       </ReviewRow>
                       <ReviewRow label="모델">
-                        {BEDROCK_MODELS.find((m) => m.id === modelId)?.label ?? (modelId || "—")}
+                        {onEndpoint ? (
+                          <>
+                            <span className="font-mono">{effectiveModelId || "—"}</span>
+                            <span className="mt-0.5 block text-xs text-muted-foreground">
+                              {endpointName}
+                              {selectedEndpoint ? ` · ${PROVIDER_LABELS[selectedEndpoint.provider]} · ${selectedEndpoint.api_base}` : ""}
+                            </span>
+                          </>
+                        ) : (
+                          BEDROCK_MODELS.find((m) => m.id === modelId)?.label ?? (modelId || "—")
+                        )}
                       </ReviewRow>
                       <ReviewRow label="시스템 프롬프트">
                         {systemPrompt.trim() ? (
@@ -1519,11 +1575,11 @@ export default function HarnessPage() {
                   </Button>
                 )}
                 {step < WIZARD_STEPS.length - 1 ? (
-                  <Button disabled={step === 0 && !nameValid} onClick={() => goTo(step + 1)}>
+                  <Button disabled={step === 0 && !stepOneValid} onClick={() => goTo(step + 1)}>
                     다음
                   </Button>
                 ) : (
-                  <Button disabled={saving || !nameValid} onClick={submit}>
+                  <Button disabled={saving || !stepOneValid} onClick={submit}>
                     {saving && <Loader2 className="size-4 animate-spin" />}
                     {saving
                       ? savingPhase ?? (editing ? "하네스를 수정하는 중…" : "하네스를 생성하는 중…")
