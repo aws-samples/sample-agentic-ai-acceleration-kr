@@ -204,8 +204,8 @@ export function EndpointModelFields({
           )}
           <p className="text-xs text-muted-foreground">
             {endpoint.provider === "litellm"
-              ? "openai/모델명처럼 공급자 접두사를 붙이며, Bedrock 가드레일은 적용되지 않습니다."
-              : "게이트웨이가 받는 모델 이름 그대로 적으며, Bedrock 가드레일은 적용되지 않습니다."}
+              ? "openai/모델명처럼 공급자 접두사를 붙이며, Bedrock 가드레일과 셸·파일 쓰기 도구는 쓸 수 없습니다."
+              : "게이트웨이가 받는 모델 이름 그대로 적으며, Bedrock 가드레일과 셸·파일 쓰기 도구는 쓸 수 없습니다."}
           </p>
         </div>
       )}

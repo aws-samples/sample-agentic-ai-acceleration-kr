@@ -9,7 +9,9 @@ What has to hold:
 - Bedrock-only settings (guardrail, preserved thinking, ALLOWED_MODELS, a team's
   model list) do not leak into an endpoint harness, and a non-admin is held to
   the models the endpoint lists;
-- team roles can read these keys and no other.
+- team roles can read these keys and no other;
+- an endpoint harness never gets the built-in `shell`, which could read the
+  key out of the harness process (models/harness.ENDPOINT_SAFE_BUILTINS).
 """
 import os
 import sys
@@ -20,8 +22,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.auth import AuthUser  # noqa: E402
 from models.harness import (  # noqa: E402
+    ENDPOINT_SAFE_BUILTINS,
     ComposeHarnessRequest,
     UpdateHarnessRequest,
+    allowed_tools_without_shell,
     endpoint_model_block,
     model_block_parts,
 )
@@ -44,6 +48,15 @@ class FakeControl:
         self.deleted = []
         self.harness_params = None
         self.update_params = None
+        # What GetHarness reports for the harness an update addresses.
+        self.stored = {"arn": "arn:h/h-1", "model": {"bedrockModelConfig": {"modelId": "m"}}, "allowedTools": ["*"],
+                       "tools": [{"type": "agentcore_browser", "name": "agentcore_browser"}]}
+        self.get_calls = 0
+        self.harness_tags = {}
+
+    def get_harness(self, harnessId):
+        self.get_calls += 1
+        return {"harness": dict(self.stored, harnessId=harnessId)}
 
     # credential providers
     def create_api_key_credential_provider(self, name, apiKey, tags):
@@ -63,7 +76,10 @@ class FakeControl:
         for arn, tags in self.providers.values():
             if arn == resourceArn:
                 return {"tags": tags}
-        return {"tags": {}}
+        return {"tags": dict(self.harness_tags.get(resourceArn, {}))}
+
+    def tag_resource(self, resourceArn, tags):
+        self.harness_tags.setdefault(resourceArn, {}).update(tags)
 
     def delete_api_key_credential_provider(self, name):
         self.deleted.append(name)
@@ -287,3 +303,227 @@ def test_team_roles_read_only_the_platform_keys():
     # Never a direct read: code inside the harness holds the same credentials.
     assert by_sid["LlmEndpointApiKeySecret"]["Condition"] == {
         "ForAnyValue:StringEquals": {"aws:CalledVia": ["bedrock-agentcore.amazonaws.com"]}}
+
+
+# ── no shell next to an endpoint key ───────────────────────────────────────
+SAFE = list(ENDPOINT_SAFE_BUILTINS)
+
+
+@pytest.mark.parametrize("allowed, names, expected", [
+    (None, ["gw"], SAFE + ["@gw"]),
+    ([], [], SAFE),
+    (["*"], ["gw", "agentcore_browser"], SAFE + ["@gw", "@agentcore_browser"]),
+    (["@builtin"], ["gw"], SAFE),
+    (["@builtin/*"], [], SAFE),
+    (["@builtin/shell", "read"], [], ["read"]),
+    (["sh*", "web_fetch"], [], ["web_fetch"]),
+    (["s*"], [], ["subagent"]),
+    # write/edit go too: they reach the harness's own site-packages.
+    (["write", "edit", "file_operations", "file_*", "read"], [], ["read"]),
+    (["@*"], ["gw"], SAFE + ["@gw"]),
+    (["@*/shell"], ["gw"], ["@gw/shell"]),
+    (["@?uiltin"], [], SAFE),
+    # Anything not exactly understood is dropped, not passed through.
+    (["SHELL", "Shell", "@Builtin", "@unknown", "@builtin/sh[e]ll"], ["gw"], None),
+    # The forms the platform writes pass through untouched.
+    (["@gw", "@gw/orders___*", "@*/sales___lookup", "read"], ["gw"],
+     ["@gw", "@gw/orders___*", "@*/sales___lookup", "read"]),
+    # A server glob keeps its tool part only for an exact gateway tool name.
+    (["@*/a___b c", "@*/x___*"], ["gw"], ["@gw/a___b c", "@gw/x___*"]),
+])
+def test_shell_is_rewritten_out_of_every_pattern(allowed, names, expected):
+    if expected is None:
+        with pytest.raises(ValueError):
+            allowed_tools_without_shell(allowed, names)
+        return
+    assert allowed_tools_without_shell(allowed, names) == expected
+
+
+def test_a_shell_only_selection_is_refused():
+    with pytest.raises(ValueError):
+        allowed_tools_without_shell(["shell"], ["gw"])
+
+
+def test_compose_on_an_endpoint_sends_an_explicit_list_without_shell(service, endpoints, control):
+    endpoints.create(endpoint_request())
+    service.compose_and_register(ComposeHarnessRequest(
+        name="writer", model_endpoint="corp-gw", model_id="openai/gpt-x",
+        builtin_tools=["agentcore_browser"]), caller=ADMIN)
+    allowed = control.harness_params["allowedTools"]
+    assert "shell" not in allowed and "*" not in allowed
+    assert "write" not in allowed and "edit" not in allowed
+    assert "@agentcore_browser" in allowed and "read" in allowed
+
+
+def test_compose_on_bedrock_keeps_the_harness_default(service, control):
+    service.compose_and_register(ComposeHarnessRequest(name="writer"), caller=ADMIN)
+    assert "allowedTools" not in control.harness_params
+
+
+def test_moving_onto_an_endpoint_takes_shell_off_the_stored_list(service, endpoints, control):
+    endpoints.create(endpoint_request())
+    service.update_harness("h-1", UpdateHarnessRequest(model_id="openai/gpt-x", model_endpoint="corp-gw"))
+    assert control.update_params["allowedTools"] == SAFE + ["@agentcore_browser"]
+
+
+def test_a_tool_edit_on_an_endpoint_harness_cannot_bring_shell_back(service, endpoints, control):
+    endpoints.create(endpoint_request())
+    control.stored["model"] = {"liteLlmModelConfig": {"modelId": "openai/gpt-x", "apiKeyArn": "k"}}
+    service.update_harness("h-1", UpdateHarnessRequest(allowed_tools=["*"]))
+    assert "shell" not in control.update_params["allowedTools"]
+    assert "*" not in control.update_params["allowedTools"]
+
+
+def test_a_tool_edit_on_a_bedrock_harness_is_left_alone(service, control):
+    service.update_harness("h-1", UpdateHarnessRequest(allowed_tools=["*"]))
+    assert control.update_params["allowedTools"] == ["*"]
+
+
+def test_a_prompt_edit_does_not_read_the_harness(service, control):
+    service.update_harness("h-1", UpdateHarnessRequest(system_prompt="hi"))
+    assert control.get_calls == 0 and "allowedTools" not in control.update_params
+
+
+# ── invoke time: a stored unsafe list is overridden per turn ──────────────
+def _stored(model, allowed, tools=()):
+    return {"status": "READY", "model": model, "allowedTools": allowed,
+            "tools": [{"type": "agentcore_gateway", "name": n} for n in tools]}
+
+
+LITELLM = {"liteLlmModelConfig": {"modelId": "openai/x", "apiKeyArn": "k", "apiBase": "https://g"}}
+
+
+def test_an_endpoint_harness_stored_with_shell_is_overridden():
+    from agents.harness_client import endpoint_tools_override
+    assert endpoint_tools_override(_stored(LITELLM, ["*"], ["gw"])) == SAFE + ["@gw"]
+    assert endpoint_tools_override(_stored(LITELLM, None)) == SAFE
+
+
+def test_a_safe_stored_list_and_bedrock_harnesses_need_no_override():
+    from agents.harness_client import endpoint_tools_override
+    assert endpoint_tools_override(_stored(LITELLM, SAFE + ["@gw"], ["gw"])) is None
+    assert endpoint_tools_override(_stored({"bedrockModelConfig": {"modelId": "m"}}, ["*"])) is None
+
+
+def test_the_turn_sends_the_override(monkeypatch):
+    import asyncio
+    from agents import harness_client as hc
+
+    hc._TOOL_OVERRIDES.clear()
+    hc._STORED_OVERRIDES.clear()
+
+    class Control:
+        def get_harness(self, harnessId):
+            return {"harness": _stored(LITELLM, ["*"])}
+
+    class AgentCore:
+        params = None
+
+        def invoke_harness(self, **params):
+            AgentCore.params = params
+            return {"stream": []}
+
+    client = hc.HarnessClient(harness_arn="arn:aws:bedrock-agentcore:us-east-1:1:harness/h-9", region_name="us-east-1")
+    client.control_client = Control()
+    client.agentcore_client = AgentCore()
+
+    async def drain():
+        async for _ in client.execute_stream(thread_id="t-1", values={"messages": [
+                {"id": "1", "type": "human", "content": "hi"}]}, config={}, actor_id="u"):
+            pass
+
+    asyncio.run(drain())
+    assert AgentCore.params["allowedTools"] == SAFE
+    assert "model" not in AgentCore.params
+
+
+def _client_with(control):
+    from agents import harness_client as hc
+    hc._TOOL_OVERRIDES.clear()
+    hc._HARNESS_READS.clear()
+    client = hc.HarnessClient(harness_arn="arn:aws:bedrock-agentcore:us-east-1:1:harness/h-8", region_name="us-east-1")
+    client.control_client = control
+    return client
+
+
+def test_an_unreadable_harness_runs_on_the_safe_builtins_only():
+    class Broken:
+        def get_harness(self, harnessId):
+            raise RuntimeError("throttled")
+    assert _client_with(Broken())._tools_override("arn:x/h-8", None) == SAFE
+
+
+def test_a_harness_mid_update_or_on_a_named_version_gets_the_safe_list():
+    class Control:
+        def __init__(self, status):
+            self.status = status
+
+        def list_tags_for_resource(self, resourceArn):
+            return {"tags": {}}
+
+        def get_harness(self, harnessId):
+            return {"harness": dict(_stored({"bedrockModelConfig": {"modelId": "m"}}, ["*"], ["gw"]), status=self.status)}
+    # The newest version is Bedrock, but what runs now may be an endpoint one.
+    assert _client_with(Control("UPDATING"))._tools_override("arn:x/h-8", None) == SAFE + ["@gw"]
+    assert _client_with(Control("READY"))._tools_override("arn:x/h-8", "v1") == SAFE + ["@gw"]
+    assert _client_with(Control("READY"))._tools_override("arn:x/h-8", None) is None
+
+
+# ── after a move back to Bedrock: sessions that held the key may live on ──
+def test_moving_off_an_endpoint_stamps_the_window(service, control, monkeypatch):
+    import time as _t
+    monkeypatch.setattr(hs.time, "time", lambda: 1000.0)
+    control.stored["model"] = LITELLM
+    control.stored["environment"] = {"agentCoreRuntimeEnvironment": {"lifecycleConfiguration": {"maxLifetime": 3600}}}
+    service.update_harness("h-1", UpdateHarnessRequest(model_id="global.anthropic.claude-sonnet-5", allowed_tools=["*"]))
+    assert control.harness_tags["arn:h/h-1"]["LlmEndpointUntil"] == "4600"
+    assert "shell" not in control.update_params["allowedTools"]
+
+
+def test_a_tool_edit_inside_the_window_stays_safe(service, control, monkeypatch):
+    monkeypatch.setattr(hs.time, "time", lambda: 1000.0)
+    control.harness_tags["arn:h/h-1"] = {"LlmEndpointUntil": "2000"}
+    service.update_harness("h-1", UpdateHarnessRequest(allowed_tools=["*"]))
+    assert "shell" not in control.update_params["allowedTools"]
+
+
+def test_a_tool_edit_after_the_window_is_left_alone(service, control, monkeypatch):
+    monkeypatch.setattr(hs.time, "time", lambda: 3000.0)
+    control.harness_tags["arn:h/h-1"] = {"LlmEndpointUntil": "2000"}
+    service.update_harness("h-1", UpdateHarnessRequest(allowed_tools=["*"]))
+    assert control.update_params["allowedTools"] == ["*"]
+
+
+def test_a_turn_inside_the_window_runs_on_the_safe_list():
+    import time as _t
+
+    class Control:
+        def __init__(self, until):
+            self.until = until
+
+        def list_tags_for_resource(self, resourceArn):
+            return {"tags": {"LlmEndpointUntil": str(self.until)}}
+
+        def get_harness(self, harnessId):
+            return {"harness": _stored({"bedrockModelConfig": {"modelId": "m"}}, ["*"])}
+    assert _client_with(Control(int(_t.time()) + 600))._tools_override("arn:x/h-8", None) == SAFE
+    assert _client_with(Control(int(_t.time()) - 600))._tools_override("arn:x/h-8", None) is None
+
+
+def test_unreadable_tags_run_the_turn_on_the_safe_list():
+    class Control:
+        def list_tags_for_resource(self, resourceArn):
+            raise RuntimeError("denied")
+
+        def get_harness(self, harnessId):
+            return {"harness": _stored({"bedrockModelConfig": {"modelId": "m"}}, ["*"])}
+    assert _client_with(Control())._tools_override("arn:x/h-8", None) == SAFE
+
+
+def test_the_real_control_client_can_be_built():
+    """conftest stubs _new_control_client; build the real one once so a missing
+    module-level name cannot hide behind the stub (it did: every turn fell back
+    to the safe list)."""
+    import boto3
+    from agents import harness_client as hc
+    assert boto3.client("bedrock-agentcore-control", region_name="us-east-1", config=hc._CONTROL_CONFIG)

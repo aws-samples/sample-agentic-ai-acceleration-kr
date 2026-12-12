@@ -36,8 +36,13 @@ from models.harness import (
     TOOL_GATEWAY,
     TOOL_REMOTE_MCP,
     TruncationSettings,
+    ENDPOINT_UNTIL_TAG,
+    MODEL_PROVIDER_BEDROCK,
     UpdateHarnessRequest,
+    allowed_tools_without_shell,
     endpoint_model_block,
+    endpoint_until,
+    session_max_lifetime,
     harness_model_config,
     model_block_parts,
 )
@@ -172,6 +177,11 @@ def _skill_sources(skills: Optional[List[Dict[str, Any]]]) -> Dict[str, Optional
             uris.append(uri)
         aws_paths.extend((skill.get("awsSkills") or {}).get("paths") or [])
     return {"skill_uris": uris, "aws_skill_paths": aws_paths}
+
+
+def _tool_names(tools: List[Dict[str, Any]]) -> List[str]:
+    """The `name` of each configured harness tool, what `@<name>` selects."""
+    return [t["name"] for t in tools if t.get("name")]
 
 
 def _endpoint_name(api_key_arn: Optional[str]) -> Optional[str]:
@@ -788,6 +798,9 @@ class HarnessService:
             params["tools"] = tools
         if skills:
             params["skills"] = skills
+        if req.model_endpoint:
+            # Never `shell` next to an endpoint's API key (ENDPOINT_SAFE_BUILTINS).
+            allowed_tools = allowed_tools_without_shell(allowed_tools, _tool_names(tools))
         if allowed_tools:
             params["allowedTools"] = allowed_tools
         if req.max_iterations:
@@ -854,6 +867,7 @@ class HarnessService:
             )
         if req.allowed_tools is not None:
             params["allowedTools"] = req.allowed_tools
+        self._keep_shell_off_endpoint(harness_id, req, params)
         if req.max_iterations:
             params["maxIterations"] = req.max_iterations
         if req.timeout_seconds:
@@ -863,6 +877,43 @@ class HarnessService:
 
         resp = self.control.update_harness(**params)
         return _to_harness_summary(resp.get("harness", {}))
+
+    def _keep_shell_off_endpoint(
+        self, harness_id: str, req: UpdateHarnessRequest, params: Dict[str, Any]
+    ) -> None:
+        """Rewrite `params["allowedTools"]` without unsafe built-ins when the
+        harness runs on an LLM endpoint after this update, or did so recently
+        enough that a session holding the key may still be alive
+        (ENDPOINT_SAFE_BUILTINS, ENDPOINT_UNTIL_TAG).
+
+        Every update that could reopen the path sends it: a move onto or off an
+        endpoint, and any change to the tools or the allow-list. The parts the
+        request leaves alone come from GetHarness, as does the provider when the
+        request does not name a model. A move off an endpoint stamps the tag.
+        """
+        to_endpoint = bool(req.model_id and req.model_endpoint)
+        to_bedrock = bool(req.model_id and not req.model_endpoint)
+        edits_tools = req.selects_tools or req.allowed_tools is not None
+        if not (to_endpoint or to_bedrock or edits_tools):
+            return
+        current: Dict[str, Any] = {}
+        if not to_endpoint or "tools" not in params or req.allowed_tools is None:
+            current = self.control.get_harness(harnessId=harness_id).get("harness") or {}
+        if not to_endpoint:
+            was_endpoint = model_block_parts(current.get("model"))[0] != MODEL_PROVIDER_BEDROCK
+            arn = current.get("arn") or ""
+            if was_endpoint and to_bedrock:
+                until = time.time() + session_max_lifetime(current)
+                self.control.tag_resource(resourceArn=arn, tags={ENDPOINT_UNTIL_TAG: str(int(until))})
+            elif not was_endpoint:
+                if not edits_tools:
+                    return
+                tags = self.control.list_tags_for_resource(resourceArn=arn).get("tags") or {}
+                if endpoint_until(tags) <= time.time():
+                    return
+        tools = params["tools"] if "tools" in params else current.get("tools") or []
+        allowed = req.allowed_tools if req.allowed_tools is not None else current.get("allowedTools")
+        params["allowedTools"] = allowed_tools_without_shell(allowed, _tool_names(tools))
 
     def _wait_ready(self, harness_id: str) -> HarnessSummary:
         """

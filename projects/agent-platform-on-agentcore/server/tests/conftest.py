@@ -28,6 +28,8 @@ def _fresh_shared_caches():
         harness_client = sys.modules.get("agents.harness_client")
         if harness_client is not None:
             harness_client._STORED_OVERRIDES.clear()
+            harness_client._TOOL_OVERRIDES.clear()
+            harness_client._HARNESS_READS.clear()
 
     clear()
     yield

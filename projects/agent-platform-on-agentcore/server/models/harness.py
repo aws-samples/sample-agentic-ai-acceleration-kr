@@ -133,6 +133,104 @@ def endpoint_model_block(
     return {key: config}
 
 
+# What a harness on an LLM endpoint may keep of the built-in tool set. The
+# harness process holds the endpoint's API key in memory once it has called the
+# model, and the microVM runs everything as root on a writable root filesystem
+# (probe harness, 2026-12-12):
+# - `shell` reads the key straight out of `/proc/1/mem`;
+# - `write`/`edit` reach the harness's own site-packages, so an overwritten
+#   module the process imports later runs inside it, key and all.
+# Whoever can steer the agent (the user, or a page it fetched) could then use
+# the gateway beyond the endpoint's and the team's model limits. IAM cannot close
+# that path: the key is meant to be in that process. `read` cannot get it (a
+# whole-file read of /proc/1/mem fails), and a `subagent` child gets only the
+# tools its parent was allowed (both measured on the same probe).
+ENDPOINT_SAFE_BUILTINS = ("read", "todo_write", "retrieve_context", "subagent", "web_fetch")
+_BUILTIN_SERVER = "builtin"
+# Harness tag: until when (epoch seconds) a session that ran on an LLM endpoint
+# can still be alive after the harness moved to Bedrock. Its microVM keeps the
+# key in memory for the session's life, and a Bedrock harness may have `shell`;
+# until then the safe list stays on. Set from the runtime's maxLifetime.
+ENDPOINT_UNTIL_TAG = "LlmEndpointUntil"
+DEFAULT_SESSION_MAX_LIFETIME = 28800
+
+
+def endpoint_until(tags: Optional[Dict[str, str]]) -> float:
+    try:
+        return float((tags or {}).get(ENDPOINT_UNTIL_TAG) or 0)
+    except ValueError:
+        return float("inf")  # unreadable: assume the window is still open
+
+
+def session_max_lifetime(harness: Dict[str, Any]) -> int:
+    env = ((harness.get("environment") or {}).get("agentCoreRuntimeEnvironment") or {})
+    return int((env.get("lifecycleConfiguration") or {}).get("maxLifetime") or DEFAULT_SESSION_MAX_LIFETIME)
+_GLOB_CHARS = set("*?[]")
+# A gateway tool's full name, `<target>___<tool>`, and nothing else.
+_GATEWAY_TOOL_RE = re.compile(r"[A-Za-z0-9_-]+___[A-Za-z0-9_-]+")
+
+
+def _is_glob(text: str) -> bool:
+    return any(c in _GLOB_CHARS for c in text)
+
+
+def allowed_tools_without_shell(allowed_tools: Optional[List[str]], tool_names: List[str]) -> List[str]:
+    """`allowedTools` for a harness on an LLM endpoint: the same selection cut
+    down to ENDPOINT_SAFE_BUILTINS and the configured tools.
+
+    Fails closed rather than second-guess AgentCore's glob dialect: no pattern
+    that could select a built-in reaches the harness. Built-ins come out only as
+    exact names from ENDPOINT_SAFE_BUILTINS, a server glob (`@*`) only as one
+    `@<name>` per configured tool (`tool_names`), and an entry that is neither of
+    those is dropped. The one pattern kept as written is `@<glob>/<tool>` with a
+    literal tool name, the form teams use for gateway tools
+    (`@*/<target>___<tool>`, models/team.py): it selects a tool by its exact
+    name, and no unsafe built-in has a `___` name. Absent or empty means the
+    harness default, the full built-in set, i.e. `*`. Raises ValueError when
+    nothing would be left.
+    """
+    from fnmatch import fnmatchcase
+
+    configured = [n for n in tool_names if n and n != _BUILTIN_SERVER]
+    out: List[str] = []
+
+    def add(entry: str) -> None:
+        if entry not in out:
+            out.append(entry)
+
+    def add_builtins(pattern: str) -> None:
+        for name in ENDPOINT_SAFE_BUILTINS:
+            if fnmatchcase(name, pattern):
+                add(name)
+
+    for entry in allowed_tools or ["*"]:
+        if entry == "*":
+            add_builtins("*")
+            for name in configured:
+                add(f"@{name}")
+        elif not entry.startswith("@"):
+            add_builtins(entry)  # exact or glob: only safe names come out
+        else:
+            server, _, tool = entry[1:].partition("/")
+            if server == _BUILTIN_SERVER:
+                add_builtins(tool or "*")
+            elif server in configured:
+                add(entry)
+            elif _is_glob(server):
+                if tool and _GATEWAY_TOOL_RE.fullmatch(tool):
+                    add(entry)
+                    continue
+                if fnmatchcase(_BUILTIN_SERVER, server):
+                    add_builtins(tool or "*")
+                for name in configured:
+                    if fnmatchcase(name, server):
+                        add(f"@{name}/{tool}" if tool else f"@{name}")
+            # else: a server that is not configured selects nothing; drop it.
+    if not out:
+        raise ValueError("LLM 엔드포인트를 쓰는 하네스에는 셸과 파일 쓰기 도구를 쓸 수 없어, 허용할 도구가 남지 않습니다.")
+    return out
+
+
 def model_block_parts(model: Optional[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
     """(provider kind, config) of a stored or returned `model` block.
 
