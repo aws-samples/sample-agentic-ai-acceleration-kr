@@ -1,13 +1,14 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Trash } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Plus, Trash } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  compareRateRows,
   formatUsdPer1m,
-  missingTiers,
+  modelFamilyLabel,
   rateCandidateNote,
   rateSourceLabel,
 } from "@/app/insights/insightsFormat.mjs";
@@ -23,7 +24,7 @@ import {
   type RateRow,
   type RepriceReport,
 } from "@/lib/insights";
-import { EmptyPlot, Plot, PlotCell } from "./charts";
+import { EmptyPlot, FoldBand, Plot, PlotCell } from "./charts";
 
 /**
  * The model rate card, as the admin fills it.
@@ -32,7 +33,7 @@ import { EmptyPlot, Plot, PlotCell } from "./charts";
  * committed table lacks is "가격 미등록" until the bill has shown the same value
  * on two consecutive days. That rule is right and it is slow. This widget is the
  * other half: what a source can state today — the bill after one clean day, the
- * Price List where it publishes — is offered as a candidate to accept, and what
+ * AWS Price List where it publishes ("AWS 공시 가격") — is offered as a candidate to accept, and what
  * no source can state is typed in. Either way the entry is dated, lands in the
  * same overlay the bill's learner writes to (so the bill can still correct it),
  * and every turn from its effective date is repriced before the request returns.
@@ -56,7 +57,6 @@ const TIER_LABEL: Record<string, string> = {
   long_cache_read: "장문맥 캐시 읽기",
   long_cache_write: "장문맥 캐시 쓰기",
 };
-const ROUTING_LABEL: Record<string, string> = { global: "global", regional: "regional" };
 
 type Draft = { usd: Record<string, string>; effectiveFrom: string };
 type State = "loading" | "ready" | "forbidden" | "error";
@@ -84,6 +84,9 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
   const [publishedCount, setPublishedCount] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [newRow, setNewRow] = useState<{ family: string; routing: string } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [newFamily, setNewFamily] = useState("");
+  const [showOthers, setShowOthers] = useState(false);
   // `global.` profile ids bill global-standard; `us.`/`eu.`/`apac.` and bare ids
   // bill the region's standard tariff, so a pre-registered row needs one of the two.
   const [newRouting, setNewRouting] = useState<"global" | "regional">("global");
@@ -93,19 +96,14 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
       const value = await fetchRateCard(days);
       setData(value);
       setState("ready");
-      // Rows still missing a tier open with their inputs ready; the rest closed.
+      // A row opens for editing only when the admin asks; a draft whose row is
+      // gone is dropped. Rows missing a tier say so and offer the button instead
+      // of standing open with empty inputs, which read as a broken table.
       setDrafts((current) => {
         const next: Record<string, Draft> = {};
         for (const row of value.rows) {
           const key = rowKey(row);
-          if (current[key]) {
-            next[key] = current[key];
-          } else if (!row.complete) {
-            next[key] = {
-              usd: {},
-              effectiveFrom: row.unpriced_since ?? value.window.end_date,
-            };
-          }
+          if (current[key]) next[key] = current[key];
         }
         return next;
       });
@@ -175,7 +173,7 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
       const result = await fetchPublishedRates();
       setPublished(result.candidates);
       setPublishedCount(result.published);
-    }, "Price List 조회");
+    }, "AWS 공시 가격 확인");
 
   const saveDraft = (row: { family: string; routing: string }) => {
     const draft = drafts[rowKey(row)];
@@ -191,9 +189,8 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
       setMessage("입력한 가격이 없습니다.");
       return;
     }
-    // The draft is dropped before the save so the reload after it decides afresh:
-    // a row still missing a tier reopens with empty inputs, a complete one closes.
-    // On failure the draft comes back untouched.
+    // The draft is dropped before the save so the row closes on success; on
+    // failure it comes back untouched.
     setDrafts((current) => {
       const next = { ...current };
       delete next[rowKey(row)];
@@ -239,262 +236,317 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
     );
   }
 
-  // One tier's cell: the figure (click to change it), or an input while the
-  // row is being edited and this tier is missing or already being typed into.
-  const tierCell = (row: RateRow, tier: string) => {
-    const key = rowKey(row);
-    const draft = drafts[key];
-    const editing = Boolean(draft);
+  const today = data.window.end_date;
+  const closeDraft = (key: string) => {
+    setDrafts((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    if (newRow && rowKey(newRow) === key) setNewRow(null);
+  };
+
+  const openNewRow = () => {
+    const family = newFamily.trim().toLowerCase();
+    if (!family) return;
+    const pending = { family, routing: newRouting };
+    setNewRow(pending);
+    setDraft(rowKey(pending), { effectiveFrom: today });
+    setNewFamily("");
+    setAdding(false);
+  };
+
+  // A figure, plain. Where it came from is one hover away: under every number
+  // it was a second line that repeated the same source down the whole table.
+  const figure = (row: RateRow, tier: string) => {
     const cell = row.tiers[tier];
-    const open = editing && (missingTiers(row).includes(tier) || draft.usd[tier] !== undefined);
+    if (!cell) return <span className="text-muted-foreground">—</span>;
+    const from = cell.effective_from ? ` · ${cell.effective_from}부터` : "";
     return (
-      <td key={tier} className="px-2 py-1.5 text-right tabular-nums">
-        {cell && !open ? (
-          <button
-            type="button"
-            className="text-right hover:underline"
-            title="새 가격을 입력합니다"
-            onClick={() => setDraft(key, { tier, value: cell.usd_per_1m })}
-          >
-            <div>{formatUsdPer1m(cell.usd_per_1m)}</div>
-            <div className="text-xxs text-muted-foreground">
-              {rateSourceLabel(cell.source)}
-              {cell.effective_from ? ` · ${cell.effective_from}` : ""}
-            </div>
-          </button>
-        ) : (
-          <Input
-            inputMode="decimal"
-            placeholder={cell ? cell.usd_per_1m : "—"}
-            className="h-7 w-24 text-right text-xs"
-            value={draft?.usd[tier] ?? ""}
-            disabled={busy}
-            onChange={(event) => setDraft(key, { tier, value: event.target.value })}
-          />
-        )}
-      </td>
+      <span title={`${rateSourceLabel(cell.source)}${from}`}>{formatUsdPer1m(cell.usd_per_1m)}</span>
     );
   };
 
-  const rows: RateRow[] = [...data.rows];
-  if (newRow) {
-    rows.push({
-      family: newRow.family,
-      routing: newRow.routing,
-      models: [],
-      turns: 0,
-      unpriced_turns: 0,
-      unpriced_since: null,
-      tiers: { input: null, output: null, cache_read: null, cache_write: null },
-      complete: false,
-    });
-  }
+  // The editor opens under its row: every tier with a labelled input whose
+  // placeholder is the price in force, so only what is typed is saved.
+  const editor = (row: RateRow, tiers: readonly string[]) => {
+    const key = rowKey(row);
+    const draft = drafts[key];
+    return (
+      <tr className="border-b border-border/50 bg-muted/30">
+        <td colSpan={TIERS.length + 2} className="px-2 py-2.5">
+          <div className="flex flex-wrap items-end gap-3">
+            {tiers.map((tier) => (
+              <label key={tier} className="flex flex-col gap-1 text-xxs text-muted-foreground">
+                {TIER_LABEL[tier]}
+                <Input
+                  inputMode="decimal"
+                  placeholder={row.tiers[tier]?.usd_per_1m ?? "0.00"}
+                  className="h-7 w-24 text-right text-xs"
+                  value={draft?.usd[tier] ?? ""}
+                  disabled={busy}
+                  onChange={(event) => setDraft(key, { tier, value: event.target.value })}
+                />
+              </label>
+            ))}
+            <label className="flex flex-col gap-1 text-xxs text-muted-foreground">
+              적용 시작일
+              <Input
+                type="date"
+                className="h-7 w-36 text-xs"
+                value={draft?.effectiveFrom ?? today}
+                max={today}
+                disabled={busy}
+                onChange={(event) => setDraft(key, { effectiveFrom: event.target.value })}
+              />
+            </label>
+            <div className="ml-auto flex gap-1">
+              <Button size="sm" className="h-7 px-3 text-xs" disabled={busy} onClick={() => saveDraft(row)}>
+                저장
+              </Button>
+              <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={busy} onClick={() => closeDraft(key)}>
+                취소
+              </Button>
+            </div>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  const renderRow = (row: RateRow) => {
+    const key = rowKey(row);
+    const editing = Boolean(drafts[key]);
+    // The server sends the long tiers only for a family that has a long card
+    // (or already carries a long figure).
+    const longCard = LONG_TIERS.some((tier) => tier in row.tiers);
+    const name = modelFamilyLabel(row.family);
+    return (
+      <Fragment key={key}>
+        <tr className={longCard ? "" : "border-b border-border/50"}>
+          <td className="px-2 py-2">
+            <div className="flex items-baseline gap-1.5">
+              <span className="font-medium">{name}</span>
+              {row.routing === "regional" && (
+                <span className="text-xxs text-muted-foreground" title="us.·eu.·apac. 프로필이나 리전 ID로 호출한 요금입니다">
+                  리전 요금
+                </span>
+              )}
+            </div>
+            {name !== row.family && (
+              <div className="font-mono text-xxs text-muted-foreground" title={row.models.join("\n") || undefined}>
+                {row.family}
+              </div>
+            )}
+            {row.unpriced_turns > 0 ? (
+              <div className="text-xxs text-warning">
+                가격이 없어 비용을 못 매긴 대화 {row.unpriced_turns.toLocaleString("ko-KR")}턴
+                {row.unpriced_since ? ` (${row.unpriced_since}부터)` : ""}
+              </div>
+            ) : (
+              !row.complete && <div className="text-xxs text-warning">비어 있는 가격이 있습니다</div>
+            )}
+          </td>
+          {TIERS.map((tier) => (
+            <td key={tier} className="px-2 py-2 text-right tabular-nums">
+              {figure(row, tier)}
+            </td>
+          ))}
+          <td className="px-2 py-2 text-right">
+            {!editing && (
+              <Button
+                size="sm"
+                variant={row.complete ? "ghost" : "outline"}
+                className="h-7 text-xs"
+                disabled={busy}
+                onClick={() => setDraft(key, { effectiveFrom: row.unpriced_since ?? today })}
+              >
+                {row.complete ? "수정" : "가격 입력"}
+              </Button>
+            )}
+          </td>
+        </tr>
+        {longCard && (
+          <tr className="border-b border-border/50 text-muted-foreground">
+            <td className="px-2 pb-2 pl-4 text-xxs">
+              {`프롬프트 ${((row.long_context_threshold ?? 0) / 1000).toLocaleString("ko-KR")}K 토큰 초과 시`}
+            </td>
+            {LONG_TIERS.map((tier) => (
+              <td key={tier} className="px-2 pb-2 text-right tabular-nums">
+                {figure(row, tier)}
+              </td>
+            ))}
+            <td />
+          </tr>
+        )}
+        {editing && editor(row, longCard ? ALL_TIERS : TIERS)}
+      </Fragment>
+    );
+  };
+
+  const pending: RateRow[] = newRow
+    ? [{
+        family: newRow.family,
+        routing: newRow.routing,
+        models: [],
+        turns: 0,
+        unpriced_turns: 0,
+        unpriced_since: null,
+        tiers: { input: null, output: null, cache_read: null, cache_write: null },
+        complete: false,
+        in_use: true,
+      }]
+    : [];
+  // Models this stack offers or ran come first; the rest of the card is folded
+  // under one row so a model can be checked before anyone switches to it.
+  const inUse = [...data.rows.filter((row) => row.in_use !== false).sort(compareRateRows), ...pending];
+  const others = data.rows.filter((row) => row.in_use === false).sort(compareRateRows);
+  const OthersChevron = showOthers ? ChevronDown : ChevronRight;
 
   return (
     <>
       <PlotCell>
         <Plot
-          title={`모델 토큰 가격 · 가격표 ${data.version}`}
-          hint="1M 토큰당 가격입니다. 빈 칸은 받아오거나 직접 입력하고, 저장하면 유효 시작일부터 비용이 다시 계산됩니다."
+          title="1M 토큰당 가격 (USD)"
+          hint="값을 바꾸면 적용 시작일 이후 대화의 비용이 다시 계산됩니다."
           actions={
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => void fetchPublished()}>
-              <Download className="mr-1 size-3.5" />
-              Price List 받아오기
-            </Button>
+            <div className="flex gap-1.5">
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => setAdding((value) => !value)}>
+                <Plus className="mr-1 size-3.5" />
+                모델 추가
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                title="AWS Price List에 게시된 Bedrock 가격을 읽어 지금 값과 비교합니다"
+                onClick={() => void fetchPublished()}
+              >
+                <Download className="mr-1 size-3.5" />
+                AWS 공시 가격 확인
+              </Button>
+            </div>
           }
         >
           {(notice || message || publishedCount !== null) && (
             <div className="mb-2 space-y-1 text-xxs">
               {notice && <p className="text-muted-foreground">{notice}</p>}
-              {publishedCount !== null && (
-                <p className="text-muted-foreground">
-                  Price List 게시 행 {publishedCount}개
-                  {published && published.length === 0 ? " · 가격표에 없거나 다른 값은 없습니다" : ""}
-                </p>
+              {publishedCount !== null && published && published.length === 0 && (
+                <p className="text-muted-foreground">AWS 공시 가격 {publishedCount}개가 모두 지금 값과 같습니다.</p>
               )}
               {message && <p className="text-destructive">{message}</p>}
             </div>
           )}
-          {rows.length === 0 ? (
-            <EmptyPlot label="이 기간에 실행된 모델이 없습니다." />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-border text-muted-foreground">
-                    <th className="px-2 py-1 text-left font-medium">모델</th>
-                    <th className="px-2 py-1 text-left font-medium">라우팅</th>
-                    {TIERS.map((tier) => (
-                      <th key={tier} className="px-2 py-1 text-right font-medium">
-                        {TIER_LABEL[tier]} $/1M
-                      </th>
-                    ))}
-                    <th className="whitespace-nowrap px-2 py-1 text-left font-medium">유효 시작일</th>
-                    <th className="px-2 py-1 text-right font-medium" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const key = rowKey(row);
-                    const draft = drafts[key];
-                    const editing = Boolean(draft);
-                    // The server sends the long tiers only for a family that has
-                    // a long card (or already carries a long figure).
-                    const longCard = LONG_TIERS.some((tier) => tier in row.tiers);
-                    return (
-                      <Fragment key={key}>
-                      <tr className={`align-top ${longCard ? "" : "border-b border-border/50 last:border-0"}`}>
-                        <td className="px-2 py-1.5">
-                          <div className="font-mono text-xxs">{row.family}</div>
-                          {row.models.length > 0 && (
-                            <div className="text-xxs text-muted-foreground">{row.models.join(", ")}</div>
-                          )}
-                          {row.unpriced_turns > 0 && (
-                            <div className="text-xxs text-warning">
-                              가격 미등록 {row.unpriced_turns.toLocaleString("ko-KR")}턴
-                              {row.unpriced_since ? ` · ${row.unpriced_since} 부터` : ""}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-2 py-1.5">{ROUTING_LABEL[row.routing] ?? row.routing}</td>
-                        {TIERS.map((tier) => tierCell(row, tier))}
-                        <td className="px-2 py-1.5">
-                          {editing ? (
-                            <Input
-                              type="date"
-                              className="h-7 w-36 text-xs"
-                              value={draft.effectiveFrom}
-                              max={data.window.end_date}
-                              disabled={busy}
-                              onChange={(event) => setDraft(key, { effectiveFrom: event.target.value })}
-                            />
-                          ) : (
-                            <span className="text-xxs text-muted-foreground">—</span>
-                          )}
-                        </td>
-                        <td className="px-2 py-1.5 text-right">
-                          {editing ? (
-                            <div className="flex justify-end gap-1">
-                              <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy} onClick={() => saveDraft(row)}>
-                                저장
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7"
-                                disabled={busy}
-                                onClick={() => {
-                                  setDrafts((current) => {
-                                    const next = { ...current };
-                                    delete next[key];
-                                    return next;
-                                  });
-                                  if (newRow && rowKey(newRow) === key) setNewRow(null);
-                                }}
-                              >
-                                취소
-                              </Button>
-                            </div>
-                          ) : (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7"
-                              disabled={busy}
-                              onClick={() => setDraft(key, { effectiveFrom: data.window.end_date })}
-                            >
-                              직접 입력
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                      {longCard && (
-                        <tr className="border-b border-border/50 align-top last:border-0">
-                          <td className="px-2 pb-1.5 text-xxs text-muted-foreground" colSpan={2}>
-                            {`└ 프롬프트 ${((row.long_context_threshold ?? 0) / 1000).toLocaleString("ko-KR")}K 초과 호출`}
-                          </td>
-                          {LONG_TIERS.map((tier) => tierCell(row, tier))}
-                          <td colSpan={2} />
-                        </tr>
-                      )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {!newRow && (
-                <div className="mt-2 flex items-center gap-2 text-xxs text-muted-foreground">
-                  <span>아직 실행하지 않은 모델의 가격을 미리 등록:</span>
-                  <Input
-                    placeholder="claude-opus-5-5"
-                    className="h-7 w-44 font-mono text-xxs"
-                    disabled={busy}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
-                      const family = (event.target as HTMLInputElement).value.trim().toLowerCase();
-                      if (!family) return;
-                      const pending = { family, routing: newRouting };
-                      setNewRow(pending);
-                      setDraft(rowKey(pending), { effectiveFrom: data.window.end_date });
-                      (event.target as HTMLInputElement).value = "";
-                    }}
-                  />
-                  <select
-                    className="h-7 rounded-md border border-input bg-card py-0 pl-2 pr-7 text-xxs shadow-xs"
-                    value={newRouting}
-                    disabled={busy}
-                    onChange={(event) => setNewRouting(event.target.value as "global" | "regional")}
-                  >
-                    <option value="global">global</option>
-                    <option value="regional">regional (us.·eu.·apac.)</option>
-                  </select>
-                  <span>Enter 로 행을 엽니다</span>
-                </div>
-              )}
+          {adding && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 p-2">
+              <Input
+                autoFocus
+                placeholder="모델 ID (예: claude-opus-5-5)"
+                className="h-7 w-56 font-mono text-xs"
+                value={newFamily}
+                disabled={busy}
+                onChange={(event) => setNewFamily(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") openNewRow();
+                }}
+              />
+              <select
+                className="h-7 rounded-md border border-input bg-card py-0 pl-2 pr-7 text-xs shadow-xs"
+                value={newRouting}
+                disabled={busy}
+                onChange={(event) => setNewRouting(event.target.value as "global" | "regional")}
+              >
+                <option value="global">global 요금</option>
+                <option value="regional">리전 요금 (us.·eu.·apac.)</option>
+              </select>
+              <Button size="sm" className="h-7 text-xs" disabled={busy || !newFamily.trim()} onClick={openNewRow}>
+                가격 입력
+              </Button>
             </div>
           )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-border text-muted-foreground">
+                  <th className="px-2 py-1.5 text-left font-medium">모델</th>
+                  {TIERS.map((tier) => (
+                    <th key={tier} className="px-2 py-1.5 text-right font-medium">
+                      {TIER_LABEL[tier]}
+                    </th>
+                  ))}
+                  <th className="w-24 px-2 py-1.5" />
+                </tr>
+              </thead>
+              <tbody>
+                {inUse.length === 0 && (
+                  <tr>
+                    <td colSpan={TIERS.length + 2} className="px-2 py-6 text-center text-muted-foreground">
+                      이 스택에서 쓰는 모델이 없습니다.
+                    </td>
+                  </tr>
+                )}
+                {inUse.map(renderRow)}
+                {others.length > 0 && (
+                  <tr>
+                    <td colSpan={TIERS.length + 2} className="px-0 pt-2">
+                      <button
+                        type="button"
+                        className="flex items-center gap-1 px-2 py-1 text-xxs text-muted-foreground hover:text-foreground"
+                        onClick={() => setShowOthers((value) => !value)}
+                      >
+                        <OthersChevron className="size-3.5" />
+                        이 스택에서 쓰지 않는 모델 {others.length}개
+                      </button>
+                    </td>
+                  </tr>
+                )}
+                {showOthers && others.map(renderRow)}
+              </tbody>
+            </table>
+          </div>
         </Plot>
       </PlotCell>
 
       {candidates.length > 0 && (
         <PlotCell>
           <Plot
-            title="받아올 수 있는 가격"
-            hint="AWS 청구서에 하루라도 정확히 나눠진 가격과 Price List 게시값 중 가격표에 없거나 다른 것입니다. 등록하면 그 유효 시작일부터 반영됩니다. 자동 학습은 이틀 연속 관측을 기다리므로, 하루 관측만 있는 값은 사람이 확인하고 등록합니다."
+            title="확인할 가격 차이"
+            hint="AWS 청구서나 공시 가격이 지금 값과 다른 항목입니다."
             actions={
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void accept(candidates)}>
-                모두 등록
+                모두 적용
               </Button>
             }
           >
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border text-muted-foreground">
-                  <th className="px-2 py-1 text-left font-medium">모델</th>
-                  <th className="px-2 py-1 text-left font-medium">라우팅</th>
-                  <th className="px-2 py-1 text-left font-medium">tier</th>
-                  <th className="px-2 py-1 text-right font-medium">받아온 값 $/1M</th>
-                  <th className="px-2 py-1 text-right font-medium">현재 가격표</th>
-                  <th className="px-2 py-1 text-left font-medium">근거</th>
-                  <th className="px-2 py-1 text-left font-medium">유효 시작일</th>
-                  <th className="px-2 py-1" />
+                  <th className="px-2 py-1.5 text-left font-medium">모델</th>
+                  <th className="px-2 py-1.5 text-left font-medium">항목</th>
+                  <th className="px-2 py-1.5 text-right font-medium">지금</th>
+                  <th className="px-2 py-1.5 text-right font-medium">새 값</th>
+                  <th className="px-2 py-1.5 text-left font-medium">근거</th>
+                  <th className="px-2 py-1.5 text-left font-medium">적용 시작일</th>
+                  <th className="px-2 py-1.5" />
                 </tr>
               </thead>
               <tbody>
                 {candidates.map((c) => (
                   <tr key={candidateKey(c)} className="border-b border-border/50 last:border-0">
-                    <td className="px-2 py-1 font-mono text-xxs">{c.family}</td>
-                    <td className="px-2 py-1">{c.routing}</td>
-                    <td className="px-2 py-1">{TIER_LABEL[c.tier] ?? c.tier}</td>
-                    <td className="px-2 py-1 text-right tabular-nums">{formatUsdPer1m(c.usd_per_1m)}</td>
-                    <td className="px-2 py-1 text-right tabular-nums text-muted-foreground">
+                    <td className="px-2 py-1.5">
+                      {modelFamilyLabel(c.family)}
+                      {c.routing === "regional" && <span className="ml-1 text-xxs text-muted-foreground">리전 요금</span>}
+                    </td>
+                    <td className="px-2 py-1.5">{TIER_LABEL[c.tier] ?? c.tier}</td>
+                    <td className="px-2 py-1.5 text-right tabular-nums text-muted-foreground">
                       {c.current_usd_per_1m ? formatUsdPer1m(c.current_usd_per_1m) : "—"}
                     </td>
-                    <td className="px-2 py-1 text-muted-foreground">{rateCandidateNote(c)}</td>
-                    <td className="px-2 py-1 tabular-nums">{c.effective_from ?? data.window.end_date}</td>
-                    <td className="px-2 py-1 text-right">
-                      <Button size="sm" variant="ghost" className="h-7" disabled={busy} onClick={() => void accept([c])}>
-                        등록
+                    <td className="px-2 py-1.5 text-right font-medium tabular-nums">{formatUsdPer1m(c.usd_per_1m)}</td>
+                    <td className="px-2 py-1.5 text-muted-foreground">{rateCandidateNote(c)}</td>
+                    <td className="px-2 py-1.5 tabular-nums">{c.effective_from ?? today}</td>
+                    <td className="px-2 py-1.5 text-right">
+                      <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={busy} onClick={() => void accept([c])}>
+                        적용
                       </Button>
                     </td>
                   </tr>
@@ -506,54 +558,55 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
       )}
 
       {data.entries.length > 0 && (
-        <PlotCell>
-          <Plot
-            title="등록된 가격"
-            hint="가격표 위에 날짜별로 얹힌 항목입니다. 지우면 그 항목이 매긴 턴의 비용이 다시 비고, 다른 가격이 있으면 그 값으로 계산됩니다."
-          >
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th className="px-2 py-1 text-left font-medium">모델</th>
-                  <th className="px-2 py-1 text-left font-medium">라우팅</th>
-                  <th className="px-2 py-1 text-left font-medium">tier</th>
-                  <th className="px-2 py-1 text-left font-medium">유효 시작일</th>
-                  <th className="px-2 py-1 text-right font-medium">$/1M</th>
-                  <th className="px-2 py-1 text-left font-medium">출처</th>
-                  <th className="px-2 py-1 text-left font-medium">등록 시각</th>
-                  <th className="px-2 py-1" />
+        <FoldBand
+          title="변경 이력"
+          summary={`${data.entries.length}건`}
+          hint="지우면 그 값으로 매긴 대화 비용이 이전 가격으로 다시 계산됩니다."
+          defaultOpen={false}
+        >
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-border text-muted-foreground">
+                <th className="px-2 py-1.5 text-left font-medium">모델</th>
+                <th className="px-2 py-1.5 text-left font-medium">항목</th>
+                <th className="px-2 py-1.5 text-right font-medium">가격</th>
+                <th className="px-2 py-1.5 text-left font-medium">출처</th>
+                <th className="px-2 py-1.5 text-left font-medium">적용 시작일</th>
+                <th className="px-2 py-1.5 text-left font-medium">등록 시각</th>
+                <th className="px-2 py-1.5" />
+              </tr>
+            </thead>
+            <tbody>
+              {data.entries.map((entry) => (
+                <tr key={entry.key} className="border-b border-border/50 last:border-0">
+                  <td className="px-2 py-1.5">
+                    {modelFamilyLabel(entry.family)}
+                    {entry.routing === "regional" && <span className="ml-1 text-xxs text-muted-foreground">리전 요금</span>}
+                  </td>
+                  <td className="px-2 py-1.5">{TIER_LABEL[entry.tier] ?? entry.tier}</td>
+                  <td className="px-2 py-1.5 text-right tabular-nums">{formatUsdPer1m(entry.usd_per_1m)}</td>
+                  <td className="px-2 py-1.5 text-muted-foreground">{rateSourceLabel(entry.source)}</td>
+                  <td className="px-2 py-1.5 tabular-nums">{entry.effective_from}</td>
+                  <td className="px-2 py-1.5 tabular-nums text-muted-foreground">
+                    {entry.registered_at ? entry.registered_at.slice(0, 16).replace("T", " ") : "—"}
+                  </td>
+                  <td className="px-2 py-1.5 text-right">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 text-destructive"
+                      disabled={busy}
+                      title="이 항목을 지우고 해당 대화의 비용을 다시 계산합니다"
+                      onClick={() => void run(() => deleteRate(entry.key), "가격 삭제")}
+                    >
+                      <Trash className="size-3.5" />
+                    </Button>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {data.entries.map((entry) => (
-                  <tr key={entry.key} className="border-b border-border/50 last:border-0">
-                    <td className="px-2 py-1 font-mono text-xxs">{entry.family}</td>
-                    <td className="px-2 py-1">{entry.routing}</td>
-                    <td className="px-2 py-1">{TIER_LABEL[entry.tier] ?? entry.tier}</td>
-                    <td className="px-2 py-1 tabular-nums">{entry.effective_from}</td>
-                    <td className="px-2 py-1 text-right tabular-nums">{formatUsdPer1m(entry.usd_per_1m)}</td>
-                    <td className="px-2 py-1 text-muted-foreground">{rateSourceLabel(entry.source)}</td>
-                    <td className="px-2 py-1 tabular-nums text-muted-foreground">
-                      {entry.registered_at ? entry.registered_at.slice(0, 16).replace("T", " ") : "—"}
-                    </td>
-                    <td className="px-2 py-1 text-right">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 text-destructive"
-                        disabled={busy}
-                        title="이 항목을 지우고 해당 턴을 다시 계산합니다"
-                        onClick={() => void run(() => deleteRate(entry.key), "가격 삭제")}
-                      >
-                        <Trash className="size-3.5" />
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Plot>
-        </PlotCell>
+              ))}
+            </tbody>
+          </table>
+        </FoldBand>
       )}
     </>
   );

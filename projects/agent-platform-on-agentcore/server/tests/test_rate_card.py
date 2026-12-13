@@ -122,9 +122,11 @@ def test_overview_shows_the_offered_models_before_their_first_turn():
     view = svc.overview("2026-09-01", TODAY)
 
     by_key = {(row["family"], row["routing"]): row for row in view["rows"]}
-    assert set(by_key) == {
+    assert {key for key, row in by_key.items() if row["in_use"]} == {
         ("claude-haiku-5-5", "global"), ("claude-opus-5-5", "global"), ("claude-sonnet-5-5", "regional"),
+        ("gpt-5.6-sol", "global"),
     }
+    assert by_key[("gpt-5.6-sol", "global")]["tiers"]["output"]["usd_per_1m"] == "30.00"
     opus = by_key[("claude-opus-5-5", "global")]
     assert opus["turns"] == 0 and opus["models"] == [] and opus["complete"] is True
     assert opus["tiers"]["input"]["source"] == f"card:{RATE_CARD_VERSION}"
@@ -367,3 +369,62 @@ def test_fetch_route_reports_an_unreachable_price_list_as_503(monkeypatch):
     with pytest.raises(HTTPException) as excinfo:
         insights.fetch_published_rates(user=_admin())
     assert excinfo.value.status_code == 503
+
+
+def test_overview_lists_the_newest_models_apart_from_the_models_in_use():
+    """The newest family of each line shows, so a model can be checked before it
+    is offered; the ones this stack neither offers nor ran are marked not in use."""
+    from data.model_rates import resolve_rate
+    repo = Repo()
+    usage = UsageService(repo)
+    svc = RateCardService(usage=usage, pricing=NoPricing(), offered_models=["global.anthropic.claude-opus-5-5"])
+
+    view = svc.overview("2026-09-01", TODAY)
+
+    by_key = {(row["family"], row["routing"]): row for row in view["rows"]}
+    assert by_key[("claude-opus-5-5", "global")]["in_use"] is True
+    fable = by_key[("claude-fable-5-2", "global")]
+    assert fable["in_use"] is False and fable["complete"] is True
+    assert fable["tiers"]["output"]["usd_per_1m"] == "40.00"
+    assert all(row["in_use"] is False for key, row in by_key.items() if key != ("claude-opus-5-5", "global"))
+    # Only the newest of each line is listed unused; older ones stay on the card
+    # for the turns already recorded on them.
+    assert {family for family, _ in by_key} == {
+        "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+    }
+    assert resolve_rate("global.anthropic.claude-opus-4-8", "2026-12-13") is not None
+
+
+def test_the_fable_line_is_priced_and_its_families_do_not_swallow_each_other():
+    from data.model_rates import family_of, resolve_rate
+
+    assert family_of("global.anthropic.claude-fable-5-2") == "claude-fable-5-2"
+    # Superseded and never run here: not on the card, so it is not claimed by 5-2.
+    assert family_of("global.anthropic.claude-fable-5-1") is None
+    rate = resolve_rate("global.anthropic.claude-fable-5-2", "2026-12-13")
+    assert rate["usd_per_1m"]["input"] == Decimal("8.00")
+    assert rate["usd_per_1m"]["cache_read"] == Decimal("0.20")
+
+
+def test_gpt_ids_resolve_to_their_family_and_are_priced():
+    from data.model_rates import family_name_of, family_of, resolve_rate
+
+    assert family_of("global.openai.gpt-5.6-sol") == "gpt-5.6-sol"
+    assert family_of("openai.gpt-6.1-terra") == "gpt-6.1-terra"
+    # `gpt-6.2-sol` is not claimed by a `gpt-6` prefix, nor an older Sol by it.
+    assert family_of("global.openai.gpt-6.2-sol") == "gpt-6.2-sol"
+    assert family_of("global.openai.gpt-6-sol") is None
+    assert family_name_of("openai.gpt-oss-120b-1:0") is None
+    rate = resolve_rate("global.openai.gpt-5.6-terra", "2026-12-13")
+    assert rate["usd_per_1m"]["output"] == Decimal("12.00")
+    # A bare id bills the region's standard tariff, which the Price List puts at x1.1.
+    assert resolve_rate("openai.gpt-5.6-luna", "2026-12-13")["usd_per_1m"]["output"] == Decimal("1.32")
+
+
+def test_an_admin_can_register_a_gpt_family():
+    entry = validate_entry(
+        {"family": "GPT-6.2-Sol", "routing": "global", "tier": "input", "usd_per_1m": "2", "effective_from": TODAY},
+        today=TODAY,
+    )
+    assert entry["family"] == "gpt-6.2-sol"

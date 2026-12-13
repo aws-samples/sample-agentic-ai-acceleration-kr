@@ -752,9 +752,51 @@ export function rateSourceLabel(source) {
   const text = String(source ?? "");
   if (text.startsWith("card:")) return "가격표";
   if (text === "bill" || text.startsWith("Cost Explorer")) return "AWS 청구서";
-  if (text === "price-list") return "Price List";
+  if (text === "price-list") return "AWS 공시 가격";
   if (text.startsWith("admin:")) return `직접 입력 · ${text.slice(6)}`;
   return text || "—";
+}
+
+/**
+ * A rate family as a person names the model: `claude-opus-5-5` -> `Claude Opus 5.5`,
+ * `claude-fable-5` -> `Claude Fable 5`, `gpt-5.6-sol` -> `GPT-5.6 Sol`. Anything else
+ * is returned as is, since its own id is the only name we have.
+ */
+export function modelFamilyLabel(family) {
+  const text = String(family ?? "");
+  const gpt = /^gpt-(\d{1,2}(?:\.\d{1,2})?)-([a-z]+)$/.exec(text);
+  if (gpt) return `GPT-${gpt[1]} ${gpt[2][0].toUpperCase()}${gpt[2].slice(1)}`;
+  const match = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(text);
+  if (!match) return text;
+  const [, name, major, minor] = match;
+  return `Claude ${name[0].toUpperCase()}${name.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+}
+
+/**
+ * Rate rows in the order a reader scans them: by model line, newest version
+ * first within a line (`fable-5-2`, `fable-5-1`, `fable-5`; `gpt-6.1-*` before
+ * `gpt-6-*`), Claude before GPT, then global before
+ * regional. Plain string order put Fable 5 above Fable 5.2.
+ */
+export function compareRateRows(a, b) {
+  // [provider, line, major, minor, name]. Claude groups by line (opus, sonnet);
+  // GPT's line is its version, its name (sol, terra) the tier within it.
+  const parse = (family) => {
+    const text = String(family ?? "");
+    const claude = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(text);
+    if (claude) return ["claude", claude[1], Number(claude[2]), Number(claude[3] ?? 0), ""];
+    const gpt = /^gpt-(\d{1,2})(?:\.(\d{1,2}))?-([a-z]+)$/.exec(text);
+    if (gpt) return ["gpt", "", Number(gpt[1]), Number(gpt[2] ?? 0), gpt[3]];
+    return ["~", text, 0, 0, ""];
+  };
+  const [provA, lineA, majorA, minorA, nameA] = parse(a.family);
+  const [provB, lineB, majorB, minorB, nameB] = parse(b.family);
+  if (provA !== provB) return provA < provB ? -1 : 1;
+  if (lineA !== lineB) return lineA < lineB ? -1 : 1;
+  if (majorA !== majorB) return majorB - majorA;
+  if (minorA !== minorB) return minorB - minorA;
+  if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+  return String(a.routing).localeCompare(String(b.routing));
 }
 
 /** `"4"` -> `"$4.00"`, `"1.375"` -> `"$1.375"`, `"0.2"` -> `"$0.20"`; at least two decimals, never more than four. */
@@ -775,7 +817,7 @@ export function formatUsdPer1m(value) {
  */
 export function rateCandidateNote(candidate) {
   if (!candidate) return "";
-  if (candidate.source === "price-list") return "Price List 게시값";
+  if (candidate.source === "price-list") return "AWS 공시 가격";
   const from = candidate.effective_from ? candidate.effective_from.slice(5) : null;
   const to = candidate.last_day ? candidate.last_day.slice(5) : null;
   const span = from && to && from !== to ? `${from}~${to}` : from ?? to ?? "";

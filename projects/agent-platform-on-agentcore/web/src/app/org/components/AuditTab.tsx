@@ -57,7 +57,7 @@ export function AuditTab() {
           <thead><tr className="text-left text-muted-foreground"><th className="py-1">시각</th><th>행위자</th><th>행위</th><th>대상</th><th>변경</th><th>결과</th></tr></thead>
           <tbody>
             {entries.map((e) => (
-              <tr key={e.id} className="border-t align-top">
+              <tr key={e.id} className="border-t align-middle">
                 <td className="py-1.5 whitespace-nowrap text-muted-foreground">{e.at.replace("T", " ").slice(0, 19)}</td>
                 <td>{e.actor_email || e.actor_sub}</td>
                 <td>{auditActionLabel(e.action)}</td>

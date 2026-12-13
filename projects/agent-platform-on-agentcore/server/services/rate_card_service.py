@@ -44,13 +44,14 @@ from data.model_rates import (
     effective_rate,
     family_name_of,
     family_of,
+    latest_families,
     routing_of,
 )
 
 logger = logging.getLogger(__name__)
 
 ROUTINGS = ("global", "regional")
-_FAMILY = re.compile(r"^claude-[a-z]+-\d{1,2}(?:-\d{1,2})?$")
+_FAMILY = re.compile(r"^(?:claude-[a-z]+-\d{1,2}(?:-\d{1,2})?|gpt-\d{1,2}(?:\.\d{1,2})?-[a-z]+)$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # A per-million figure above this is a typo, not a tariff (Opus 4 output is $75).
 _MAX_USD_PER_1M = Decimal("1000")
@@ -87,13 +88,14 @@ def parse_rate_key(sort_key: str) -> Tuple[str, str, str, str]:
 def validate_entry(raw: Dict[str, Any], *, today: str) -> Dict[str, Any]:
     """One admin-submitted rate, normalised, or `RateCardError` naming the field.
 
-    The family must be spelled the way a model id spells it (`claude-opus-5-5`),
+    The family must be spelled the way a model id spells it (`claude-opus-5-5`,
+    `gpt-5.6-sol`),
     because that is what `family_of` matches turns against; a bill-style
     `Claude5.5Opus` would be stored and never used.
     """
     family = str(raw.get("family") or "").strip().lower()
     if not _FAMILY.match(family):
-        raise RateCardError("모델 family 는 claude-opus-5-5 처럼 모델 ID 표기여야 합니다.")
+        raise RateCardError("모델 family 는 claude-opus-5-5, gpt-5.6-sol 처럼 모델 ID 표기여야 합니다.")
     routing = str(raw.get("routing") or "").strip().lower()
     if routing not in ROUTINGS:
         raise RateCardError("라우팅은 global 또는 regional 이어야 합니다.")
@@ -202,6 +204,19 @@ class RateCardService:
                     "family": key[0], "routing": key[1], "models": [],
                     "turns": 0, "unpriced_turns": 0, "unpriced_since": None,
                 }
+        # The newest model of each line on the card, so one this stack has not
+        # offered yet can be checked — and corrected — before anyone switches
+        # to it. Older families price old turns but are not listed unused.
+        # `in_use` keeps them apart on the page and out of the bill's candidates:
+        # another tenant on the account may run them at a rate that is not ours.
+        for row in rows.values():
+            row["in_use"] = True
+        in_use = set(rows)
+        for family in latest_families():
+            rows.setdefault((family, "global"), {
+                "family": family, "routing": "global", "models": [],
+                "turns": 0, "unpriced_turns": 0, "unpriced_since": None, "in_use": False,
+            })
 
         for row in rows.values():
             in_force = effective_rate(row["family"], row["routing"], end_date)
@@ -228,7 +243,7 @@ class RateCardService:
             }
             row["complete"] = all(row["tiers"][tier] is not None for tier in tiers)
 
-        candidates = self._bill_candidates(start_date, end_date, {key for key in rows})
+        candidates = self._bill_candidates(start_date, end_date, in_use)
         return {
             "version": RATE_CARD_VERSION,
             "window": {"start_date": start_date, "end_date": end_date},

@@ -329,6 +329,8 @@ export interface RateRow {
   unpriced_since: string | null;
   tiers: Record<string, RateTier | null>;
   complete: boolean;
+  /** False for the newest model of a line that this stack neither offers nor ran, listed for reference. Absent on an older server. */
+  in_use?: boolean;
   /** Prompt size above which a call is billed on the family's long card (`long_*` tiers); null when it has one card. */
   long_context_threshold?: number | null;
 }
