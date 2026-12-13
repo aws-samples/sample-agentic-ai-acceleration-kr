@@ -227,7 +227,7 @@ def test_report_skips_links_and_fifos(tmp_path, monkeypatch):
     assert agent.report({})["totals"]["tests"] == 1
 
 
-@pytest.mark.parametrize("running,action", [("up", "up"), ("test", "up"), ("up", "test"), ("up", "down"), ("down", "up")])
+@pytest.mark.parametrize("running,action", [("up", "up"), ("test", "up"), ("up", "test"), ("down", "up"), ("down", "test")])
 def test_exclusive_jobs_refuse_before_touching_the_project(server, monkeypatch, running, action):
     staged = []
     monkeypatch.setattr(agent, "engine_ready", lambda: True)
@@ -283,3 +283,51 @@ def test_down_logs_out(monkeypatch):
             break
         time.sleep(0.05)
     assert ["docker", "logout", REG] in calls and "_registry" not in agent.IMAGES
+
+
+@pytest.mark.parametrize("running", ["up", "test"])
+def test_down_is_not_blocked_by_up_or_test(monkeypatch, running):
+    monkeypatch.setattr(agent, "sh", lambda args, timeout=0, **k: {"rc": 0, "out": "", "err": ""})
+    for n in agent.EXCLUSIVE_JOBS:
+        monkeypatch.delitem(agent.JOBS, n, raising=False)
+    monkeypatch.setitem(agent.JOBS, running, {"state": "running", "t0": 0, "steps": []})
+    assert agent.down({}) == {"started": "down"}
+    for _ in range(50):
+        if agent.JOBS["down"]["state"] == "exited":
+            break
+        time.sleep(0.05)
+    assert agent.reserve("down") is None  # a finished down does not block the next one
+
+
+def test_second_down_waits_for_the_first(monkeypatch):
+    monkeypatch.setitem(agent.JOBS, "down", {"state": "running", "t0": 0, "steps": []})
+    assert agent.reserve("down") == "job down is already running"
+
+
+def raw_request(port, head: bytes, body: bytes = b""):
+    import socket
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.sendall(head + b"\r\n\r\n" + body)
+    s.shutdown(socket.SHUT_WR)
+    data = s.recv(4096)
+    s.close()
+    return int(data.split(b" ")[1])
+
+
+@pytest.mark.parametrize("head,body", [
+    (b"POST /invocations HTTP/1.1\r\nHost: x\r\nContent-Length: -1", b'{"action": "diag"}'),
+    (b"POST /invocations HTTP/1.1\r\nHost: x\r\nContent-Length: abc", b""),
+    (b"POST /invocations HTTP/1.1\r\nHost: x\r\nContent-Length: +5", b"{}{}{}"),
+    (b"POST /invocations HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", b"-5\r\nxxxxx\r\n0\r\n\r\n"),
+    (b"POST /invocations HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", b"zz\r\nxx\r\n0\r\n\r\n"),
+])
+def test_malformed_sizes_get_400(server, head, body):
+    assert raw_request(server, head, body) == 400
+
+
+def test_registry_login_refused_while_up_runs(server, monkeypatch):
+    monkeypatch.setattr(agent, "IMAGE_REPO", REPO)
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.JOBS, "up", {"state": "running", "t0": 0, "steps": []})
+    _, body = call(server, json.dumps({"action": "registry_login", "registry": REG, "token": "t"}).encode())
+    assert "job up is running" in body["result"]["error"]

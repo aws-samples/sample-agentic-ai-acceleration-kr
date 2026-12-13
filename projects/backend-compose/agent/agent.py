@@ -221,9 +221,13 @@ EXCLUSIVE_JOBS = ("up", "test", "down")  # they share the project copy and the c
 
 
 def reserve(name):
-    """Claims the job slot before the caller touches anything; returns an error message if another job is running."""
+    """Claims the job slot before the caller touches anything; returns an error message if another job is running.
+
+    down only waits for another down: the cleanup path stays open while an up or test hangs, and it does not touch
+    the project copy."""
     with LOCK:
-        busy = [n for n in EXCLUSIVE_JOBS if JOBS.get(n, {}).get("state") == "running"]
+        others = (name,) if name == "down" else EXCLUSIVE_JOBS
+        busy = [n for n in others if JOBS.get(n, {}).get("state") == "running"]
         if busy:
             return f"job {busy[0]} is already running"
         JOBS[name] = {"state": "running", "t0": time.monotonic(), "steps": []}
@@ -280,6 +284,9 @@ def registry_login(req):
         return {"error": f"registry must be {repo[0]} and token an ECR authorization token"}
     if not engine_ready():
         return {"error": "engine not running; call engine first"}
+    with LOCK:
+        if JOBS.get("up", {}).get("state") == "running":
+            return {"error": "job up is running; log in before up, not during it"}
     logout()  # never keep two tokens; down and the end of up also log out
     t = time.monotonic()
     p = subprocess.run(["docker", "login", "-u", "AWS", "--password-stdin", reg], input=token, capture_output=True, text=True, timeout=60)
@@ -434,6 +441,21 @@ ACTIONS = {"diag": diag, "engine": engine, "registry_login": registry_login, "up
            "logs": logs, "engine_log": engine_log}
 
 
+class BodyError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def parse_size(raw, base):
+    """A non-negative size from a header or chunk line; BodyError(400) otherwise (int() alone accepts "-1")."""
+    text = raw.decode("ascii", "replace") if isinstance(raw, bytes) else raw
+    digits = "0123456789abcdefABCDEF" if base == 16 else "0123456789"
+    if not text or len(text) > 16 or any(c not in digits for c in text):
+        raise BodyError(400)
+    return int(text, base)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         body = json.dumps(obj, default=str).encode()
@@ -444,20 +466,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self):
-        """Request body, or None if it exceeds MAX_BODY. AgentCore sends /invocations chunked, without Content-Length."""
+        """Request body. Raises BodyError(413) above MAX_BODY and BodyError(400) for a malformed size.
+        AgentCore sends /invocations chunked, without Content-Length."""
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             raw = b""
             while True:
-                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                size = parse_size(self.rfile.readline(64).split(b";")[0].strip() or b"0", 16)
                 if size == 0:
-                    self.rfile.readline()
+                    self.rfile.readline(64)
                     return raw
                 if len(raw) + size > MAX_BODY:
-                    return None
+                    raise BodyError(413)
                 raw += self.rfile.read(size)
-                self.rfile.readline()
-        length = int(self.headers.get("Content-Length") or 0)
-        return None if length > MAX_BODY else self.rfile.read(length)
+                self.rfile.readline(64)
+        length = parse_size(self.headers.get("Content-Length") or "0", 10)
+        if length > MAX_BODY:
+            raise BodyError(413)
+        return self.rfile.read(length)
 
     def do_GET(self):
         if self.path == "/ping":
@@ -467,10 +492,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/invocations":
             return self._send(404, {"error": "not found"})
-        body = self._body()
-        if body is None:
+        try:
+            body = self._body()
+        except BodyError as e:
             self.close_connection = True
-            return self._send(413, {"error": f"request body larger than {MAX_BODY} bytes"})
+            msg = f"request body larger than {MAX_BODY} bytes" if e.code == 413 else "malformed Content-Length or chunk size"
+            return self._send(e.code, {"error": msg})
         try:
             req = json.loads(body or b"{}")
         except ValueError:
