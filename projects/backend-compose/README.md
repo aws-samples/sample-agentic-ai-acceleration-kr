@@ -102,7 +102,8 @@ python lab.py cleanup
 - **dockerd**: `docker:dind`의 `dockerd-entrypoint.sh`가 cgroup v2 중첩을 준비합니다. 인자 없이 실행하면 인증 없는 `tcp://0.0.0.0:2375`를 열기 때문에 `--host=unix:///var/run/docker.sock`을 명시하고, 데이터는 개발자 안내서대로 capacity provider 볼륨(`--data-root=/mnt/work/docker`)에 둡니다.
 - **AWS Emulator 연결**: 에뮬레이터는 `127.0.0.1:9297`에서 듣고 인증서도 루프백 주소용이므로, 테스트 러너를 `network_mode: service:aws-emulator`로 같은 네트워크 네임스페이스에 둡니다. 에뮬레이터가 0600으로 쓰는 키와 `truststore.p12`를 읽도록 같은 uid(1000)로 실행하고, 신뢰 저장소는 테스트 JVM에만 지정합니다(`app/build.gradle.kts`).
 - **AWS SDK**: `Aws.java`는 `AWS_ENDPOINT_URL`이 있을 때만 엔드포인트, S3 경로 방식 주소, 호스트 접두사 주입 끄기를 적용하므로 실제 AWS에서의 동작은 바뀌지 않습니다.
-- **미리 빌드한 이미지(`--prebuilt`)**: 호출하는 쪽이 이미지 받기만 허용한 IAM 역할(`<name>-pull-*`)로 ECR 토큰을 발급해 `registry_login`으로 넘깁니다. 에이전트는 호출자의 자격 증명을 보지 않고, 토큰은 `up`이 끝나면 `docker logout`으로 지웁니다. `up`이 실행 중에는 `registry_login`이 거부되므로 `up` 전에 로그인하세요. `up`과 `test`는 한 번에 하나만 실행되고, 정리용 `down`은 어느 때나 실행할 수 있어 멈춘 `up`도 정리할 수 있습니다.
+- **미리 빌드한 이미지(`--prebuilt`)**: 호출하는 쪽이 이미지 받기만 허용한 IAM 역할(`<name>-pull-*`)로 ECR 토큰을 발급해 `registry_login`으로 넘깁니다. 에이전트는 호출자의 자격 증명을 보지 않고, 토큰은 `up`이나 `down`이 끝나면 `docker logout`으로 지웁니다. `up`이 실행 중에는 `registry_login`이 거부되므로 `up` 전에 로그인하세요.
+- **작업 실행**: `up`과 `test`는 한 번에 하나만 실행되고, `up`, `test`, `down` 중 하나가 도는 중이면 거부됩니다. `down`은 실행 중인 `up`이나 `test`와 상관없이 실행할 수 있어 멈춘 `up`도 정리할 수 있고, 다른 `down`이 실행 중이면 거부됩니다.
 - **세션 ID와 볼륨**: 끝난 세션의 `runtimeSessionId`로 다시 호출하면 새 인스턴스에 이전 세션의 `/mnt/work`가 다시 마운트되어 이미지 캐시가 남았습니다. 새 세션 ID는 빈 볼륨으로 시작합니다. 이 동작에 의존하기 전에 개발자 안내서의 볼륨 수명 설명을 확인하고, 신뢰할 수 없는 코드는 실행마다 새 세션 ID로 실행하세요.
 
 ## 보안 참고
