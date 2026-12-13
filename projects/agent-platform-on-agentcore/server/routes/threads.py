@@ -348,6 +348,15 @@ def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> bool:
         return False
 
 
+def _owns(thread_id: str, user: AuthUser) -> bool:
+    """Whether the caller is the thread's owner — not admin, not "no such thread"."""
+    try:
+        thread_service.require_owned(thread_id, user.sub, is_admin=False)
+        return True
+    except (ThreadNotFound, ThreadForbidden):
+        return False
+
+
 @router.post("/{thread_id}/runs/cancel")
 def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends(current_user)):
     """Stop the run on this thread, if any.
@@ -369,7 +378,10 @@ def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends
     # A harness tool call may be waiting on a confirmation card. The run's own
     # task refuses it as it stops; said here as well because this request may
     # have landed on another task, and the waiting hook reads only the table.
-    if tool_approval_service.configured:
+    # Only for the caller's own conversation: the not-found pass above lets any
+    # signed-in user reach this line with someone else's thread id, and an
+    # admin's pass does not make them the person the card asks.
+    if tool_approval_service.configured and (cancelled or _owns(thread_id, user)):
         try:
             tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id))
         except Exception:

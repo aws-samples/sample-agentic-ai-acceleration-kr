@@ -10,6 +10,10 @@ DynamoDB table (`APPROVAL_TABLE`):
     SESSION#<sessionId>  / CALL#<toolUseId> one question: this function writes it
                                            PENDING, the server writes the answer
 
+Every SESSION# row carries the `harness_arn` it was written for, and counts
+only for a call from that harness: the event's sessionId is not proof of whose
+conversation it is, since any holder of a harness role can invoke this function.
+
 For a marked tool this function writes the question and reads the row once a
 second until it is answered or time runs out. The harness waits on the return
 value, so the tool the person saw is the one that runs.
@@ -22,7 +26,9 @@ import time
 import traceback
 from typing import Any, Callable, Dict, Optional
 
-from approval_core import REASONS, deadline, display_input, first_step, same_question, settle
+from approval_core import (
+    REASONS, bound_to, deadline, display_input, first_step, input_digest, same_question, settle,
+)
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -66,11 +72,16 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
     session = f"SESSION#{event['sessionId']}"
     now = clock()
 
-    config = table.get(f"HARNESS#{event['harnessArn']}", "CONFIG")
+    harness_arn = event["harnessArn"]
+    config = table.get(f"HARNESS#{harness_arn}", "CONFIG")
+    # The session's rows count only for the harness the server bound them to.
+    # The event's ids are not proof of anything: whoever holds a harness role
+    # can invoke this function with any sessionId, and without the binding
+    # could put a question on another person's conversation or ride their grant.
     granted = table.get(session, f"GRANT#{tool_name}")
-    grant = bool(granted) and int(granted.get("expires_at") or 0) > now
+    grant = bound_to(granted, harness_arn) and int(granted.get("expires_at") or 0) > now
     marker = table.get(session, "LISTENING")
-    listening = bool(marker) and int(marker.get("expires_at") or 0) > now
+    listening = bound_to(marker, harness_arn) and int(marker.get("expires_at") or 0) > now
 
     step = first_step(config, grant, listening, tool_name, tool_type)
     if step.startswith("allow"):
@@ -83,6 +94,7 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
     call = f"CALL#{tool_use_id}"
     deadline_at = deadline(now, remaining_ms)
     text, truncated = display_input(context.get("toolInput"))
+    digest = input_digest(context.get("toolInput"))
     created = table.put_if_absent({
         "pk": session,
         "sk": call,
@@ -91,6 +103,8 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
         "tool_type": tool_type,
         "tool_input": text,
         "input_truncated": truncated,
+        "input_digest": digest,
+        "harness_arn": harness_arn,
         "created_at": now,
         "deadline": deadline_at,
         "expires_at": deadline_at + CALL_TTL_SECONDS,
@@ -99,7 +113,7 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
         # A retried hook for the same call keeps the question already asked.
         # Anything else under this id is a different call: refuse it.
         existing = table.get(session, call)
-        if not same_question(existing, tool_name, text, now):
+        if not bound_to(existing, harness_arn) or not same_question(existing, tool_name, digest, truncated, now):
             return _deny("deny_repeat")
         deadline_at = min(deadline_at, int(existing["deadline"]))
 

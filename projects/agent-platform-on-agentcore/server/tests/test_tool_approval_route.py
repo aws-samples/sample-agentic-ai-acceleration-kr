@@ -166,3 +166,46 @@ def test_stop_refuses_the_open_question_even_from_another_server_task(env, monke
     res = client.post(f"/threads/{THREAD}/runs/cancel")
     assert res.status_code == 200
     assert status_of(repo) == "DENIED"
+
+
+def test_stop_by_an_admin_leaves_another_persons_question_open(env, monkeypatch):
+    """An admin passes the thread check, but the card asks the owner: a Stop
+    that cancelled nothing of the admin's must not answer it."""
+    client, repo, _, who = env
+    who["user"] = ADMIN
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: False)
+    assert client.post(f"/threads/{THREAD}/runs/cancel").status_code == 200
+    assert status_of(repo) == "PENDING"
+
+
+def test_stop_on_a_thread_with_no_row_answers_nobodys_question(env, monkeypatch):
+    """A first turn's thread row may not exist yet, so a Stop is let through on
+    404 — that pass must not let any signed-in user deny the questions of a
+    session they do not own."""
+    client, repo, _, who = env
+    who["user"] = OTHER
+    unborn = "fedcba9876543210fedcba9876543210-thread"
+    unborn_sid = AgentCoreClient._session_id(unborn)
+    repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")] = {
+        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING",
+        "tool_name": "shell", "tool_type": "builtin", "tool_input": "{}", "input_truncated": False,
+        "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
+    }
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: False)
+    assert client.post(f"/threads/{unborn}/runs/cancel").status_code == 200
+    assert repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")]["status"] == "PENDING"
+
+
+def test_stop_that_cancelled_the_callers_own_first_turn_releases_its_question(env, monkeypatch):
+    """Before the row exists the run's reservation is the proof of ownership."""
+    client, repo, _, who = env
+    unborn = "fedcba9876543210fedcba9876543210-thread"
+    unborn_sid = AgentCoreClient._session_id(unborn)
+    repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")] = {
+        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING",
+        "tool_name": "shell", "tool_type": "builtin", "tool_input": "{}", "input_truncated": False,
+        "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
+    }
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: True)
+    assert client.post(f"/threads/{unborn}/runs/cancel").status_code == 200
+    assert repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")]["status"] == "DENIED"

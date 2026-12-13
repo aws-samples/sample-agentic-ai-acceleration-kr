@@ -7,6 +7,7 @@ chat. `handler.py` does the reading, writing and waiting around them.
 Every doubtful case is refused. A confirmation asked once too often is an
 annoyance; one skipped is the tool running without the person's say.
 """
+import hashlib
 import json
 import re
 from fnmatch import fnmatchcase
@@ -94,6 +95,15 @@ def matches(patterns: List[Any], tool_name: str, tool_type: str) -> bool:
     return any(_matches_one(p, tool_name or "", tool_type or "") for p in patterns or [])
 
 
+def bound_to(row: Optional[dict], harness_arn: str) -> bool:
+    """Whether a session row exists and was written for this harness.
+
+    A row without the field (written before rows were bound) does not count:
+    the hook then asks again, or refuses, which is the safe side.
+    """
+    return bool(row) and bool(harness_arn) and row.get("harness_arn") == harness_arn
+
+
 def first_step(config: Optional[dict], grant: bool, listening: bool, tool_name: str, tool_type: str) -> str:
     """What to do before any waiting.
 
@@ -123,17 +133,35 @@ def settle(status: Optional[str], now: int, deadline_at: int) -> Optional[str]:
     return "deny_user"  # DENIED, a row that vanished, anything unexpected
 
 
-def same_question(row: Optional[dict], tool_name: str, tool_input: str, now: int) -> bool:
+def input_digest(tool_input: Any) -> str:
+    """SHA-256 of the whole input, taken before the card's cut.
+
+    `same_question` compares this, not the shown text: two inputs that share
+    their first INPUT_DISPLAY_LIMIT characters are different calls.
+    """
+    serial = json.dumps(tool_input, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(serial.encode("utf-8")).hexdigest()
+
+
+def same_question(
+    row: Optional[dict], tool_name: str, digest: str, truncated: bool, now: int
+) -> bool:
     """Whether a row already stored under this call id is this very call.
 
     A hook retried for one call finds its own row. A model provider that repeats
     call ids (`call_0`) finds an older call's row, and that answer was given for
     another tool or input: it must not run this one.
+
+    An input the hook saw only in part (`truncated`) is never matched: its
+    digest covers the part, so two calls that differ past it would look alike.
     """
     row = row or {}
     return (
-        row.get("tool_name") == tool_name
-        and row.get("tool_input") == tool_input
+        not truncated
+        and not row.get("input_truncated")
+        and row.get("tool_name") == tool_name
+        and bool(row.get("input_digest"))
+        and row.get("input_digest") == digest
         and now < int(row.get("deadline") or 0)
     )
 

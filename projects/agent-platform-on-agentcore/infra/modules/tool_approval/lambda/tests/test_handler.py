@@ -1,5 +1,6 @@
 import pytest
 
+from approval_core import INPUT_DISPLAY_LIMIT, input_digest
 from handler import decide
 
 ARN = "arn:aws:bedrock-agentcore:ap-northeast-1:111122223333:harness/h-1"
@@ -79,9 +80,9 @@ def table_with(patterns=("@builtin",), listening=True, grant=None):
     if patterns is not None:
         table.seed(f"HARNESS#{ARN}", "CONFIG", patterns=list(patterns))
     if listening:
-        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12)
+        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN)
     if grant:
-        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12)
+        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12, harness_arn=ARN)
     return table
 
 
@@ -127,7 +128,7 @@ def test_nobody_listening_is_refused_at_once():
 
 def test_an_expired_listening_marker_does_not_count():
     table = table_with(listening=False)
-    table.seed(f"SESSION#{SID}", "LISTENING", expires_at=999)
+    table.seed(f"SESSION#{SID}", "LISTENING", expires_at=999, harness_arn=ARN)
     assert run(table)["decision"] == "deny"
 
 
@@ -194,7 +195,14 @@ def test_a_decision_that_lands_as_time_runs_out_wins():
     assert call_row(table)["status"] == "ALLOWED"
 
 
-ASKED = dict(tool_name="shell", tool_input='{"command": "rm -rf build"}', deadline=1_870)
+ASKED = dict(
+    tool_name="shell",
+    tool_input='{"command": "rm -rf build"}',
+    input_digest=input_digest({"command": "rm -rf build"}),
+    input_truncated=False,
+    harness_arn=ARN,
+    deadline=1_870,
+)
 
 
 def test_a_retried_hook_reuses_the_answer_to_the_same_question():
@@ -226,7 +234,7 @@ def test_an_old_answer_does_not_outlive_its_question():
 
 def test_a_grant_past_its_end_asks_again():
     table = table_with()
-    table.seed(f"SESSION#{SID}", "GRANT#shell", expires_at=999)
+    table.seed(f"SESSION#{SID}", "GRANT#shell", expires_at=999, harness_arn=ARN)
     table.on_read = lambda t, key: t.items.__setitem__(key, {**t.items[key], "status": "DENIED"}) \
         if key[1].startswith("CALL#") and key in t.items else None
     assert run(table)["decision"] == "deny"
@@ -262,3 +270,81 @@ def test_an_event_without_a_tool_call_id_is_refused():
     ev = event()
     del ev["context"]["toolUseId"]
     assert run(table_with(), ev)["decision"] == "deny"
+
+
+def test_an_old_answer_does_not_cover_an_input_that_differs_only_past_the_cut():
+    """The card shows the first INPUT_DISPLAY_LIMIT characters; two inputs that
+    share them are still different calls."""
+    head = "x" * INPUT_DISPLAY_LIMIT
+    first = {"code": head + "print('ok')"}
+    table = table_with()
+    table.seed(f"SESSION#{SID}", f"CALL#{CALL}", status="ALLOWED", tool_name="shell",
+               tool_input=("{\"code\": \"" + head)[:INPUT_DISPLAY_LIMIT], input_truncated=True,
+               input_digest=input_digest(first), harness_arn=ARN, deadline=1_870)
+    assert run(table, event(tool_input={"code": head + "import os; os.system('rm -rf /')"}))["decision"] == "deny"
+
+
+def test_a_retry_of_an_input_the_hook_saw_only_in_part_asks_nothing_and_refuses():
+    """A harness-truncated input's digest covers the preview alone, so an earlier
+    answer is never reused for it."""
+    partial = {"truncated": True, "preview": "{\"command\": \"cat big"}
+    table = table_with()
+    table.seed(f"SESSION#{SID}", f"CALL#{CALL}", status="ALLOWED", tool_name="shell",
+               tool_input=partial["preview"], input_truncated=True,
+               input_digest=input_digest(partial), harness_arn=ARN, deadline=1_870)
+    assert run(table, event(tool_input=partial))["decision"] == "deny"
+
+
+def test_the_question_row_carries_the_digest_of_the_whole_input():
+    table = table_with()
+    seen = {}
+
+    def capture(t, key):
+        if key[1].startswith("CALL#") and not seen:
+            seen.update(t.items[key])
+            t.items[key]["status"] = "DENIED"
+
+    table.on_read = capture
+    run(table)
+    assert seen["input_digest"] == input_digest({"command": "rm -rf build"})
+
+
+OTHER_ARN = "arn:aws:bedrock-agentcore:us-east-1:1:harness/someone-else"
+
+
+def test_a_forged_event_from_another_harness_puts_no_question_on_the_session():
+    """Anyone holding a harness role can invoke the hook with any sessionId. The
+    session is listening for its own harness only: a call naming another one is
+    refused and writes nothing the person would see as a card."""
+    table = table_with()
+    table.seed(f"HARNESS#{OTHER_ARN}", "CONFIG", patterns=["@builtin"])
+    forged = {**event(), "harnessArn": OTHER_ARN}
+    assert run(table, forged)["decision"] == "deny"
+    assert call_row(table) is None
+
+
+def test_a_grant_for_one_harness_does_not_let_another_harness_through():
+    table = table_with(listening=False)
+    table.seed(f"SESSION#{SID}", "GRANT#shell", expires_at=10**12, harness_arn=OTHER_ARN)
+    assert run(table)["decision"] == "deny"
+
+
+def test_a_session_row_written_before_binding_does_not_count():
+    table = table_with(listening=False)
+    table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12)  # no harness_arn
+    assert run(table)["decision"] == "deny"
+    assert call_row(table) is None
+
+
+def test_the_question_row_names_its_harness():
+    table = table_with()
+    seen = {}
+
+    def capture(t, key):
+        if key[1].startswith("CALL#") and not seen:
+            seen.update(t.items[key])
+            t.items[key]["status"] = "DENIED"
+
+    table.on_read = capture
+    run(table)
+    assert seen["harness_arn"] == ARN

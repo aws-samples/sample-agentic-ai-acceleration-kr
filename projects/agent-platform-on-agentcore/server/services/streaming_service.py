@@ -403,9 +403,12 @@ class _ApprovalWatch:
     answer.
     """
 
-    def __init__(self, service: Any, session_id: str, turn_deadline: Optional[int] = None):
+    def __init__(self, service: Any, session_id: str, harness_arn: str,
+                 turn_deadline: Optional[int] = None):
         self._service = service
         self._session_id = session_id
+        # The session's rows are bound to this harness (see ToolApprovalService.listen).
+        self._harness_arn = harness_arn
         # Epoch second at which the harness's own turn limit runs out, when it
         # has one. A hook may wait past it, but the harness then refuses the
         # tool and ends the turn, so an answer after it runs nothing: the card
@@ -416,7 +419,7 @@ class _ApprovalWatch:
         self._stopped = False
 
     def _listen(self) -> None:
-        self._service.listen(self._session_id)
+        self._service.listen(self._session_id, self._harness_arn)
         self._listened_at = time.monotonic()
 
     def start(self) -> None:
@@ -431,10 +434,10 @@ class _ApprovalWatch:
             self._listen()
         events: List[Dict[str, Any]] = []
         open_ids = set()
-        cards = self._service.pending(self._session_id)
+        cards = self._service.pending(self._session_id, self._harness_arn)
         if cards and self._turn_deadline is not None and time.time() >= self._turn_deadline:
             self._service.expire_pending(self._session_id)
-            cards = self._service.pending(self._session_id)
+            cards = self._service.pending(self._session_id, self._harness_arn)
         for card in cards:
             call_id = card.get("toolCallId")
             if not call_id:
@@ -1131,6 +1134,7 @@ class StreamingService:
         watch = _ApprovalWatch(
             service,
             AgentCoreClient._session_id(thread_id),
+            agent_client.harness_arn,
             turn_deadline=int(time.time()) + limit if limit is not None else None,
         )
         await _off_loop(watch.start)

@@ -106,26 +106,34 @@ class ToolApprovalService:
             self._repo.delete(_harness(harness_arn), "CONFIG")
 
     # ── a turn in progress ───────────────────────────────────────────────
-    def listen(self, session_id: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
+    def listen(self, session_id: str, harness_arn: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
         """Say that a chat turn is running on this session, so the hook waits
         for an answer instead of refusing at once. Renewed while the turn runs;
-        whether a browser is attached does not matter — the person may return."""
+        whether a browser is attached does not matter — the person may return.
+
+        Bound to the turn's harness: the hook takes the marker only from a call
+        that names the same one, so a hook invoked with someone else's session
+        id from another harness cannot put a card on this conversation."""
         if self.configured:
             self._repo.put({"pk": _session(session_id), "sk": "LISTENING",
+                            "harness_arn": harness_arn or "",
                             "expires_at": self._now() + ttl_seconds})
 
     def stop_listening(self, session_id: str) -> None:
         if self.configured:
             self._repo.delete(_session(session_id), "LISTENING")
 
-    def pending(self, session_id: str) -> List[Dict[str, Any]]:
-        """Open questions on the session, as the chat card needs them."""
+    def pending(self, session_id: str, harness_arn: str) -> List[Dict[str, Any]]:
+        """Open questions on the session from this harness, as the chat card
+        needs them. A row naming another harness (or none) is not shown."""
         if not self.configured:
             return []
         now = self._now()
         out = []
         for row in self._repo.query(_session(session_id), "CALL#", status="PENDING"):
             if row.get("status") != "PENDING" or int(row.get("deadline") or 0) <= now:
+                continue
+            if not harness_arn or row.get("harness_arn") != harness_arn:
                 continue
             out.append({
                 "toolCallId": row["sk"][len("CALL#"):],
@@ -176,7 +184,9 @@ class ToolApprovalService:
         if decision == "allow_for_thread":
             # After the answer, so a grant never exists for a question that was
             # in fact refused or had lapsed.
+            # Bound to the harness that asked, like the question itself.
             self._repo.put({"pk": pk, "sk": f"GRANT#{row.get('tool_name') or ''}",
+                            "harness_arn": row.get("harness_arn") or "",
                             "expires_at": self._now() + GRANT_TTL_SECONDS})
         return _outcome({"status": new, **extra}) or "denied"
 

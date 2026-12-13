@@ -47,13 +47,15 @@ class Approvals:
         self.calls.append(("patterns", harness_arn))
         return list(self._patterns)
 
-    def listen(self, session_id, ttl_seconds=60):
+    def listen(self, session_id, harness_arn, ttl_seconds=60):
+        assert harness_arn == HARNESS_ARN
         self.calls.append(("listen", session_id))
 
     def stop_listening(self, session_id):
         self.calls.append(("stop_listening", session_id))
 
-    def pending(self, session_id):
+    def pending(self, session_id, harness_arn):
+        assert harness_arn == HARNESS_ARN
         self.calls.append(("pending", session_id))
         if self.fail_pending:
             raise RuntimeError("table unreachable")
