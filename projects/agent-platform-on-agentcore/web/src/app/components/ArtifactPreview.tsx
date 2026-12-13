@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useMemo, useRef, useState, useEffect } from "react";
-import { Download, Loader2 } from "lucide-react";
+import { Download, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -205,7 +205,7 @@ function PreviewContent({ preview }: { preview: ArtifactPreviewType }) {
     case "json":
       return <JsonPreview content={preview.text} />;
     case "sheets": {
-      let data: { sheets?: Sheet[] } | null = null;
+      let data: { sheets?: Sheet[] } | null;
       try {
         data = JSON.parse(preview.text);
       } catch {
@@ -291,7 +291,7 @@ function FileDownloadCard({
           size="sm"
         >
           {isDownloading ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <LoaderCircle className="h-4 w-4 animate-spin" />
           ) : (
             <>
               <Download className="mr-2 h-4 w-4" />
@@ -307,7 +307,7 @@ function FileDownloadCard({
 function PreviewSpinner() {
   return (
     <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-      <Loader2 className="h-4 w-4 animate-spin" />
+      <LoaderCircle className="h-4 w-4 animate-spin" />
       미리보기 불러오는 중...
     </div>
   );
@@ -486,7 +486,7 @@ function PdfView({ blob, onFailure }: { blob: Blob; onFailure: () => void }) {
         const canvas = createPageCanvas(viewport.width, viewport.height);
         const context = canvas.getContext("2d");
         if (!context) throw new Error("2d canvas context unavailable");
-        await page.render({ canvasContext: context, viewport }).promise;
+        await page.render({ canvas, canvasContext: context, viewport }).promise;
         if (cancelled) return;
         target.appendChild(canvas);
       }

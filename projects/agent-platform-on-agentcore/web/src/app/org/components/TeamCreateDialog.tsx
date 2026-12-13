@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -163,7 +163,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>취소</Button>
           <Button onClick={submit} disabled={!valid || saving}>
-            {saving && <Loader2 className="mr-1 size-3 animate-spin" />}만들기
+            {saving && <LoaderCircle className="mr-1 size-3 animate-spin" />}만들기
           </Button>
         </DialogFooter>
       </DialogContent>

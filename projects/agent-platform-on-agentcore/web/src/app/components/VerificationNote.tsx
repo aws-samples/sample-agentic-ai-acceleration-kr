@@ -1,7 +1,7 @@
 "use client";
 
+import { CircleCheck, TriangleExclamationPoint, CircleX } from "lucide-react";
 import React from "react";
-import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 
 import type { Verification } from "@/app/types/types";
 import { cn } from "@/lib/utils";
@@ -21,17 +21,17 @@ import { cn } from "@/lib/utils";
  */
 const VERDICTS = {
   PASS: {
-    Icon: CheckCircle2,
+    Icon: CircleCheck,
     tone: "text-success",
     label: "검증됨",
   },
   WARN: {
-    Icon: AlertTriangle,
+    Icon: TriangleExclamationPoint,
     tone: "text-warning",
     label: "검증 주의",
   },
   FAIL: {
-    Icon: XCircle,
+    Icon: CircleX,
     tone: "text-destructive",
     label: "검증 실패",
   },
@@ -50,7 +50,7 @@ export const VerificationNote = React.memo<Props>(function VerificationNote({
   // An unrecognised verdict is shown as-is rather than dropped: the runtime may
   // add one, and a silent omission would hide a real signal.
   const style = VERDICTS[verdict as keyof typeof VERDICTS];
-  const Icon = style?.Icon ?? CheckCircle2;
+  const Icon = style?.Icon ?? CircleCheck;
 
   return (
     <div

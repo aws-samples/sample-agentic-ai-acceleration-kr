@@ -1,7 +1,7 @@
 "use client";
 
+import { TriangleExclamationPoint } from "lucide-react";
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { driftTitle } from "../orgTable.mjs";
 import type { DriftItem } from "@/lib/org";
@@ -49,7 +49,7 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
   return (
     <div className="rounded-lg border border-warning/30 bg-warning/[0.05] p-3">
       <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
-        <AlertTriangle className="size-3.5" />
+        <TriangleExclamationPoint className="size-3.5" />
         드리프트 {items.length}건
       </div>
       <p className="mt-0.5 text-xxs text-muted-foreground">

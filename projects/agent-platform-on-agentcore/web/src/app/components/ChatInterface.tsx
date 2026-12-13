@@ -10,16 +10,7 @@ import React, {
   Fragment,
 } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  LoaderCircle,
-  Square,
-  ArrowUp,
-  CheckCircle,
-  Clock,
-  Circle,
-  FileIcon,
-  Paperclip,
-} from "lucide-react";
+import { Square, ArrowUp, Circle, Paperclip, LoaderCircle, CircleCheck, Clock, File } from "lucide-react";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import { assignArtifactsToMessages } from "@/app/components/messageArtifacts.mjs";
 import type { TodoItem, ToolCall } from "@/app/types/types";
@@ -83,7 +74,7 @@ const getStatusIcon = (status: TodoItem["status"], className?: string) => {
   switch (status) {
     case "completed":
       return (
-        <CheckCircle
+        <CircleCheck
           size={16}
           className={cn("text-success", className)}
         />
@@ -783,7 +774,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                             {(() => {
                               if (isCompleted) {
                                 return [
-                                  <CheckCircle
+                                  <CircleCheck
                                     key="icon"
                                     size={16}
                                     className="text-success"
@@ -852,7 +843,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                             className="flex flex-shrink-0 cursor-pointer items-center gap-2 px-[18px] py-3 text-left text-sm"
                             aria-expanded={metaOpen === "files"}
                           >
-                            <FileIcon size={16} />
+                            <File size={16} />
                             Files (State)
                             <span className="h-4 min-w-4 rounded-full bg-primary px-0.5 text-center text-[10px] leading-4 text-primary-foreground">
                               {Object.keys(files).length}

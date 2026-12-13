@@ -15,8 +15,8 @@
  * started from the click is reliable in every current browser.
  */
 
+import { FileText, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { FileText, Loader2 } from "lucide-react";
 import { fetchAttachment, isImage, type AttachmentRef } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 
@@ -86,7 +86,7 @@ function ImageThumbnail({ threadId, attachment }: Props) {
         className="flex h-40 w-40 items-center justify-center rounded-lg border border-border bg-muted/50"
         aria-label={`${attachment.filename} 불러오는 중`}
       >
-        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        <LoaderCircle className="h-4 w-4 animate-spin text-muted-foreground" />
       </span>
     );
   }
@@ -135,7 +135,7 @@ function FileChip({ threadId, attachment }: Props) {
       title={failed ? "파일을 불러올 수 없습니다" : `${attachment.filename} 다운로드`}
     >
       {busy ? (
-        <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
+        <LoaderCircle className="h-4 w-4 flex-shrink-0 animate-spin" />
       ) : (
         <FileText className="h-4 w-4 flex-shrink-0" />
       )}

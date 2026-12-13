@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, FileText, Loader2, Upload } from "lucide-react";
+import { Upload, TriangleExclamationPoint, FileText, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/app/components/PageHeader";
 import {
@@ -91,7 +91,7 @@ export function BundlePicker({
           onClick={() => input.current?.click()}
         >
           {checking ? (
-            <Loader2 className="size-3.5 animate-spin" />
+            <LoaderCircle className="size-3.5 animate-spin" />
           ) : (
             <Upload className="size-3.5" />
           )}
@@ -106,7 +106,7 @@ export function BundlePicker({
       </div>
 
       {problem && (
-        <Notice tone="error" icon={AlertTriangle}>
+        <Notice tone="error" icon={TriangleExclamationPoint}>
           {problem}
         </Notice>
       )}

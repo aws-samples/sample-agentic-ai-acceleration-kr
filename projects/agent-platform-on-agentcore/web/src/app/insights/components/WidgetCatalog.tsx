@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MoreVertical, RotateCcw } from "lucide-react";
+import { RotateCcw, EllipsisVertical } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -53,7 +53,7 @@ export function WidgetCatalog({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" size="sm" className="px-2" aria-label="위젯 설정">
-          <MoreVertical className="size-3.5" />
+          <EllipsisVertical className="size-3.5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64" align="end">

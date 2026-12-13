@@ -1,5 +1,6 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +22,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Loader2 } from "lucide-react";
 import {
   compactMetadata,
   editableMetadataFields,
@@ -490,7 +490,7 @@ export function RegisterDialog({
             }
             onClick={submit}
           >
-            {saving && <Loader2 className="size-4 animate-spin" />}
+            {saving && <LoaderCircle className="size-4 animate-spin" />}
             등록
           </Button>
         </DialogFooter>

@@ -114,7 +114,7 @@ function ChatWithArtifacts({
 
   return (
     <>
-      <ResizablePanel id="chat" className="relative flex flex-col" order={2}>
+      <ResizablePanel id="chat" className="relative flex flex-col">
         <ChatInterface
           controls={<></>}
           skeleton={
@@ -135,9 +135,8 @@ function ChatWithArtifacts({
           <ResizableHandle />
           <ResizablePanel
             id="artifact"
-            order={3}
-            defaultSize={40}
-            minSize={25}
+            defaultSize="40%"
+            minSize="25%"
             className="flex flex-col"
           >
             <ArtifactPanel
@@ -289,7 +288,7 @@ function HomePageContent() {
 
       <div className="flex-1 overflow-hidden">
         <ResizablePanelGroup
-          direction="horizontal"
+          orientation="horizontal"
           autoSaveId="standalone-chat"
         >
           <ChatProvider

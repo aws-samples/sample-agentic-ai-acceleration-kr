@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Building2, ExternalLink, Loader2, Lock, Settings2, Users } from "lucide-react";
+import { ExternalLink, Lock, Settings2, Users, BuildingComplex, LoaderCircle } from "lucide-react";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -31,7 +31,7 @@ export function AppStatusChip({ app }: { app: AppView }) {
   return (
     <Badge shape="chip" variant={tone} title={app.status}>
       {provisioning ? (
-        <Loader2 className="size-3 animate-spin" />
+        <LoaderCircle className="size-3 animate-spin" />
       ) : (
         <StatusDot variant={tone} />
       )}
@@ -111,7 +111,7 @@ export function AppCard({
   const live = httpsUrl(app.url);
   const preview = app.can_manage ? httpsUrl(app.preview_url ?? "") : "";
   const href = live || preview;
-  const AudienceIcon = app.visibility === "org" ? Building2 : app.visibility === "team" ? Users : Lock;
+  const AudienceIcon = app.visibility === "org" ? BuildingComplex : app.visibility === "team" ? Users : Lock;
 
   const picture = (
     <div className="aspect-video overflow-hidden border-b border-border/70 bg-muted/40">

@@ -1,16 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Check,
-  Copy,
-  FileText,
-  FolderOpen,
-  Loader2,
-  RefreshCw,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { Check, Copy, FolderOpen, RefreshCw, Upload, FileText, LoaderCircle, Trash } from "lucide-react";
 import {
   Badge,
   StatusDot,
@@ -267,7 +258,7 @@ export function KnowledgeDetailSheet({
               onClick={() => fileInput.current?.click()}
             >
               {busy ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <LoaderCircle className="size-3.5 animate-spin" />
               ) : (
                 <Upload className="size-3.5" />
               )}
@@ -312,7 +303,7 @@ export function KnowledgeDetailSheet({
         <div className="min-h-0 flex-1 overflow-auto">
           {loading && documents.length === 0 ? (
             <div className="py-8 text-center">
-              <Loader2 className="mx-auto size-5 animate-spin text-muted-foreground" />
+              <LoaderCircle className="mx-auto size-5 animate-spin text-muted-foreground" />
             </div>
           ) : documents.length === 0 ? (
             <p className="py-8 text-center text-xs text-muted-foreground">
@@ -363,7 +354,7 @@ export function KnowledgeDetailSheet({
                         className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
                         onClick={() => void removeDocument(doc.doc_id)}
                       >
-                        <Trash2 className="size-3.5" />
+                        <Trash className="size-3.5" />
                       </Button>
                     )}
                   </div>

@@ -17,7 +17,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useSortable } from "@dnd-kit/sortable";
-import { GripVertical, BarChart3 } from "lucide-react";
+import { GripVertical, ChartColumn } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/app/components/PageHeader";
 import { spanClass, visibleWidgets } from "../layoutModel.mjs";
@@ -133,7 +133,7 @@ export function WidgetGrid({
   if (visible.length === 0) {
     return (
       <EmptyState
-        icon={BarChart3}
+        icon={ChartColumn}
         title="모든 위젯이 숨겨져 있습니다"
         description="설정에서 위젯을 다시 표시하세요."
       />

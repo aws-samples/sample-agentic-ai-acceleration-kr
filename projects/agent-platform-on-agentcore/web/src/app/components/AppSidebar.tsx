@@ -3,18 +3,7 @@
 import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { Fragment, type ReactNode } from "react";
-import {
-  MessagesSquare,
-  Library,
-  Blocks,
-  Wrench,
-  LogOut,
-  PanelLeftClose,
-  PanelLeft,
-  BookOpen,
-  SquarePen,
-  type LucideIcon,
-} from "lucide-react";
+import { MessagesSquare, Library, Blocks, Wrench, LogOut, type LucideIcon, PanelLeftClose, PanelLeft, BookOpen, SquarePen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,

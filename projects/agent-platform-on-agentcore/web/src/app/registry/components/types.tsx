@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Boxes, Puzzle, Wrench } from "lucide-react";
+import { Bot, Puzzle, Wrench, Boxes } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { DescriptorType } from "@/lib/registry";

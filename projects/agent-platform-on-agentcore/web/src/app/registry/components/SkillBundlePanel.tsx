@@ -1,13 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  FileCode2,
-  FileText,
-  Loader2,
-  RefreshCw,
-  Upload,
-} from "lucide-react";
+import { RefreshCw, Upload, FileCodeCorner, FileText, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RegistryRecordDetail } from "@/lib/registry";
 import {
@@ -110,7 +104,7 @@ export function SkillBundlePanel({
       )}
 
       {loading ? (
-        <Loader2 className="size-4 animate-spin text-muted-foreground" />
+        <LoaderCircle className="size-4 animate-spin text-muted-foreground" />
       ) : uri === null ? (
         <p className="text-xs leading-relaxed text-muted-foreground">
           이 스킬은 SKILL.md를 직접 입력해 등록되어 번들 저장소가 없습니다. 번들을
@@ -124,7 +118,7 @@ export function SkillBundlePanel({
                 {file.path.endsWith(".md") ? (
                   <FileText className="size-3 shrink-0 text-muted-foreground" />
                 ) : (
-                  <FileCode2 className="size-3 shrink-0 text-muted-foreground" />
+                  <FileCodeCorner className="size-3 shrink-0 text-muted-foreground" />
                 )}
                 <span
                   title={file.path}
@@ -156,7 +150,7 @@ export function SkillBundlePanel({
           <div className="flex gap-1.5">
             <Button size="sm" disabled={saving || !bundle} onClick={replace}>
               {saving ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <LoaderCircle className="size-3.5 animate-spin" />
               ) : (
                 <Upload className="size-3.5" />
               )}

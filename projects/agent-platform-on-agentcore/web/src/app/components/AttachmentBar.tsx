@@ -1,6 +1,6 @@
 "use client";
 
-import { X, FileText, Loader2, AlertCircle } from "lucide-react";
+import { X, FileText, LoaderCircle, CircleExclamationPoint } from "lucide-react";
 import type { PendingAttachment } from "@/lib/attachments";
 import { formatSize, isImage } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
@@ -43,10 +43,10 @@ export function AttachmentBar({ items, onRemove }: AttachmentBarProps) {
           <span className="max-w-[160px] truncate text-xs">{item.file.name}</span>
 
           {item.state === "uploading" && (
-            <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin text-muted-foreground" />
+            <LoaderCircle className="h-3 w-3 flex-shrink-0 animate-spin text-muted-foreground" />
           )}
           {item.state === "error" && (
-            <AlertCircle className="h-3 w-3 flex-shrink-0 text-destructive" />
+            <CircleExclamationPoint className="h-3 w-3 flex-shrink-0 text-destructive" />
           )}
           {item.state === "ready" && (
             <span className="flex-shrink-0 text-xxs text-muted-foreground">

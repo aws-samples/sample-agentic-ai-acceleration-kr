@@ -1,8 +1,8 @@
 "use client";
 
+import { BuildingComplex } from "lucide-react";
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Building2 } from "lucide-react";
 import { PageBody, PageHeader } from "@/app/components/PageHeader";
 import { useRequireRole } from "@/app/components/AppShell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -26,7 +26,7 @@ function OrgPageInner() {
 
   return (
     <>
-      <PageHeader icon={Building2} title="조직" hint="팀과 사용자를 관리합니다." />
+      <PageHeader icon={BuildingComplex} title="조직" hint="팀과 사용자를 관리합니다." />
       <PageBody>
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           {/* Native history, not router.replace: the tab is a view of this page, and a

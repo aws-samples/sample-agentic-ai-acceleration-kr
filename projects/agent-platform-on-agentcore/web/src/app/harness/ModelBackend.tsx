@@ -11,7 +11,7 @@
  */
 
 import { useState } from "react";
-import { Loader2, Plus, Server, Trash2 } from "lucide-react";
+import { Plus, Server, LoaderCircle, Trash } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -334,7 +334,7 @@ function ManageEndpointsDialog({
                   disabled={removing === e.name}
                   onClick={() => remove(e.name)}
                 >
-                  {removing === e.name ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                  {removing === e.name ? <LoaderCircle className="size-4 animate-spin" /> : <Trash className="size-4" />}
                 </Button>
               </li>
             ))}
@@ -420,7 +420,7 @@ function ManageEndpointsDialog({
             닫기
           </Button>
           <Button type="button" disabled={!canSave || saving} onClick={add}>
-            {saving ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+            {saving ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
             등록
           </Button>
         </DialogFooter>

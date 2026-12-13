@@ -60,7 +60,7 @@ export function buildHostStyles(
   // 반경: 저장소의 Tailwind 매핑(lg = --radius, md = lg-2px, sm = lg-4px)을 따른다.
   const radiusLg = toPx(resolve("--radius")) ?? 8;
 
-  // 그림자: tailwind.config의 값. 색은 neutral-950 위에 알파를 얹은 것이라
+  // 그림자: globals.css @theme(--shadow-*)의 값. 색은 neutral-950 위에 알파를 얹은 것이라
   // 여기서 완성된 hsl()로 푼다.
   const shadowBase = resolve("--neutral-950").trim() || "220 7% 4%";
   const shade = (alpha: number) => `hsl(${shadowBase} / ${alpha})`;
@@ -120,7 +120,7 @@ export function buildHostStyles(
     "--font-weight-semibold": "600",
     "--font-weight-bold": "700",
 
-    // tailwind.config의 fontSize 스케일(xs/sm/base/lg → text, lg/xl/2xl/3xl… → heading).
+    // globals.css @theme(--text-*)의 fontSize 스케일(xs/sm/base/lg → text, lg/xl/2xl/3xl… → heading).
     "--font-text-xs-size": px(12),
     "--font-text-sm-size": px(13),
     "--font-text-md-size": px(15),

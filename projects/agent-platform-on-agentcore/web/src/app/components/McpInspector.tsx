@@ -14,15 +14,7 @@ import {
 import { ApiClient } from "@/lib/api-client";
 import { cn, copyText } from "@/lib/utils";
 import { EmptyState } from "@/app/components/PageHeader";
-import {
-  Loader2,
-  CheckCircle2,
-  XCircle,
-  ChevronDown,
-  ChevronUp,
-  Play,
-  Settings,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Play, Settings, LoaderCircle, CircleCheck, CircleX } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Card,
@@ -510,7 +502,7 @@ export function McpInspector() {
                 >
                   {isLoadingTools ? (
                     <>
-                      <Loader2 className="size-3.5 animate-spin" />
+                      <LoaderCircle className="size-3.5 animate-spin" />
                       연결 중…
                     </>
                   ) : (
@@ -702,7 +694,7 @@ export function McpInspector() {
                 >
                   {isLoadingCognito ? (
                     <>
-                      <Loader2 className="size-3.5 animate-spin" />
+                      <LoaderCircle className="size-3.5 animate-spin" />
                       로그인 중…
                     </>
                   ) : (
@@ -783,9 +775,9 @@ export function McpInspector() {
                         >
                           <div className="flex items-center gap-2">
                             {server.success ? (
-                              <CheckCircle2 className="size-3.5 shrink-0 text-success" />
+                              <CircleCheck className="size-3.5 shrink-0 text-success" />
                             ) : (
-                              <XCircle className="size-3.5 shrink-0 text-destructive" />
+                              <CircleX className="size-3.5 shrink-0 text-destructive" />
                             )}
                             <span className="text-xs font-semibold">{server.server_name}</span>
                             <span className="truncate font-mono text-xxs text-muted-foreground">
@@ -912,7 +904,7 @@ export function McpInspector() {
                                                 >
                                                   {state.isExecuting ? (
                                                     <>
-                                                      <Loader2 className="size-3.5 animate-spin" />
+                                                      <LoaderCircle className="size-3.5 animate-spin" />
                                                       Executing...
                                                     </>
                                                   ) : (

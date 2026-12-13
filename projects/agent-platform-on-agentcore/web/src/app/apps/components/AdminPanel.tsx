@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { RefreshCw, TriangleExclamationPoint } from "lucide-react";
 import { Badge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Notice, LoadingState } from "@/app/components/PageHeader";
@@ -115,7 +115,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
 
   if (!overview) {
     return error ? (
-      <Notice tone="error" icon={AlertTriangle}>
+      <Notice tone="error" icon={TriangleExclamationPoint}>
         {error}
       </Notice>
     ) : (
@@ -131,7 +131,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
   return (
     <div className="grid gap-5">
       {error && (
-        <Notice tone="error" icon={AlertTriangle}>
+        <Notice tone="error" icon={TriangleExclamationPoint}>
           {error}
         </Notice>
       )}
@@ -168,7 +168,7 @@ export function AdminPanel({ onChanged }: { onChanged: () => void }) {
         )}
 
         {orphans.length > 0 && (
-          <Notice tone="warning" icon={AlertTriangle}>
+          <Notice tone="warning" icon={TriangleExclamationPoint}>
             <span className="grid gap-1">
               <span>레코드가 없는 주소를 내렸습니다.</span>
               <span className="font-mono text-xxs break-all">{orphans.join(", ")}</span>

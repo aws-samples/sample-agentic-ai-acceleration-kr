@@ -1,5 +1,6 @@
 "use client";
 
+import { LoaderCircle, Trash } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Loader2, Trash2 } from "lucide-react";
 
 import {
   deleteBucketSkill,
@@ -135,7 +135,7 @@ export function BucketSkillsDialog({
                     onClick={() => remove(skill.uri)}
                     aria-label={`${skill.name} 삭제`}
                   >
-                    <Trash2 className="size-4" />
+                    <Trash className="size-4" />
                   </Button>
                 </li>
               ))}
@@ -150,7 +150,7 @@ export function BucketSkillsDialog({
             닫기
           </Button>
           <Button disabled={busy || !bundle} onClick={upload}>
-            {busy && <Loader2 className="size-4 animate-spin" />}
+            {busy && <LoaderCircle className="size-4 animate-spin" />}
             업로드
           </Button>
         </DialogFooter>

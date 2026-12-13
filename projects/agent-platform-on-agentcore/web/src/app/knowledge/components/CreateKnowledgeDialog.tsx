@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FolderOpen, Loader2, Upload } from "lucide-react";
+import { FolderOpen, Upload, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -286,7 +286,7 @@ export function CreateKnowledgeDialog({
             취소
           </Button>
           <Button disabled={saving || incomplete} onClick={submit}>
-            {saving && <Loader2 className="size-4 animate-spin" />}
+            {saving && <LoaderCircle className="size-4 animate-spin" />}
             만들기
           </Button>
         </DialogFooter>

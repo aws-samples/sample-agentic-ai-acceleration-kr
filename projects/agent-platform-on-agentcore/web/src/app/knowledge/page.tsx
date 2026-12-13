@@ -1,19 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  BookOpen,
-  Bot,
-  FileText,
-  FolderOpen,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Trash2,
-  Upload,
-  Users,
-} from "lucide-react";
+import { Bot, FolderOpen, Plus, RefreshCw, Upload, Users, TriangleExclamationPoint, BookOpen, FileText, LoaderCircle, Trash } from "lucide-react";
 import { Badge, StatusDot, statusVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -166,7 +154,7 @@ export default function KnowledgePage() {
 
       <PageBody>
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
@@ -225,9 +213,9 @@ export default function KnowledgePage() {
                         }}
                       >
                         {deleting === kb.kb_key ? (
-                          <Loader2 className="size-3.5 animate-spin" />
+                          <LoaderCircle className="size-3.5 animate-spin" />
                         ) : (
-                          <Trash2 className="size-3.5" />
+                          <Trash className="size-3.5" />
                         )}
                       </Button>
                     )}
@@ -236,7 +224,7 @@ export default function KnowledgePage() {
                   <div className="mt-3 flex flex-wrap items-center gap-1">
                     <Badge shape="chip" variant={variant} title={kb.status}>
                       {isProvisioning(kb) ? (
-                        <Loader2 className="size-3 animate-spin" />
+                        <LoaderCircle className="size-3 animate-spin" />
                       ) : (
                         <StatusDot variant={variant} />
                       )}

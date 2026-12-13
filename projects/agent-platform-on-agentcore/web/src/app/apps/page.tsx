@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AppWindow, AlertTriangle, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw, AppWindow, TriangleExclamationPoint } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -106,7 +106,7 @@ export default function AppsPage() {
 
       <PageBody>
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
