@@ -172,11 +172,10 @@ module "cost_allocation_tags" {
 }
 
 module "bedrock_guardrail" {
-  source     = "../../modules/bedrock_guardrail"
-  python_bin = var.registry_python_bin
-  project    = var.project
-  region     = var.region
-  tier       = var.guardrail_tier
+  source  = "../../modules/bedrock_guardrail"
+  project = var.project
+  region  = var.region
+  tier    = var.guardrail_tier
 }
 
 module "policy_engine" {
