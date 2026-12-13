@@ -21,7 +21,7 @@ AWS 관리형 서비스를 쓰는 코드를 통합 테스트하는 방법은 보
 - **AWS와 같은 오류를 확인할 수 있습니다.** 테스트는 코드가 의존하는 오류가 실제와 같은 형태로 오는지 확인합니다.
 - **compose 파일 하나로 노트북, CI, AgentCore 세션이 같습니다.** 에이전트 이미지는 Docker와 작은 드라이버로 남아, 다른 프로젝트의 compose 파일도 실행할 수 있습니다.
 
-한계: AWS Emulator는 IAM 정책을 AWS와 같은 방식으로 평가하지 않으므로 권한 테스트에는 쓸 수 없고, 서비스와 기능에 따라 충실도가 다릅니다([Fidelity](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html)). 대부분의 통합 테스트는 에뮬레이터로 돌리고, 권한과 에뮬레이터가 다루지 않는 동작은 실제 AWS 계정에서 작은 테스트 묶음으로 확인하세요.
+한계: AWS Emulator는 IAM 정책을 AWS와 같은 방식으로 평가하지 않으므로 권한 테스트에는 쓸 수 없고, 서비스와 기능에 따라 AWS와의 일치도(fidelity)가 다릅니다([Fidelity](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html)). 대부분의 통합 테스트는 에뮬레이터로 돌리고, 권한과 에뮬레이터가 다루지 않는 동작은 실제 AWS 계정에서 작은 테스트 묶음으로 확인하세요.
 
 ## 구성
 
