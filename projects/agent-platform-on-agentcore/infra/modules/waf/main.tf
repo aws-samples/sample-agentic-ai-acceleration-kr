@@ -1,4 +1,4 @@
-# AWS WAF in front of the ALB. Opt-in (enable_waf): a web ACL bills per month
+# AWS WAF in front of the ALB. On unless enable_waf = false: a web ACL bills per month
 # and per request.
 #
 # Three rules, chosen so none of them inspects body size — chat turns and file

@@ -124,7 +124,7 @@ def test_a_bearer_that_is_not_a_jwt_is_401():
 def test_valid_access_token_resolves_the_user(monkeypatch):
     _stub_cognito(monkeypatch, {
         "token_use": "access",
-        "username": "alice",
+        "sub": "s-alice", "username": "alice",
         "cognito:groups": ["admin"],
         "exp": int(time.time()) + 3600,
     })
@@ -137,7 +137,7 @@ def test_an_id_token_is_rejected(monkeypatch):
     # id_token proves identity; access_token is the API authorisation token.
     _stub_cognito(monkeypatch, {
         "token_use": "id",
-        "username": "alice",
+        "sub": "s-alice", "username": "alice",
         "exp": int(time.time()) + 3600,
     })
     res = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
@@ -145,7 +145,7 @@ def test_an_id_token_is_rejected(monkeypatch):
 
 
 def test_bad_signature_is_401(monkeypatch):
-    _stub_cognito(monkeypatch, {"token_use": "access", "username": "alice"})
+    _stub_cognito(monkeypatch, {"token_use": "access", "sub": "s-alice", "username": "alice"})
     res = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token(bad='signature')}"})
     assert res.status_code == 401
 
@@ -153,7 +153,7 @@ def test_bad_signature_is_401(monkeypatch):
 def test_admin_group_passes_require_admin(monkeypatch):
     _stub_cognito(monkeypatch, {
         "token_use": "access",
-        "username": "alice",
+        "sub": "s-alice", "username": "alice",
         "cognito:groups": ["admin"],
     })
     res = _app().post("/admin-only", headers={"Authorization": f"Bearer {_cognito_token()}"})
@@ -164,7 +164,7 @@ def test_non_admin_is_403_not_401(monkeypatch):
     # The caller is authenticated; they just lack the role.
     _stub_cognito(monkeypatch, {
         "token_use": "access",
-        "username": "bob",
+        "sub": "s-bob", "username": "bob",
         "cognito:groups": ["user"],
     })
     res = _app().post("/admin-only", headers={"Authorization": f"Bearer {_cognito_token()}"})
@@ -172,7 +172,7 @@ def test_non_admin_is_403_not_401(monkeypatch):
 
 
 def test_no_groups_claim_is_403(monkeypatch):
-    _stub_cognito(monkeypatch, {"token_use": "access", "username": "bob"})
+    _stub_cognito(monkeypatch, {"token_use": "access", "sub": "s-bob", "username": "bob"})
     res = _app().post("/admin-only", headers={"Authorization": f"Bearer {_cognito_token()}"})
     assert res.status_code == 403
 
@@ -286,7 +286,7 @@ def test_entra_discovery_outage_is_503(entra, monkeypatch):
 def test_both_idps_coexist_and_route_by_issuer(entra, monkeypatch):
     """One deployment, two login options: a Cognito access token and an Entra
     id_token are both accepted, each by its own verifier."""
-    _stub_cognito(monkeypatch, {"token_use": "access", "username": "c-user", "cognito:groups": []})
+    _stub_cognito(monkeypatch, {"token_use": "access", "sub": "s-c-user", "username": "c-user", "cognito:groups": []})
     _stub_oidc(monkeypatch, {"sub": "e-1", "email": "a@corp.com", "groups": []})
     client = _app()
     assert client.get("/sub", headers={"Authorization": f"Bearer {_cognito_token()}"}).json()["provider"] == "cognito"
@@ -308,3 +308,18 @@ def test_auth_user_built_from_groups_alone_keeps_the_cognito_rule():
     assert not auth.AuthUser(username="x", groups=["user"]).is_admin
     assert auth.AuthUser(username="x", groups=[], role="admin").is_admin
     assert not auth.AuthUser(username="x", groups=["admin"], role="user").is_admin
+
+
+def test_a_cognito_token_without_a_subject_is_401(monkeypatch):
+    """Threads, memory, the usage ledger and the daily cost limit are all keyed
+    by `sub`. A caller with none would own "" — everyone else's unowned rows —
+    and spend with no limit and no ledger row."""
+    _stub_cognito(monkeypatch, {"username": "alice", "token_use": "access", "exp": time.time() + 3600})
+    res = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
+    assert res.status_code == 401
+
+
+def test_an_oidc_token_without_a_subject_is_401(entra, monkeypatch):
+    _stub_oidc(monkeypatch, {"preferred_username": "alice@corp.com", "groups": []})
+    res = _app().get("/who", headers={"Authorization": f"Bearer {_entra_token(sub='u1')}"})
+    assert res.status_code == 401

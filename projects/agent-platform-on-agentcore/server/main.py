@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 # Import routers
 from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps
 from core.config import APP_HOSTING_RECONCILE_SECONDS, BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_SECONDS
+from core import config as _config
+from core.deploy_guard import refuse_auth_bypass
 from core.dependencies import app_hosting_service, collector_service, streaming_service, verify_tables
 
 
@@ -59,6 +61,9 @@ async def lifespan(app: FastAPI):
     got 504 before they started (bst load test, 2026-10-18). The work is boto3
     I/O, so the pools follow the DynamoDB client's connection pool, not the CPUs.
     """
+    # First, before anything is opened: a deployed task with the local auth
+    # opt-out would serve every request as an admin (core/deploy_guard.py).
+    refuse_auth_bypass(auth_enforced=_config.AUTH_ENFORCED)
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=BLOCKING_THREADS, thread_name_prefix="blocking")
     )

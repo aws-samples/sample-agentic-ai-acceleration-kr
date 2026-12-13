@@ -34,7 +34,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, TypedDict
 
-RATE_CARD_VERSION = "2026-12-13.1"
+RATE_CARD_VERSION = "2026-12-13.2"
 
 TIERS = ("input", "output", "cache_read", "cache_write")
 # A second card for the calls whose prompt crossed the family's long-context
@@ -150,7 +150,7 @@ MODEL_RATES: Dict[str, Dict[str, Dict[str, Decimal]]] = {
     "gpt-6.2-sol": {"global": {
         "input": _D("2.00"), "output": _D("10.00"), "cache_read": _D("0.10"), "cache_write": _D("2.50"),
     }},
-    "gpt-6.3-astra": {"global": {
+    "gpt-6.2-astra": {"global": {
         "input": _D("8.00"), "output": _D("40.00"), "cache_read": _D("0.40"), "cache_write": _D("10.00"),
     }},
     "claude-haiku-5-5": {
@@ -179,7 +179,7 @@ RATE_SOURCES: Dict[str, str] = {
     "gpt-6-luna": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
     "gpt-6.1-terra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
     "gpt-6.2-sol": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
-    "gpt-6.3-astra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-6.2-astra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13 (6.3 Astra has a 0 TPM quota on this account, so 6.2 is the Astra offered)",
     "claude-haiku-5-5": "Cost Explorer 2026-10-08..10, plain and long-ctx global-standard lines; regional x1.1",
 }
 

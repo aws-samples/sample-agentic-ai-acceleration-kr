@@ -176,6 +176,14 @@ module "bedrock_guardrail" {
   project = var.project
   region  = var.region
   tier    = var.guardrail_tier
+
+  pii_block_entities = var.guardrail_pii_block
+  pii_mask_entities  = var.guardrail_pii_mask
+  pii_block_patterns = var.guardrail_pii_patterns
+  denied_topics      = var.guardrail_denied_topics
+
+  grounding_threshold = var.guardrail_grounding_threshold
+  python_bin          = var.registry_python_bin
 }
 
 module "policy_engine" {
@@ -303,16 +311,17 @@ module "iam" {
     var.browser_screenshot_bucket != "" ?
     "arn:aws:s3:::${var.browser_screenshot_bucket}" : ""
   )
-  usage_table_arn        = module.dynamodb.usage_table_arn
-  prefs_table_arn        = module.dynamodb.prefs_table_arn
-  users_table_arn        = module.dynamodb.users_table_arn
-  teams_table_arn        = module.dynamodb.teams_table_arn
-  runs_table_arn         = module.dynamodb.runs_table_arn
-  team_role_boundary_arn = module.harness_role.boundary_arn
-  policy_engine_arn      = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
-  gateway_arn            = module.mcp_gateway.gateway_arn
-  user_pool_arn          = module.cognito.user_pool_arn
-  registry_sync_role_arn = local.registry_sync_role
+  grounding_guardrail_arn = module.bedrock_guardrail.grounding_guardrail_arn
+  usage_table_arn         = module.dynamodb.usage_table_arn
+  prefs_table_arn         = module.dynamodb.prefs_table_arn
+  users_table_arn         = module.dynamodb.users_table_arn
+  teams_table_arn         = module.dynamodb.teams_table_arn
+  runs_table_arn          = module.dynamodb.runs_table_arn
+  team_role_boundary_arn  = module.harness_role.boundary_arn
+  policy_engine_arn       = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
+  gateway_arn             = module.mcp_gateway.gateway_arn
+  user_pool_arn           = module.cognito.user_pool_arn
+  registry_sync_role_arn  = local.registry_sync_role
 
   # App hosting grants (modules/iam task_apps). All empty when the feature is off.
   enable_app_hosting             = var.enable_app_hosting
@@ -397,6 +406,10 @@ module "ecs" {
     # The guardrail the server adds to every harness model call. Empty = none.
     HARNESS_GUARDRAIL_ID      = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
     HARNESS_GUARDRAIL_VERSION = var.harness_guardrail ? module.bedrock_guardrail.guardrail_version : ""
+    # The grounding-check guardrail the server applies after a knowledge-base
+    # turn. Empty = no check.
+    GROUNDING_GUARDRAIL_ID      = module.bedrock_guardrail.grounding_guardrail_arn
+    GROUNDING_GUARDRAIL_VERSION = module.bedrock_guardrail.grounding_guardrail_version
     # Registry approval takes a second admin unless the operator opts out.
     REGISTRY_ALLOW_SELF_APPROVAL = tostring(var.registry_allow_self_approval)
     # Organization page: teams the server creates at runtime live here; the
@@ -455,6 +468,18 @@ module "ecs" {
       ? "https://${local.public_host}:8443"
       : "http://${module.ecs.alb_dns_name}:8081"
     )
+  }
+}
+
+# The plan stops here rather than quietly building an HTTP-only platform. A
+# variable validation cannot read a second variable on the Terraform versions
+# this stack supports (>= 1.6), so the rule lives on a resource that holds nothing.
+resource "terraform_data" "transport_security" {
+  lifecycle {
+    precondition {
+      condition     = var.certificate_arn != "" || var.allow_insecure_http
+      error_message = "certificate_arn is empty, so the ALB would serve plain HTTP. Set certificate_arn (and public_host) for HTTPS, or allow_insecure_http = true for a demo on a trusted network."
+    }
   }
 }
 

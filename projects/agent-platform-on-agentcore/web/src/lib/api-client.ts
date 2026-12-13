@@ -10,6 +10,14 @@ import { authedFetch } from "@/lib/http";
  * still saving the interrupted turn for a moment, so this is usually transient;
  * the message is for the user, the type is for the retry.
  */
+/** The server answered the turn with a 4xx: it did not run and saved nothing. */
+export class TurnRefusedError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "TurnRefusedError";
+  }
+}
+
 export class RunInFlightError extends Error {
   constructor(threadId: string) {
     super("이전 응답이 아직 정리되는 중입니다. 잠시 후 다시 보내 주세요.");
@@ -134,6 +142,16 @@ export class ApiClient {
       const detail: string = error.detail || response.statusText;
       if (response.status === 409 && /run in flight/.test(detail)) {
         throw new RunInFlightError(threadId);
+      }
+      // Any other 4xx is the server declining the turn before it started.
+      // 429 is a daily cost limit: the server's sentence already says which
+      // limit, how much was spent and when it lifts. Shown as is — a status
+      // code in front of it would read as a fault.
+      if (response.status >= 400 && response.status < 500) {
+        throw new TurnRefusedError(
+          response.status,
+          response.status === 429 ? detail : `HTTP ${response.status}: ${detail}`
+        );
       }
       throw new Error(`HTTP ${response.status}: ${detail}`);
     }

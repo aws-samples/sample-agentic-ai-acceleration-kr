@@ -52,6 +52,7 @@ from services.browser_screenshot_service import (
     ScreenshotNotFound,
     ScreenshotsNotConfigured,
 )
+from services.budget_service import BudgetExceeded
 from services.streaming_service import AgentNotApproved, SSE_HEADERS
 import services.streaming_service as streaming_module
 from services.run_broker import RunAlreadyActive
@@ -226,6 +227,11 @@ async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
         # server derives the target itself (services/agent_access.py); a client
         # that disagrees is trying to reach something it was not given.
         raise HTTPException(status_code=403, detail=str(exc))
+    except BudgetExceeded as exc:
+        # 429: nothing is wrong with the request or the caller's rights; they
+        # (or their team) have spent today's limit. The detail says which limit,
+        # how much, and when it lifts, and the client shows it as is.
+        raise HTTPException(status_code=429, detail=str(exc))
     except ThreadAgentMismatch as exc:
         # 409, not 403: the caller owns this thread, so it is a conflict with the
         # thread's state rather than a permission failure. The client turns this

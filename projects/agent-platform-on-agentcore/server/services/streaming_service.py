@@ -23,6 +23,7 @@ from services.thread_service import ThreadService, ThreadForbidden
 from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
 from services.agent_access import bind_execution, deployed_id_usable, is_record_verdict
 from services.policy_denial import is_policy_denial, resolve_turn_team
+from services.grounding_service import is_knowledge_tool, source_text
 from core.auth import AuthUser
 from agents.agentcore_client import AgentCoreClient
 from agents.harness_client import HarnessClient
@@ -69,6 +70,23 @@ _HEARTBEAT = object()
 
 
 _ARTIFACT_TOOL_NAMES = ("create_artifact", "update_artifact")
+
+
+def _question_text(values: Any) -> str:
+    """The text of the turn's own question: the last human message's text blocks."""
+    messages = values.get("messages") if isinstance(values, dict) else None
+    for message in reversed(messages or []):
+        if isinstance(message, dict) and message.get("type") == "human":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "\n".join(
+                    block.get("text", "") for block in content
+                    if isinstance(block, dict) and isinstance(block.get("text"), str)
+                )
+            return ""
+    return ""
 
 
 def _artifact_event_from_tool_use(
@@ -387,6 +405,10 @@ def execution_config(request_config: Any, bound: Dict[str, Any]) -> Dict[str, An
     """
     return dict(bound)
 
+
+
+# How long a finished turn waits for its grounding note before ending without one.
+GROUNDING_TIMEOUT_SECONDS = 10.0
 
 
 async def _off_loop(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -973,6 +995,17 @@ class StreamingService:
                 "Could not set thread %s to %s", thread_id, status, exc_info=True
             )
 
+    def _turn_team(self, caller: Optional[AuthUser], requested_config: Dict[str, Any]) -> Optional[str]:
+        """The team this turn belongs to, for its spend, its denials and its
+        cost limit alike — one answer, so the team that is charged is the team
+        whose limit is checked."""
+        team_names = getattr(getattr(self, "team_service", None), "names", None)
+        return resolve_turn_team(
+            list(caller.teams) if caller is not None else [],
+            requested_config.get("record_team"),
+            team_names() if callable(team_names) else None,
+        )
+
     async def _prepare_run(
         self,
         thread_id: str,
@@ -986,7 +1019,7 @@ class StreamingService:
 
         Runs under a reservation (see stream_thread_execution) and raises the
         same exceptions it always did; the caller releases the reservation.
-        Returns (prepared_thread, requested_config, learned_target).
+        Returns (prepared_thread, requested_config, learned_target, turn_team).
         """
         # Only a turn that would *bind* the thread to this agent needs the
         # approval gate: a thread already pinned to the record was approved when
@@ -1021,6 +1054,17 @@ class StreamingService:
                 team_service=getattr(self, "team_service", None),
             )
         )
+
+        # The team's daily cost limit, now that the record's team is known and
+        # before the thread row exists: a refused turn writes nothing. Raises
+        # BudgetExceeded (429 at the route). The caller's own limit was checked
+        # before the thread was claimed; see stream_thread_execution.
+        # Worked out once and handed back: it is a read of the team rows, and
+        # the ledger must charge the same team the limit was checked for.
+        turn_team = await asyncio.to_thread(self._turn_team, caller, requested_config)
+        budget = getattr(self, "budget_service", None)
+        if budget is not None:
+            await asyncio.to_thread(budget.check_team, turn_team)
 
         # The agent this turn is addressed to. Pinned onto a new thread and
         # enforced on an existing one, so a thread cannot accumulate turns from
@@ -1073,7 +1117,7 @@ class StreamingService:
             time.perf_counter() - t_request,
         )
 
-        return prepared_thread, requested_config, learned_target
+        return prepared_thread, requested_config, learned_target, turn_team
 
     async def stream_thread_execution(
         self,
@@ -1103,6 +1147,14 @@ class StreamingService:
         if existing_owner and owner_sub and existing_owner != owner_sub:
             raise ThreadForbidden(f"Thread {thread_id} belongs to another user")
 
+        # The caller's daily cost limit, before anything is claimed or written.
+        # Keyed by `owner_sub` because that is the key the ledger charges the
+        # turn to. Raises BudgetExceeded (429 at the route); a read that fails
+        # lets the turn through (services/budget_service.py).
+        budget = getattr(self, "budget_service", None)
+        if budget is not None and owner_sub:
+            await asyncio.to_thread(budget.check_user, owner_sub)
+
         # Claim the thread for the whole setup, not just from the first frame.
         # Two requests used to be able to pass an "is a run active" check
         # together, and the second then ran get_or_create_thread — a whole-row
@@ -1111,7 +1163,7 @@ class StreamingService:
         # anything, and a Stop pressed during setup has a run to land on.
         reservation = await self.run_broker.claim(thread_id, owner_sub=owner_sub or None)
         try:
-            prepared_thread, requested_config, learned_target = await self._prepare_run(
+            prepared_thread, requested_config, learned_target, turn_team = await self._prepare_run(
                 thread_id, request, existing, owner_sub, t_request, caller
             )
         except BaseException:
@@ -1121,15 +1173,9 @@ class StreamingService:
 
         agent_record_id = requested_config.get("registry_record_id") or ""
         agent_name = requested_config.get("registry_agent_name") or ""
-        # The team this turn's spend and denials are attributed to. Decided once
-        # here, from the caller's groups and the record's team tag; see
-        # services/policy_denial.resolve_turn_team.
-        team_names = getattr(getattr(self, "team_service", None), "names", None)
-        turn_team = resolve_turn_team(
-            list(caller.teams) if caller is not None else [],
-            requested_config.get("record_team"),
-            team_names() if callable(team_names) else None,
-        )
+        # `turn_team`: the team this turn's spend and denials are attributed to,
+        # decided once in _prepare_run from the caller's groups and the record's
+        # team tag (services/policy_denial.resolve_turn_team).
 
         # What a reattaching client keeps from the stored record: the messages
         # from before this run, plus this run's own question — the generator
@@ -1182,6 +1228,17 @@ class StreamingService:
             # messageStop, when the per-message state has already been reset.
             current_charts: list = []
             current_verifications: list = []
+            # What a grounding check needs once the turn is over (see
+            # services/grounding_service.py): the knowledge-base text the turn
+            # retrieved, by tool call so a result re-emitted per delta is kept
+            # once, and the last answer text that was not a guardrail block. The
+            # names are turn-scoped because a result can arrive after the
+            # messageStop that reset the per-message tool state.
+            grounding = getattr(self, "grounding_service", None)
+            grounding_on = bool(grounding is not None and grounding.configured)
+            knowledge_calls: set = set()
+            knowledge_sources: Dict[str, str] = {}
+            turn_answer = ""
             # Tool calls that already carry an app, from either path: the runtime's
             # own signal or the harness fallback. Without this a runtime agent whose
             # tool the fallback can also resolve mounts the same app twice.
@@ -1657,6 +1714,8 @@ class StreamingService:
                                 
                                 current_tool_use_id = tool_use_id
                                 # Add or update tool use (allows multiple tool calls in same message)
+                                if grounding_on and is_knowledge_tool(tool_name):
+                                    knowledge_calls.add(tool_use_id)
                                 if tool_use_id not in current_tool_uses:
                                     turn_tool_names[tool_name] = (
                                         turn_tool_names.get(tool_name, 0) + 1
@@ -1731,6 +1790,13 @@ class StreamingService:
                         # tool box.
                         result_info = event_dict.get("toolResult", {})
                         result_tool_use_id = result_info.get("toolUseId")
+                        if result_tool_use_id in knowledge_calls:
+                            if result_info.get("status") == "error":
+                                knowledge_sources.pop(result_tool_use_id, None)
+                            else:
+                                knowledge_sources[result_tool_use_id] = source_text(
+                                    result_info.get("result")
+                                )
                         if result_tool_use_id in current_tool_uses:
                             current_tool_uses[result_tool_use_id]["result"] = (
                                 result_info.get("result")
@@ -1813,6 +1879,8 @@ class StreamingService:
                         )
                         if is_guardrail_intervened_stop(stop_reason) or blocked_stage is not None:
                             turn_guardrail_fallback_stage = turn_guardrail_stage
+                        elif full_text and stop_reason != "tool_use":
+                            turn_answer = full_text
                         # Reset the best-effort stage after this stop (a runtime
                         # may emit more than one messageStop); the fallback mark
                         # lives until the post-stream write.
@@ -1897,6 +1965,45 @@ class StreamingService:
                     charts=current_charts,
                     verifications=current_verifications,
                 )
+
+                # The turn is over and stored: compare the answer with what it
+                # retrieved. Advisory — the answer has streamed — so the note is
+                # sent, added to the stored message, and never fails the turn.
+                if grounding_on and knowledge_sources:
+                    pending = current_message_content
+                    if pending and not guardrail_stage_from_blocked_text(pending):
+                        turn_answer = pending
+                    note = None
+                    if turn_answer:
+                        try:
+                            # Bounded: the thread stays busy until this stream
+                            # ends, and the note is not worth holding it for.
+                            note = await asyncio.wait_for(
+                                _off_loop(
+                                    grounding.check,
+                                    _question_text(request.values),
+                                    list(knowledge_sources.values()),
+                                    turn_answer,
+                                ),
+                                timeout=GROUNDING_TIMEOUT_SECONDS,
+                            )
+                        except asyncio.TimeoutError:
+                            logger.warning("Grounding check timed out for %s; the answer carries no note", thread_id)
+                        except Exception:
+                            logger.warning("Grounding check failed for %s", thread_id, exc_info=True)
+                    if note:
+                        current_verifications.append(note)
+                        try:
+                            await _off_loop(
+                                self._attach_turn_extras,
+                                thread_id,
+                                current_messages,
+                                charts=current_charts,
+                                verifications=current_verifications,
+                            )
+                        except Exception:
+                            logger.warning("Grounding note not stored for %s", thread_id, exc_info=True)
+                        yield f"data: {json.dumps({'event': {'verification': note}}, default=str)}\n\n"
 
                 # Same blocked-text fallback if the stream ended without a
                 # messageStop that carried stopReason (some AgentCore paths).

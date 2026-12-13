@@ -31,7 +31,7 @@ ENTRA_CACHE_SECONDS = 60
 # A `provisioning`/`deleting` row older than this is a process that died
 # mid-step (a daemon thread lost to a restart, a crash in the error path).
 PROVISION_STALE_SECONDS = 300
-EDITABLE = ("label", "description", "allowed_models", "allowed_tools", "daily_cost_alert_usd", "entra_group_ids")
+EDITABLE = ("label", "description", "allowed_models", "allowed_tools", "daily_cost_alert_usd", "daily_cost_limit_usd", "entra_group_ids")
 
 
 def is_stale(updated_at: str, now: datetime, stale_after_seconds: int = PROVISION_STALE_SECONDS) -> bool:
@@ -59,7 +59,11 @@ def _from_row(row: Dict[str, Any]) -> Optional[TeamConfig]:
     name = row.get("name")
     if not isinstance(name, str) or not name:
         return None
-    alert = row.get("daily_cost_alert_usd")
+
+    def usd(key: str) -> Optional[float]:
+        value = row.get(key)
+        return float(value) if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else None
+
     return TeamConfig(
         name=name,
         label=row.get("label") if isinstance(row.get("label"), str) and row.get("label") else name,
@@ -67,7 +71,8 @@ def _from_row(row: Dict[str, Any]) -> Optional[TeamConfig]:
         execution_role_arn=str(row.get("execution_role_arn") or ""),
         allowed_models=_strings(row.get("allowed_models")),
         allowed_tools=_strings(row.get("allowed_tools")),
-        daily_cost_alert_usd=float(alert) if isinstance(alert, (int, float, Decimal)) and not isinstance(alert, bool) else None,
+        daily_cost_alert_usd=usd("daily_cost_alert_usd"),
+        daily_cost_limit_usd=usd("daily_cost_limit_usd"),
         managed_by=str(row.get("managed_by") or "platform"),
         status=str(row.get("status") or "ready"),
         error=row.get("error") if isinstance(row.get("error"), dict) else None,
@@ -197,11 +202,11 @@ class TeamService:
         if name not in teams:
             raise ValueError(f"Unknown team: {name}")
         # A field the request named is applied even when it is null: that is how
-        # the sheet clears daily_cost_alert_usd. An omitted field is left alone.
+        # the sheet clears the daily cost alert and limit. An omitted field is left alone.
         # The list fields and strings have no "cleared" meaning for null, so null
         # there still means "no change".
         sent = update.model_dump(include=update.model_fields_set)
-        changes = {k: v for k, v in sent.items() if v is not None or k == "daily_cost_alert_usd"}
+        changes = {k: v for k, v in sent.items() if v is not None or k in ("daily_cost_alert_usd", "daily_cost_limit_usd")}
         merged = teams[name].model_copy(update={**changes, "updated_by": by, "updated_at": now_iso()})
         self._write(merged)
         return merged
@@ -217,7 +222,8 @@ class TeamService:
         team = TeamConfig(
             name=req.name, label=req.label or req.name, description=req.description,
             allowed_models=list(req.allowed_models), allowed_tools=list(req.allowed_tools),
-            daily_cost_alert_usd=req.daily_cost_alert_usd, entra_group_ids=list(req.entra_group_ids),
+            daily_cost_alert_usd=req.daily_cost_alert_usd, daily_cost_limit_usd=req.daily_cost_limit_usd,
+            entra_group_ids=list(req.entra_group_ids),
             managed_by="platform", status="provisioning",
             created_by=by, created_at=now, updated_by=by, updated_at=now,
         )

@@ -729,6 +729,8 @@ export interface TeamUsageRow {
   policy_denials: number;
   denied_tools: Record<string, number>;
   daily_cost_alert_usd: number | null;
+  /** Enforced daily limit; null when the team has none. */
+  daily_cost_limit_usd: number | null;
   today_cost_micros: number;
   max_day_cost_micros: number;
   /** Days in the window at or over the alert; null when the team has no alert. */

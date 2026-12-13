@@ -1,5 +1,6 @@
 "use client";
 
+import { formatUsd } from "../teamBudget.mjs";
 import { formatMicros } from "@/app/insights/insightsFormat.mjs";
 import { alertSeries } from "@/app/insights/teamInsights.mjs";
 import { ThresholdColumns } from "@/app/insights/components/charts";
@@ -26,10 +27,10 @@ export function TeamUsage({ team }: { team: string }) {
   const failRate = row.turns > 0 ? Math.round((row.failed_turns / row.turns) * 100) : 0;
   const denied = Object.entries(row.denied_tools).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const stats: Array<[string, string, string?]> = [
-    ["모델 비용", formatMicros(row.model_cost_micros, { unpriced: row.unpriced_turns }), row.unpriced_turns > 0 ? `가격 미등록 ${row.unpriced_turns}턴 제외` : undefined],
+    ["모델 비용", (row.model_cost_micros ?? 0) > 0 ? formatUsd(row.model_cost_micros) : formatMicros(row.model_cost_micros, { unpriced: row.unpriced_turns }), row.unpriced_turns > 0 ? `가격 미등록 ${row.unpriced_turns}턴 제외` : undefined],
     ["턴", row.turns.toLocaleString("ko-KR"), `실패 ${failRate}%`],
     ["정책 거부", row.policy_denials.toLocaleString("ko-KR")],
-    ["경고 초과", row.days_over_alert === null ? "경고 없음" : `${row.days_over_alert}일`, `최대 ${formatMicros(row.max_day_cost_micros)}/일`],
+    ["경고 초과", row.days_over_alert === null ? "경고 없음" : `${row.days_over_alert}일`, `최대 ${formatUsd(row.max_day_cost_micros)}/일`],
   ];
 
   return (

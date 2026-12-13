@@ -13,6 +13,7 @@ import routes.org as org  # noqa: E402
 from core.auth import AuthUser, require_admin  # noqa: E402
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate  # noqa: E402
 from services.audit_service import AuditService  # noqa: E402
+from services.budget_service import BudgetService  # noqa: E402
 from services.org_directory_service import OrgUser  # noqa: E402
 from services.team_provisioner import ProvisionError  # noqa: E402
 from services.team_service import TeamService  # noqa: E402
@@ -135,7 +136,7 @@ def setup_function():
 
 def teardown_function():
     for name in ("_teams_override", "_provisioner_override", "_directory_override", "_audit_override",
-                 "_usage_override", "_registry_override", "_known_tools_override"):
+                 "_usage_override", "_registry_override", "_known_tools_override", "_budget_override"):
         setattr(org, name, None)
     org._run_in_background = org._thread_background
 
@@ -147,6 +148,8 @@ def wire(provisioner=None, directory=None, registry=None):
     org._provisioner_override = provisioner or Provisioner()
     org._directory_override = directory or Directory()
     org._audit_override = AuditService(table)
+    # A ledger to read spend from, so a team cost limit is enforceable and may be stored.
+    org._budget_override = BudgetService(settings=table, usage=object())
     org._usage_override = Usage()
     org._registry_override = registry or Registry()
     return table
@@ -526,3 +529,28 @@ def test_todays_cost_is_null_when_the_ledger_is_unreadable():
     org._usage_override.configured = False
     fin = next(r for r in org.list_teams(user=ADMIN)["teams"] if r["name"] == "finance")
     assert fin["today_cost_micros"] is None
+
+
+def test_create_and_patch_store_the_daily_cost_limit_and_audit_it():
+    table = wire()
+    org.create_team(TeamCreate(name="hr", daily_cost_limit_usd=30.0), user=ADMIN)
+    assert org._teams_override.get("hr").daily_cost_limit_usd == 30.0
+    org.update_team("hr", TeamConfigUpdate(daily_cost_limit_usd=45.0), user=ADMIN)
+    assert org._teams_override.get("hr").daily_cost_limit_usd == 45.0
+    entry = [e for e in table.audit if e["action"] == "team.update"][-1]
+    assert entry["before"] == {"daily_cost_limit_usd": 30.0} and entry["after"] == {"daily_cost_limit_usd": 45.0}
+    org.update_team("hr", TeamConfigUpdate.model_validate({"daily_cost_limit_usd": None}), user=ADMIN)
+    assert org._teams_override.get("hr").daily_cost_limit_usd is None
+
+
+@pytest.mark.parametrize("bad", [0, -3.5])
+def test_a_daily_cost_limit_must_be_positive(bad):
+    wire()
+    with pytest.raises(HTTPException) as caught:
+        org.create_team(TeamCreate(name="hr", daily_cost_limit_usd=bad), user=ADMIN)
+    assert caught.value.status_code == 400
+    org.create_team(TeamCreate(name="hr"), user=ADMIN)
+    with pytest.raises(HTTPException) as caught:
+        org.update_team("hr", TeamConfigUpdate(daily_cost_limit_usd=bad), user=ADMIN)
+    assert caught.value.status_code == 400
+    assert org._teams_override.get("hr").daily_cost_limit_usd is None

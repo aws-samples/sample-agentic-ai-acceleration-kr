@@ -208,16 +208,26 @@ user_password  = "<choose-a-password>"
 | `bedrock_model_id` | `global.anthropic.claude-sonnet-5-5` | 서버가 쓰는 기본 모델 |
 | `web_search_backend` | `agentcore` | Gateway 웹 검색: `agentcore`(AgentCore Web Search, API 키 불필요) / `none`. us-east-1·eu-west-1·ap-northeast-1 밖이면 `none` |
 | `registry_auto_approval` | `false` | 기본은 레지스트리 레코드가 DRAFT → 관리자 승인을 거침. `true` 로 두면 등록 즉시 승인 |
-| `alb_ingress_cidrs` | 전체 공개 | ALB 접근을 사내 대역 등으로 제한 |
-| `certificate_arn` + `public_host` | `""` | ALB 에서 TLS 종료. 비우면 HTTP 전용 |
+| `alb_ingress_cidrs` | 없음(필수) | ALB 에 들어올 수 있는 대역. 사내·VPN 대역을 적습니다. 인터넷 전체는 `["0.0.0.0/0"]` 을 직접 써야 합니다 |
+| `certificate_arn` + `public_host` | `""` | ALB 에서 TLS 종료. 비우면 plan 이 거절됩니다 |
+| `allow_insecure_http` | `false` | 인증서 없이 평문 HTTP 로 배포. 신뢰하는 망의 짧은 데모 전용 |
+| `enable_waf` | `true` | ALB 앞의 WAF(IP 당 요청 한도, IP 평판 목록, 알려진 악성 입력). 월 과금이 있어 데모는 `false` |
+| `guardrail_pii_block` / `guardrail_pii_mask` / `guardrail_pii_patterns` | 비어 있음 | 민감 정보: 차단(질문·답변 모두 거절), 마스킹(Harness 에이전트의 답변에서만 가림. Runtime 에이전트는 비동기 Guardrail 이라 마스킹되지 않음), 사용자 정의 패턴(차단) |
+| `guardrail_grounding_threshold` | `0` (꺼짐) | 지식 베이스를 쓴 답변을 검색된 문서와 대조. 근거 점수가 이 값(예: `0.7`)보다 낮으면 답변 아래에 주의 문구. 답변을 막지는 않고, 검사마다 Guardrail 호출 비용이 듭니다 등급은 `guardrail_tier` 를 따르며, 프로바이더가 이 정책의 등급을 아직 받지 않아 apply 중 `registry_python_bin` 의 Python(botocore 필요)이 API 로 지정합니다 |
+| `guardrail_denied_topics` | 비어 있음 | 금지 주제. 이름(영문) = 정의(한국어 가능) |
 | `alert_email` | `""` | CloudWatch 알람 SNS 구독 주소 |
 | `bucket_suffix` | `""` | S3 버킷 이름이 이미 쓰이고 있으면 `-<account-id>` 등을 덧붙임 |
 | `enable_agent_registry` | `true` | 조직 SCP 가 Registry API 를 막는 경우 `false` |
 | `guardrail_tier` | `STANDARD` | Guardrail 등급. `CLASSIC` 은 영어·프랑스어·스페인어만 판정해 한국어 입력은 걸러지지 않습니다. `STANDARD` 는 같은 지역권(us/eu/apac) 안의 리전으로 평가를 보냅니다 |
 
-> **HTTPS 를 권장합니다.** `certificate_arn` 없이 올리면 ALB 는 평문 HTTP 입니다. 대부분의
-> 기능은 동작하지만 Entra ID 로그인은 HTTPS 가 전제이고, 사내망 밖에 노출한다면
-> `alb_ingress_cidrs` 로 접근 범위를 좁힙니다.
+> **HTTPS 가 기본입니다.** `certificate_arn` 없이 plan 하면 "평문 HTTP 가 됩니다"라는 오류로
+> 멈춥니다. 인증서를 넣거나, 데모라면 `allow_insecure_http = true` 를 적습니다. 평문 HTTP 에서도
+> 대부분의 기능은 동작하지만 Entra ID 로그인은 HTTPS 가 전제입니다.
+>
+> **기존 배포를 올릴 때**: `terraform.tfvars` 에 `alb_ingress_cidrs` 가 없으면 plan 이 멈춥니다.
+> 지금처럼 전체 공개로 두려면 `alb_ingress_cidrs = ["0.0.0.0/0"]` 을 적습니다. WAF 는 다음
+> apply 에서 새로 붙으므로, 한 NAT 주소 뒤의 사무실이라면 `waf_rate_limit`(기본 5분에 2,000건)을
+> 인원에 맞게 올리거나 `enable_waf = false` 로 둡니다.
 
 ### apply
 

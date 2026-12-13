@@ -13,7 +13,9 @@ from pathlib import Path
 
 # Variables that get a default in variables.tf but still belong in the Required
 # tab: bedrock_model_id has a default but picking the model is a human decision.
-ALWAYS_REQUIRED = frozenset({"bedrock_model_id"})
+# The transport settings sit there too: a certificate left blank is a decision
+# (allow_insecure_http), not something to find under Advanced after the fact.
+ALWAYS_REQUIRED = frozenset({"bedrock_model_id", "certificate_arn", "public_host", "allow_insecure_http"})
 
 
 @dataclass(frozen=True)

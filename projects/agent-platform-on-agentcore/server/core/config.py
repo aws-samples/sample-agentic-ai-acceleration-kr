@@ -227,6 +227,12 @@ ALLOWED_MODELS = _csv("ALLOWED_MODELS")
 HARNESS_GUARDRAIL_ID = os.getenv("HARNESS_GUARDRAIL_ID", "").strip()
 HARNESS_GUARDRAIL_VERSION = os.getenv("HARNESS_GUARDRAIL_VERSION", "").strip() or "DRAFT"
 
+# A second guardrail that holds only a contextual grounding check. When set, a
+# turn that retrieved from a knowledge base has its answer compared with what it
+# retrieved (services/grounding_service.py). Empty = no check.
+GROUNDING_GUARDRAIL_ID = os.getenv("GROUNDING_GUARDRAIL_ID", "").strip()
+GROUNDING_GUARDRAIL_VERSION = os.getenv("GROUNDING_GUARDRAIL_VERSION", "").strip() or "DRAFT"
+
 # Registry approval needs a second person by default (routes/registry.py). A
 # deployment with one curator sets this, accepting that it has no review.
 REGISTRY_ALLOW_SELF_APPROVAL = os.getenv("REGISTRY_ALLOW_SELF_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on")

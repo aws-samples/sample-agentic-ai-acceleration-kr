@@ -38,8 +38,8 @@ export function AuditTab() {
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="rounded-md border bg-muted/30 p-2 text-xxs text-muted-foreground">
-        이 페이지에서 한 변경만 남습니다. 콘솔·IdP 쪽 변경은 팀 탭의 드리프트 점검으로 드러납니다.
+      <p className="text-xxs text-muted-foreground">
+        이 콘솔에서 한 변경만 남고, 콘솔·IdP 에서 직접 바꾼 것은 위의 드리프트로 드러납니다.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Input type="date" className="h-8 w-36 text-xs" value={from} onChange={(e) => setFrom(e.target.value)} />

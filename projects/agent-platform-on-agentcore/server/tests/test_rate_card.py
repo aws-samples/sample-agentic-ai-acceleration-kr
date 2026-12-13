@@ -391,7 +391,7 @@ def test_overview_lists_the_newest_models_apart_from_the_models_in_use():
     # for the turns already recorded on them.
     assert {family for family, _ in by_key} == {
         "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
-        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
     }
     assert resolve_rate("global.anthropic.claude-opus-4-8", "2026-12-13") is not None
 

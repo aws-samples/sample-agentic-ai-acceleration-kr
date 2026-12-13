@@ -287,6 +287,8 @@ function modelGroups(extraId?: string): Array<{
 }> {
   const groups = new Map<string, Array<{ id: string; label: string }>>();
   for (const model of BEDROCK_MODELS) {
+    // A superseded model is offered only to the harness that already runs it.
+    if (model.legacy && model.id !== extraId) continue;
     const list = groups.get(model.provider) ?? [];
     list.push({ id: model.id, label: model.label });
     groups.set(model.provider, list);

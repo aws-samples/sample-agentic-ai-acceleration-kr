@@ -261,6 +261,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       isLoading,
       isThreadLoading,
       error,
+      refused,
       status,
       interrupt,
       sendMessage,
@@ -303,6 +304,39 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // turn with a 409, so accepting the message would only lose it.
     const submitDisabled = isLoading || !!readOnly;
 
+    // A turn the server refused before it started (a daily cost limit, most
+    // often) never ran and saved nothing. Put back what was sent — the text,
+    // the attachments and the id they were uploaded under — so it can go again
+    // without retyping or re-attaching, unless the person has started something
+    // new in the meantime. Preview URLs are kept alive until then.
+    const lastSentRef = useRef<{
+      text: string;
+      attachments: typeof attachments;
+      pendingThreadId: string | null;
+    } | null>(null);
+    const dropLastSent = useCallback(() => {
+      lastSentRef.current?.attachments.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+      lastSentRef.current = null;
+    }, []);
+    useEffect(() => {
+      const sent = lastSentRef.current;
+      if (!refused || !sent) return;
+      lastSentRef.current = null;
+      if (sent.text && !(textareaRef.current?.value ?? "")) setInput(sent.text);
+      setAttachments((current) => {
+        if (current.length === 0) {
+          pendingThreadIdRef.current = sent.pendingThreadId;
+          return sent.attachments;
+        }
+        sent.attachments.forEach((item) => {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        });
+        return current;
+      });
+    }, [refused, setInput]);
+
     const handleSubmit = useCallback(
       (e?: FormEvent) => {
         if (e) {
@@ -334,6 +368,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           isClearingRef.current = false;
         }, 100);
 
+        // The previous turn's copy is no longer wanted once another goes out.
+        dropLastSent();
+        lastSentRef.current = {
+          text: messageText,
+          attachments,
+          pendingThreadId: pendingThreadIdRef.current,
+        };
         // sendMessage is now async, but we don't need to await it
         sendMessage(
           messageText,
@@ -341,14 +382,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           pendingThreadIdRef.current ?? undefined
         );
 
-        attachments.forEach((item) => {
-          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-        });
+        // Not revoked here: a refused turn hands these back (lastSentRef).
         setAttachments([]);
         pendingThreadIdRef.current = null;
         appDraftPendingRef.current = false;
       },
-      [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments]
+      [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]
     );
 
     const handleKeyDown = useCallback(
@@ -647,7 +686,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           >
             {isThreadLoading ? (
               skeleton
-            ) : processedMessages.length === 0 && emptyState ? (
+            ) : processedMessages.length === 0 && emptyState && !error ? (
               emptyState
             ) : (
               <>

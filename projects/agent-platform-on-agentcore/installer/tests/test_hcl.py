@@ -99,6 +99,8 @@ def test_required_is_no_default_plus_one_explicit_exception():
         "admin_email", "admin_password",
         "user_email", "user_password",
         "bedrock_model_id",     # model choice must not be silently defaulted
+        "alb_ingress_cidrs",    # no default: who may reach the ALB is a decision
+        "certificate_arn", "public_host", "allow_insecure_http",
     }
 
 

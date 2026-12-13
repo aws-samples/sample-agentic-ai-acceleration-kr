@@ -44,7 +44,7 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
 | 밖에서 만든 웹 앱은 어디에 올리나 | 정적 번들을 올리면 앱별 주소(CloudFront + S3)로 띄우고, 플랫폼 로그인과 공개 범위(본인·팀·전사 승인)로 여는 사람을 통제 (선택 기능, [docs/app-hosting.md](docs/app-hosting.md)) |
 | 안전한가, 잘 동작하나, 얼마 드나 | Guardrails 개입 집계, AgentCore Evaluations 점수·실패 분석, 턴 단위 사용량 원장과 AgentCore 기능별 청구 비용 |
 | 누가 무엇을 할 수 있나 | Amazon Cognito 또는 Microsoft Entra ID 로 로그인, 서버에서 역할(admin/user)과 리소스 소유권 강제 |
-| 팀 단위로 어떻게 통제하나 | 조직 관리 화면에서 팀을 만들면 Cognito 그룹·팀 실행 역할·AgentCore Policy(Cedar)가 함께 생기고, 팀별 허용 모델·툴·일일 비용 경고를 Insights 에서 본다 |
+| 팀 단위로 어떻게 통제하나 | 조직 관리 화면에서 팀을 만들면 Cognito 그룹·팀 실행 역할·AgentCore Policy(Cedar)가 함께 생기고, 팀별 허용 모델·툴·일일 비용 경고를 Insights 에서 보고, 사용자·팀 일일 비용 한도를 넘으면 그날 새 턴을 막는다 |
 
 ## 아키텍처
 
@@ -162,7 +162,7 @@ flowchart TB
 | | **Amazon Bedrock AgentCore Evaluations** | 레코드 단위 Batch Evaluation(내장 평가자)과 실패 원인 분석(Insights, preview) |
 | | **Amazon Bedrock AgentCore Observability** | 런타임 span·vended `USAGE_LOGS` 를 CloudWatch Logs 로 전달 |
 | 모델 | **Amazon Bedrock** | Anthropic Claude Sonnet 5.5 / Opus 5.5(global 추론 프로파일), 프롬프트 캐싱, 리즈닝 |
-| | **Amazon Bedrock Guardrails** | 콘텐츠 필터(HATE·INSULTS·SEXUAL·VIOLENCE·MISCONDUCT)와 프롬프트 공격 차단 |
+| | **Amazon Bedrock Guardrails** | 콘텐츠 필터(HATE·INSULTS·SEXUAL·VIOLENCE·MISCONDUCT)와 프롬프트 공격 차단. 민감 정보 차단·마스킹과 금지 주제는 변수로 켬 |
 | | **Amazon Bedrock Knowledge Bases** | 사용자별 관리형(MANAGED) 지식 베이스, S3 데이터 소스 인덱싱 |
 | 컴퓨팅·네트워크 | **Amazon ECS on AWS Fargate**, **Amazon ECR** | `web`·`server` 컨테이너 실행과 이미지 저장 |
 | | **Elastic Load Balancing (ALB)**, **Amazon VPC** | 공개 진입점, 프라이빗 서브넷 + NAT 게이트웨이 |
@@ -237,6 +237,9 @@ flowchart TB
   keyword)으로 찾습니다. 레코드 설명이 검색 관련도를 결정합니다.
 - 레코드는 DRAFT → 제출 → 승인/반려 → 폐기의 상태를 가지며, 상태 변경은 admin 만
   합니다. 채팅에서 고를 수 있는 에이전트는 Registry 레코드입니다.
+- 승인은 등록하거나 수정한 사람이 아닌 다른 admin 이 하고, 승인할 때 **출처·권한 범위·
+  네트워크 접근** 세 항목을 확인해야 합니다. 빠진 승인은 서버가 거절하고, 확인한 항목은
+  감사 원장에 남습니다. 플랫폼이 대신 검사하는 것이 아니라 승인자가 확인했다는 기록입니다.
 - Registry 에는 배포 이벤트 훅이 없으므로 등록 경로를 플랫폼이 붙입니다: Harness 생성 시
   자동 등록, Runtime 배포 스크립트의 sync, 화면의 **Sync deployed**.
 - Agent Skills 는 마크다운 또는 zip 번들로 올리고 AgentSkills 규격으로 검증합니다. 번들
@@ -417,7 +420,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므�
 ### 9. 조직과 팀 — Organization + AgentCore Policy
 
 팀은 플랫폼의 1급 개념입니다. 사용자는 Cognito 그룹 `team:<이름>` 으로 팀에 속하고, 팀마다
-허용 모델·허용 툴·일일 비용 경고가 있습니다. 레코드 가시성, harness 실행 역할, 턴별 모델
+허용 모델·허용 툴·일일 비용 경고·일일 비용 한도가 있습니다. 레코드 가시성, harness 실행 역할, 턴별 모델
 오버라이드, 게이트웨이 툴 호출이 모두 이 팀 설정을 따릅니다.
 
 - `/org`(admin)에서 팀을 만들면 서버가 **Cognito 그룹 → 팀 실행 역할(IAM, 경로
@@ -429,6 +432,13 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므�
   라이브로 읽습니다(콘솔에서 바꾼 것이 그대로 보임). Entra ID 사용자는 마지막 로그인
   스냅샷과 그룹 ID 매핑으로 읽기만 합니다.
 - 이 페이지에서 한 행위는 감사 로그 탭에, 콘솔에서 바꿔 어긋난 것은 드리프트 띠로 봅니다.
+- **일일 비용 한도**는 경고와 달리 실제로 막습니다. 채팅 턴을 시작할 때 서버가 그 사람의
+  한도(전사 기본값, 또는 사용자 시트에서 준 개인 한도·한도 없음)와 턴이 귀속되는 팀의 한도를
+  오늘 사용량과 비교해, 하나라도 넘었으면 스트림을 열지 않고 429 로 거절합니다. 업무일
+  자정에 풀리고, 그 전에는 관리자가 한도를 올립니다. 한도를 설정하기 전에는 아무도 막히지
+  않습니다. 알려진 한계: 비용은 턴이 끝날 때 기록되므로 진행 중인 턴은 끝까지 가고, 가격이
+  등록되지 않은 모델의 턴은 0원으로 집계되며, 여러 팀에 속한 사람은 귀속 팀 하나만
+  검사하고, 원장을 읽지 못하면 경고 로그를 남기고 통과시킵니다.
 - 팀의 오늘 비용은 사용량 원장에서 읽어 일일 경고와 비교해 표시하고, Insights 의 팀
   위젯이 팀별 일별 비용·점유·1인당 턴·턴당 비용·경고 대비를, 정책 위젯이 ENFORCE 차단과
   LOG_ONLY 판정을 나눠서 그립니다.
@@ -515,15 +525,29 @@ sequenceDiagram
 - **최소 권한 IAM** — ECS 태스크, Runtime 실행 역할, Harness 역할, 게이트웨이 역할,
   Knowledge Base 서비스 역할을 각각 분리합니다. 게이트웨이는 `AWS_IAM` 인증이라
   사용자 토큰이 툴 계층으로 내려가지 않습니다.
-- **모델 안전** — Bedrock Guardrail 이 런타임의 모든 모델 호출 입력·출력에 적용됩니다.
+- **모델 안전** — Bedrock Guardrail 이 런타임과 Harness 의 모든 모델 호출 입력·출력에
+  적용됩니다. 콘텐츠 필터와 프롬프트 공격 차단이 기본이고, 민감 정보(`guardrail_pii_block`
+  은 턴을 거절, `guardrail_pii_mask` 는 답변에서만 가림, `guardrail_pii_patterns` 는 주민등록번호
+  같은 사용자 정의 패턴)와 금지 주제(`guardrail_denied_topics`)는 조직 규칙에 맞춰 켭니다.
+  마스킹은 모델에 들어가는 입력을 바꾸지 못하므로 모델에 보내면 안 되는 값은 차단으로 둡니다.
+  마스킹은 Harness 에이전트의 답변에만 적용됩니다. Runtime 에이전트는 첫 글자를 빨리 내보내려고
+  Guardrail 을 비동기로 돌리는데(`agent-runtime/agents/base.py`), Bedrock 은 비동기 모드에서
+  마스킹을 하지 않습니다(도쿄 배포에서 확인: 같은 답이 Harness 에서는 `{EMAIL}`, Runtime 에서는
+  원문). 어느 에이전트에서도 보이면 안 되는 값은 차단으로 둡니다.
+  지식 베이스를 쓴 답변은 `guardrail_grounding_threshold` 를 켜면 검색된 문서와 대조해
+  (contextual grounding) 근거가 약할 때 답변 아래에 주의 문구를 붙입니다. 답변이 이미
+  스트리밍된 뒤라 차단이 아니라 알림입니다.
+- **전송과 접근 기본값** — 인증서(`certificate_arn`) 없이는 plan 이 거절되고, ALB 허용
+  대역(`alb_ingress_cidrs`)은 기본값이 없어 설치할 때 정해야 하며, WAF 는 기본으로 켜집니다.
+  서버는 배포 환경(ECS)에서 인증 우회 플래그가 켜져 있으면 기동하지 않습니다.
 - **데이터 보호** — DynamoDB 테이블은 PITR 과 삭제 보호가 켜져 있고, artifact 공유는
   만료되는 presigned URL 로만 합니다.
 
 > [!IMPORTANT]
-> 기본 배포는 ALB 를 평문 HTTP 로 엽니다. 실제 사용자에게 열기 전에 ACM 인증서
-> (`certificate_arn`)와 도메인(`public_host`)을 설정해 HTTPS 로 전환하고, ALB 보안
-> 그룹의 허용 대역을 좁히세요. 로컬 개발용 인증 우회 플래그(`AUTH_ENFORCED=false`,
-> `NEXT_PUBLIC_AUTH_DISABLED=true`)는 배포 환경에서 쓰지 않습니다.
+> 평문 HTTP 배포는 `allow_insecure_http = true` 를 직접 써야만 가능합니다. 신뢰하는 망의
+> 짧은 데모에만 쓰고, 실제 사용자에게 여는 배포는 ACM 인증서(`certificate_arn`)와
+> 도메인(`public_host`)으로 올립니다. 웹의 `NEXT_PUBLIC_AUTH_DISABLED=true` 는 빌드 시
+> 들어가는 값이라 서버가 막지 못하므로 배포 빌드에 넣지 않습니다.
 
 ## 저장소 구조
 
@@ -566,7 +590,7 @@ sequenceDiagram
 
 ### 비용
 
-이 샘플은 사용하지 않아도 비용이 나는 리소스(NAT 게이트웨이, ALB, Fargate 태스크)를
+이 샘플은 사용하지 않아도 비용이 나는 리소스(NAT 게이트웨이, ALB, WAF web ACL, Fargate 태스크)를
 포함하고, 모델 호출·AgentCore Runtime·Evaluations·Knowledge Bases 는 사용량에 따라
 과금됩니다. 쓰지 않는 동안은 다음으로 태스크를 0 으로 내리고 NAT·EIP 를 지울 수
 있습니다(데이터·ALB·AgentCore 리소스는 보존).

@@ -220,6 +220,20 @@ data "aws_iam_policy_document" "task" {
     resources = ["*"]
   }
 
+  # The server compares an answer with the knowledge-base text it used
+  # (services/grounding_service.py), on a guardrail of its own.
+  dynamic "statement" {
+    for_each = var.grounding_guardrail_arn != "" ? [var.grounding_guardrail_arn] : []
+    content {
+      sid     = "GroundingCheck"
+      effect  = "Allow"
+      actions = ["bedrock:ApplyGuardrail"]
+      # The guardrail, and the guardrail profile a Standard-tier one is
+      # evaluated through (any destination region of the geography).
+      resources = [statement.value, "arn:aws:bedrock:*:${data.aws_caller_identity.current.account_id}:guardrail-profile/*"]
+    }
+  }
+
   # The pool signs in by email, so tokens carry only the sub and the usage ledger
   # is keyed by it. Naming a person on the admin Insights views is a read-time
   # ListUsers (`sub = "…"` filter) against this one pool.

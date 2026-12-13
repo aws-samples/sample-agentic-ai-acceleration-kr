@@ -63,6 +63,11 @@ export interface Verification {
   tie?: boolean;
   verdict?: string;
   order_sensitive?: boolean;
+  /** method "grounding": the server compared the answer with the knowledge-base text it used. */
+  score?: number;
+  threshold?: number;
+  /** The text was longer than the check reads; the verdict covers its first part. */
+  partial?: boolean;
 }
 
 export interface SubAgent {

@@ -153,3 +153,9 @@ variable "app_hosting_signing_secret_arn" {
   type        = string
   default     = ""
 }
+
+variable "grounding_guardrail_arn" {
+  description = "The grounding-check guardrail the server calls with ApplyGuardrail after a knowledge-base turn. Empty skips the statement."
+  type        = string
+  default     = ""
+}
