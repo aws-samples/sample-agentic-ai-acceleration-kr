@@ -36,6 +36,7 @@ PROJECT = "orders-it"
 IMAGE_REPO = os.environ.get("LAB_IMAGE_REPO", "")
 ECR_REPO = re.compile(r"(\d{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com)/([a-z0-9._/-]+)")
 IMAGES: dict = {}  # EMU_IMAGE / TEST_RUNNER_IMAGE for compose, set by up {"prebuilt": {...}} after registry_login
+MAX_BODY = 1 << 20  # every action's payload is a few hundred bytes; the ECR token is the largest field
 ISOLATION: dict = {}  # result of the last isolation() call; up and test refuse to run unless it succeeded
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
@@ -216,8 +217,28 @@ def stage():
     os.lchown(RUN, 1000, 1000)
 
 
+EXCLUSIVE_JOBS = ("up", "test", "down")  # they share the project copy and the compose project: one at a time
+
+
+def reserve(name):
+    """Claims the job slot before the caller touches anything; returns an error message if another job is running."""
+    with LOCK:
+        busy = [n for n in EXCLUSIVE_JOBS if JOBS.get(n, {}).get("state") == "running"]
+        if busy:
+            return f"job {busy[0]} is already running"
+        JOBS[name] = {"state": "running", "t0": time.monotonic(), "steps": []}
+    return None
+
+
+def release(name, error):
+    """Ends a reserved job that failed before its steps started."""
+    with LOCK:
+        JOBS[name].update(state="exited", rc=-1, sec=round(time.monotonic() - JOBS[name]["t0"], 2),
+                          steps=[{"step": "prepare", "rc": -1, "sec": 0, "tail": error[-1500:]}])
+
+
 def run_steps(name, steps, after=None):
-    """Runs the steps in a thread, stopping at the first failure; `after` runs in any case once they finish."""
+    """Runs the steps of a reserved job in a thread, stopping at the first failure; `after` runs in any case."""
     def go():
         env = compose_env()
         try:
@@ -236,10 +257,6 @@ def run_steps(name, steps, after=None):
             JOBS[name]["rc"] = JOBS[name]["steps"][-1]["rc"] if JOBS[name]["steps"] else 0
             JOBS[name]["sec"] = round(time.monotonic() - JOBS[name]["t0"], 2)
 
-    with LOCK:
-        if JOBS.get(name, {}).get("state") == "running":
-            return {"error": f"job {name} is already running"}
-        JOBS[name] = {"state": "running", "t0": time.monotonic(), "steps": []}
     threading.Thread(target=go, daemon=True).start()
     return {"started": name}
 
@@ -253,8 +270,8 @@ def image_repo():
 def registry_login(req):
     """docker login to the lab's own ECR registry with a short-lived token the caller minted from a pull-only role.
 
-    The token is never logged or returned. docker keeps it in the agent's /root/.docker/config.json until the `up`
-    that uses it finishes, which then logs out."""
+    The token is never logged or returned. docker keeps it in the agent's /root/.docker/config.json until the next
+    `up` or `down` finishes, or the next registry_login, which all log out."""
     repo = image_repo()
     if not repo:
         return {"error": "LAB_IMAGE_REPO is not set on this runtime; prebuilt images are disabled"}
@@ -263,6 +280,7 @@ def registry_login(req):
         return {"error": f"registry must be {repo[0]} and token an ECR authorization token"}
     if not engine_ready():
         return {"error": "engine not running; call engine first"}
+    logout()  # never keep two tokens; down and the end of up also log out
     t = time.monotonic()
     p = subprocess.run(["docker", "login", "-u", "AWS", "--password-stdin", reg], input=token, capture_output=True, text=True, timeout=60)
     with LOCK:
@@ -305,11 +323,17 @@ def up(req):
         chosen = prebuilt_images(req)
     except ValueError as e:
         return {"error": str(e)}
-    with LOCK:
-        for k in ("EMU_IMAGE", "TEST_RUNNER_IMAGE"):
-            IMAGES.pop(k, None)
-        IMAGES.update({k: v for k, v in chosen.items()})
-    stage()
+    if err := reserve("up"):
+        return {"error": err}
+    try:
+        with LOCK:
+            for k in ("EMU_IMAGE", "TEST_RUNNER_IMAGE"):
+                IMAGES.pop(k, None)
+            IMAGES.update({k: v for k, v in chosen.items()})
+        stage()
+    except Exception as e:  # noqa: BLE001
+        release("up", f"{type(e).__name__}: {e}")
+        return {"error": f"stage failed: {type(e).__name__}: {e}"}
     if chosen:
         # Everything is pulled (compose pulls services in parallel), nothing is built, then one up --wait.
         return run_steps("up", [
@@ -330,12 +354,16 @@ def test(_req):
         return {"error": "engine not running; call engine first"}
     if not isolated():
         return {"error": "isolation rules are not in place; see engine's isolation result"}
+    if err := reserve("test"):
+        return {"error": err}
     shutil.rmtree(os.path.join(RUN, "app", "build", "test-results"), ignore_errors=True)  # refuses symbolic links
     return run_steps("test", [("gradle_test", compose("--profile", "test", "run", "--rm", "tests"), 1800)])
 
 
 def down(_req):
-    return run_steps("down", [("down", compose("--profile", "test", "down", "-v", "--remove-orphans"), 300)])
+    if err := reserve("down"):
+        return {"error": err}
+    return run_steps("down", [("down", compose("--profile", "test", "down", "-v", "--remove-orphans"), 300)], after=logout)
 
 
 def job(req):
@@ -416,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self):
-        # AgentCore delivers /invocations with Transfer-Encoding: chunked and no Content-Length.
+        """Request body, or None if it exceeds MAX_BODY. AgentCore sends /invocations chunked, without Content-Length."""
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             raw = b""
             while True:
@@ -424,9 +452,12 @@ class Handler(BaseHTTPRequestHandler):
                 if size == 0:
                     self.rfile.readline()
                     return raw
+                if len(raw) + size > MAX_BODY:
+                    return None
                 raw += self.rfile.read(size)
                 self.rfile.readline()
-        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        length = int(self.headers.get("Content-Length") or 0)
+        return None if length > MAX_BODY else self.rfile.read(length)
 
     def do_GET(self):
         if self.path == "/ping":
@@ -436,8 +467,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/invocations":
             return self._send(404, {"error": "not found"})
+        body = self._body()
+        if body is None:
+            self.close_connection = True
+            return self._send(413, {"error": f"request body larger than {MAX_BODY} bytes"})
         try:
-            req = json.loads(self._body() or b"{}")
+            req = json.loads(body or b"{}")
         except ValueError:
             return self._send(400, {"error": "payload is not JSON"})
         if not isinstance(req, dict) or req.get("action") not in ACTIONS:

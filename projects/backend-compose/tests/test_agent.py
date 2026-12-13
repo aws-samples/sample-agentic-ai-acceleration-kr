@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -224,3 +225,61 @@ def test_report_skips_links_and_fifos(tmp_path, monkeypatch):
     os.mkfifo(d / "TEST-fifo.xml")
     monkeypatch.setattr(agent, "RUN", str(tmp_path))
     assert agent.report({})["totals"]["tests"] == 1
+
+
+@pytest.mark.parametrize("running,action", [("up", "up"), ("test", "up"), ("up", "test"), ("up", "down"), ("down", "up")])
+def test_exclusive_jobs_refuse_before_touching_the_project(server, monkeypatch, running, action):
+    staged = []
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.ISOLATION, "ok", True)
+    monkeypatch.setattr(agent, "stage", lambda: staged.append(1))
+    monkeypatch.setitem(agent.JOBS, running, {"state": "running", "t0": 0, "steps": []})
+    _, body = call(server, json.dumps({"action": action}).encode())
+    assert body["result"]["error"] == f"job {running} is already running" and not staged
+
+
+def test_failed_stage_releases_the_job(server, monkeypatch):
+    def boom():
+        raise OSError("disk full")
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.ISOLATION, "ok", True)
+    monkeypatch.setattr(agent, "stage", boom)
+    monkeypatch.delitem(agent.JOBS, "up", raising=False)
+    _, body = call(server, b'{"action": "up"}')
+    assert "stage failed" in body["result"]["error"]
+    assert agent.JOBS["up"]["state"] == "exited" and agent.JOBS["up"]["rc"] == -1
+
+
+def test_body_over_the_limit_is_refused(server, monkeypatch):
+    monkeypatch.setattr(agent, "MAX_BODY", 64)
+    code, body = call(server, json.dumps({"action": "diag", "pad": "x" * 100}).encode())
+    assert code == 413
+    code, body = call(server, json.dumps({"action": "diag", "pad": "x" * 100}).encode(), chunked=True)
+    assert code == 413
+    assert call(server, b'{"action": "job", "job": "up"}')[0] == 200  # small requests still work
+
+
+def test_registry_login_logs_out_the_previous_token(server, monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent, "IMAGE_REPO", REPO)
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.IMAGES, "_registry", REG)
+    monkeypatch.setattr(agent, "sh", lambda args, timeout=0: calls.append(args) or {"rc": 0})
+    monkeypatch.setattr(agent.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0, "stderr": ""})())
+    _, body = call(server, json.dumps({"action": "registry_login", "registry": REG, "token": "t"}).encode())
+    assert body["result"]["rc"] == 0 and ["docker", "logout", REG] in calls and agent.IMAGES["_registry"] == REG
+
+
+def test_down_logs_out(monkeypatch):
+    calls = []
+    monkeypatch.setitem(agent.IMAGES, "_registry", REG)
+    monkeypatch.setattr(agent, "sh", lambda args, timeout=0, **k: calls.append(args) or {"rc": 0, "out": "", "err": ""})
+    monkeypatch.delitem(agent.JOBS, "down", raising=False)
+    for n in agent.EXCLUSIVE_JOBS:
+        monkeypatch.delitem(agent.JOBS, n, raising=False)
+    assert agent.down({}) == {"started": "down"}
+    for _ in range(50):
+        if agent.JOBS["down"]["state"] == "exited":
+            break
+        time.sleep(0.05)
+    assert ["docker", "logout", REG] in calls and "_registry" not in agent.IMAGES
