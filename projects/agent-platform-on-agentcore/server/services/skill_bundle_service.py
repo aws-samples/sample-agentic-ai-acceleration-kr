@@ -18,6 +18,7 @@ import posixpath
 import re
 import stat
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -74,6 +75,8 @@ _EXTRA_CONTENT_TYPES = {
 
 # delete_objects takes at most 1000 keys per call.
 _DELETE_BATCH = 1000
+# Concurrent SKILL.md reads when listing skills for the harness catalog.
+_SKILL_MD_WORKERS = 16
 
 
 @dataclass
@@ -570,14 +573,20 @@ class SkillBundleService:
             logger.warning("Could not list skills in %s: %s", self.bucket, exc)
             return []
 
-        discovered: List[DiscoveredSkill] = []
+        named: List[Tuple[str, str]] = []
         for entry in resp.get("CommonPrefixes", []):
             prefix = entry.get("Prefix", "")
             # "skills/<name>/" -> "<name>"
             name = prefix[len(f"{SKILLS_PREFIX}/"):].rstrip("/")
-            if not name:
-                continue
-            md = self._get_skill_md(prefix)
+            if name:
+                named.append((prefix, name))
+        # One GetObject per skill, read concurrently: done one after another they
+        # were most of the harness catalog's load time (0.85 s of 1.3 s on bap).
+        with ThreadPoolExecutor(max_workers=max(1, min(_SKILL_MD_WORKERS, len(named)))) as pool:
+            bodies = list(pool.map(lambda pair: self._get_skill_md(pair[0]), named))
+
+        discovered: List[DiscoveredSkill] = []
+        for (prefix, name), md in zip(named, bodies):
             if md is None:
                 logger.warning("Skipping %s: no readable SKILL.md", prefix)
                 continue
