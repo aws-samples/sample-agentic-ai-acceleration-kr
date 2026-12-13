@@ -48,7 +48,7 @@ InvokeAgentRuntime (runtimeSessionId = S)
             └─ compose 프로젝트: kafka, redis, aws-emulator ◄── tests (Gradle, uid 1000)
 ```
 
-**예제 서비스** `order-pipeline`은 `POST /orders`를 받아 Redis로 멱등성 키를 확인하고, DynamoDB에 주문을, S3에 영수증을 쓰고, Kafka에 이벤트를 발행합니다. 같은 프로세스의 워커가 이벤트를 소비해 주문 상태를 바꾸고 SQS로 알림을 보냅니다. 통합 테스트는 전체 흐름, 멱등성, Kafka 재전송 시 중복 알림 방지, 동시 주문 25건, 입력 검증, AWS 오류 형태(`ConditionalCheckFailedException`, `ValidationException`, `NoSuchKey`, `QueueDoesNotExist`)를 확인합니다. 테스트는 STS가 에뮬레이터 계정 `000000000000`을 돌려줄 때만 실행되므로 실제 AWS 계정에 리소스를 만들지 않습니다.
+**예제 서비스** `order-pipeline`은 `POST /orders`를 받아 Redis로 멱등성(idempotency) 키를 확인하고, DynamoDB에 주문을, S3에 영수증을 쓰고, Kafka에 이벤트를 발행합니다. 같은 프로세스의 워커가 이벤트를 소비해 주문 상태를 바꾸고 SQS로 알림을 보냅니다. 통합 테스트는 전체 흐름, 멱등성, Kafka 재전송 시 중복 알림 방지, 동시 주문 25건, 입력 검증, AWS 오류 형태(`ConditionalCheckFailedException`, `ValidationException`, `NoSuchKey`, `QueueDoesNotExist`)를 확인합니다. 테스트는 STS가 에뮬레이터 계정 `000000000000`을 돌려줄 때만 실행되므로 실제 AWS 계정에 리소스를 만들지 않습니다.
 
 **`agent.py`는 AI 에이전트가 아니라 테스트 하네스입니다.** AgentCore Runtime이 실행하는 컨테이너를 "에이전트"라고 부를 뿐, 모델을 호출하지 않고 정해진 동작(`diag`, `engine`, `registry_login`, `up`, `test`, `job`, `report`, `ps`, `logs`, `engine_log`, `down`)만 받습니다. 페이로드의 명령 문자열은 실행하지 않고, 서비스·작업 이름은 정해진 목록에서, 이미지는 `lab.py`가 지정한 ECR 리포지토리 하나(`LAB_IMAGE_REPO`)에서만 받습니다. AI 코딩 에이전트는 이 동작을 도구로 호출해 자기 QA에 쓸 수 있습니다. 코드를 고친 뒤 `up`, `test`, `report`로 통합 테스트를 돌리고 결과를 읽어 다시 고치는 식입니다. 더 자유롭게 탐색해야 하면 `InvokeAgentRuntimeCommand`로 셸 명령을 실행할 수 있지만, 그 명령은 root로 실행되므로 [보안 참고](#보안-참고)를 먼저 확인하세요.
 
