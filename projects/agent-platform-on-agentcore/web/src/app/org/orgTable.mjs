@@ -135,6 +135,8 @@ const ACTIONS = {
   "user.update_role": "역할 변경",
   "user.update_teams": "팀 변경",
   "user.update_limit": "비용 한도 변경",
+  "tool.approve": "툴 실행 허용",
+  "tool.deny": "툴 실행 거부",
   "user.disable": "비활성화",
   "user.enable": "복구",
   "user.reset_password": "비밀번호 초기화",

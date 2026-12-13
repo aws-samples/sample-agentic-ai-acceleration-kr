@@ -4,6 +4,8 @@ import React, { useMemo, useState, useCallback } from "react";
 import { useQueryState } from "nuqs";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
 import { ToolCallBox } from "@/app/components/ToolCallBox";
+import { ToolApprovalCard } from "@/app/components/ToolApprovalCard";
+import { approvalLabel, awaitingApproval } from "@/hooks/toolApproval.mjs";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { McpAppView } from "@/app/components/McpAppView";
 import { ArtifactCard } from "@/app/components/ArtifactCard";
@@ -231,21 +233,39 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 key={part.key}
                 className="mt-4 flex w-full flex-col gap-1.5"
               >
-                {part.calls.map((toolCall: ToolCall) => (
-                  <ToolCallBox
-                    key={toolCall.id}
-                    toolCall={toolCall}
-                    stream={stream}
-                    // Lets a browser screenshot be re-fetched once its presigned
-                    // URL has expired; see browserScreenshotUrl.
-                    threadId={threadIdParam ?? undefined}
-                    isInterrupted={
-                      isLastMessage &&
-                      toolCall.name === interruptTitle &&
-                      toolCall.id === lastToolCallId
-                    }
-                  />
-                ))}
+                {part.calls.map((toolCall: ToolCall) =>
+                  // A call the harness is holding for the person's say is a
+                  // question, not machinery: the card takes the box's place
+                  // until it is answered. Only while the turn is live — a
+                  // question nobody can answer any more is not shown as one.
+                  awaitingApproval(toolCall) && isLastMessage && isLoading ? (
+                    <ToolApprovalCard
+                      key={toolCall.id}
+                      toolCall={toolCall}
+                      threadId={threadIdParam ?? undefined}
+                    />
+                  ) : (
+                    <React.Fragment key={toolCall.id}>
+                      <ToolCallBox
+                        toolCall={toolCall}
+                        stream={stream}
+                        // Lets a browser screenshot be re-fetched once its presigned
+                        // URL has expired; see browserScreenshotUrl.
+                        threadId={threadIdParam ?? undefined}
+                        isInterrupted={
+                          isLastMessage &&
+                          toolCall.name === interruptTitle &&
+                          toolCall.id === lastToolCallId
+                        }
+                      />
+                      {approvalLabel(toolCall.approval) && (
+                        <p className="px-1 text-xs text-muted-foreground">
+                          실행 전 확인 · {approvalLabel(toolCall.approval)}
+                        </p>
+                      )}
+                    </React.Fragment>
+                  )
+                )}
               </div>
             )
           )}

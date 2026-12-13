@@ -67,6 +67,8 @@ ROUTES = [
     Route("POST", "/threads/t1/stream", False, body={}),
     Route("GET", "/threads/t1/runs/stream", False),
     Route("POST", "/threads/t1/runs/cancel", False),
+    # Answering a tool confirmation card: the owner's own chat, like streaming.
+    Route("POST", "/threads/t1/tool-approvals/call1", False, body={"decision": "deny"}),
     Route("DELETE", "/threads/t1", False),
     Route("POST", "/threads/t1/attachments", False, body={}),
     Route("GET", "/threads/t1/attachments/att1", False),

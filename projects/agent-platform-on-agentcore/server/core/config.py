@@ -257,6 +257,13 @@ RUNS_TABLE = os.getenv("RUNS_TABLE", "").strip()
 # A holder renews its leases every heartbeat; a lease not renewed for
 # RUN_LEASE_SECONDS (a task killed without shutting down) is free to claim.
 RUN_LEASE_SECONDS = float(os.getenv("RUN_LEASE_SECONDS", "60"))
+
+# Tool confirmation (services/tool_approval_service.py): the table the server
+# shares with the hook Lambda, and the Lambda a harness with confirm patterns
+# gets as its before_tool_call hook. Both empty = the feature is off: nothing
+# is asked, and a harness cannot be given confirm patterns.
+TOOL_APPROVAL_TABLE = os.getenv("TOOL_APPROVAL_TABLE", "").strip()
+TOOL_APPROVAL_LAMBDA_ARN = os.getenv("TOOL_APPROVAL_LAMBDA_ARN", "").strip()
 RUN_HEARTBEAT_SECONDS = float(os.getenv("RUN_HEARTBEAT_SECONDS", "15"))
 # The port other tasks reach this one on: uvicorn's (server/Dockerfile).
 SERVER_PORT = int(os.getenv("SERVER_PORT", "8000"))

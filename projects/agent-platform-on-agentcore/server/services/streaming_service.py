@@ -8,7 +8,7 @@ import functools
 import logging
 import time
 from datetime import datetime
-from typing import AsyncIterator, Dict, Any, Optional
+from typing import AsyncIterator, Dict, Any, Optional, List
 from fastapi.responses import StreamingResponse
 
 from services.artifact_service import ArtifactService
@@ -381,6 +381,166 @@ async def _with_heartbeats(
             pending.cancel()
 
 
+# How often a harness turn looks for a tool call waiting on the person's
+# confirmation (services/tool_approval_service.py), and how often it renews the
+# "someone can answer here" marker the hook Lambda checks.
+APPROVAL_POLL_SECONDS = 1.0
+APPROVAL_LISTEN_RENEW_SECONDS = 20.0
+# How long the end of a turn waits for a last look at the table.
+APPROVAL_FINAL_POLL_SECONDS = 3.0
+
+
+class _ApprovalWatch:
+    """One harness turn's view of the tool-confirmation table.
+
+    The harness's hook Lambda writes a question there and blocks the tool call
+    on it; the stream is silent meanwhile. This turns what the table holds into
+    stream events: `toolApprovalRequest` once per question, then
+    `toolApprovalResolved` once its answer (from any server task) is visible.
+
+    Nothing here may end the turn: every failure is logged and read as "nothing
+    new". The tool is still safe — the hook refuses on its own when it gets no
+    answer.
+    """
+
+    def __init__(self, service: Any, session_id: str, turn_deadline: Optional[int] = None):
+        self._service = service
+        self._session_id = session_id
+        # Epoch second at which the harness's own turn limit runs out, when it
+        # has one. A hook may wait past it, but the harness then refuses the
+        # tool and ends the turn, so an answer after it runs nothing: the card
+        # shows the earlier deadline and the question lapses there.
+        self._turn_deadline = turn_deadline
+        self._announced: Dict[str, bool] = {}  # tool call id -> answered
+        self._listened_at: Optional[float] = None
+        self._stopped = False
+
+    def _listen(self) -> None:
+        self._service.listen(self._session_id)
+        self._listened_at = time.monotonic()
+
+    def start(self) -> None:
+        """Say a person can answer on this session, before the harness is called."""
+        try:
+            self._listen()
+        except Exception:
+            logger.warning("Could not mark session %s as listening", self._session_id, exc_info=True)
+
+    def _poll(self) -> List[Dict[str, Any]]:
+        if self._listened_at is None or time.monotonic() - self._listened_at >= APPROVAL_LISTEN_RENEW_SECONDS:
+            self._listen()
+        events: List[Dict[str, Any]] = []
+        open_ids = set()
+        cards = self._service.pending(self._session_id)
+        if cards and self._turn_deadline is not None and time.time() >= self._turn_deadline:
+            self._service.expire_pending(self._session_id)
+            cards = self._service.pending(self._session_id)
+        for card in cards:
+            call_id = card.get("toolCallId")
+            if not call_id:
+                continue
+            open_ids.add(call_id)
+            if call_id not in self._announced:
+                self._announced[call_id] = False
+                if self._turn_deadline is not None and card.get("expiresAt"):
+                    card = {**card, "expiresAt": min(card["expiresAt"], self._turn_deadline)}
+                events.append({"event": {"toolApprovalRequest": card}})
+        for call_id, answered in self._announced.items():
+            if answered or call_id in open_ids:
+                continue
+            decision = self._service.outcome(self._session_id, call_id)
+            if decision:
+                self._announced[call_id] = True
+                events.append({"event": {"toolApprovalResolved": {"toolCallId": call_id, "decision": decision}}})
+        return events
+
+    async def poll(self) -> List[Dict[str, Any]]:
+        try:
+            return await _off_loop(self._poll)
+        except Exception:
+            logger.warning("Could not read tool confirmations for session %s", self._session_id, exc_info=True)
+            return []
+
+    def unanswered(self) -> List[str]:
+        return [call_id for call_id, answered in self._announced.items() if not answered]
+
+    def release(self) -> None:
+        """The turn was stopped: answer every open question with a refusal, so
+        the hook stops waiting. Synchronous: a closing generator cannot await."""
+        try:
+            self._service.deny_all_pending(self._session_id)
+        except Exception:
+            logger.warning("Could not release tool confirmations for session %s", self._session_id, exc_info=True)
+
+    def stop(self) -> None:
+        """The turn is over: nobody is answering on this session any more."""
+        if self._stopped:
+            return
+        self._stopped = True
+        try:
+            self._service.stop_listening(self._session_id)
+        except Exception:
+            logger.warning("Could not clear the listening mark of session %s", self._session_id, exc_info=True)
+
+
+async def _with_approvals(
+    source: AsyncIterator[Dict[str, Any]], watch: _ApprovalWatch
+) -> AsyncIterator[Dict[str, Any]]:
+    """Yield `source`'s events, plus what `watch` finds every APPROVAL_POLL_SECONDS.
+
+    Same shape as `_with_heartbeats`: the pending `__anext__` is waited on as a
+    task and never cancelled by a poll, because the stream being read is the
+    turn. Polls run on the clock, not only in silence — an answer is usually
+    followed at once by the tool's own events, and the card must not wait for
+    them to pause. One more poll after the source ends, for an answer that
+    landed in the last interval.
+    """
+    iterator = source.__aiter__()
+    pending: Optional[asyncio.Future] = None
+    polling: Optional[asyncio.Future] = None
+    last_poll = float("-inf")
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(iterator.__anext__())
+            if polling is None and time.monotonic() - last_poll >= APPROVAL_POLL_SECONDS:
+                last_poll = time.monotonic()
+                polling = asyncio.ensure_future(watch.poll())
+            # A poll in flight is waited on beside the stream, never ahead of
+            # it: a table that answers slowly must not hold back the turn.
+            waiting = {pending} if polling is None else {pending, polling}
+            due_in = None if polling is not None else max(0.0, last_poll + APPROVAL_POLL_SECONDS - time.monotonic())
+            done, _ = await asyncio.wait(waiting, timeout=due_in, return_when=asyncio.FIRST_COMPLETED)
+            if polling is not None and polling in done:
+                task, polling = polling, None
+                for found in task.result():
+                    yield found
+            if pending not in done:
+                continue
+            task, pending = pending, None
+            try:
+                item = task.result()
+            except StopAsyncIteration:
+                break
+            yield item
+        # The poll in flight may have started before the last answer landed, so
+        # one more follows it — both inside a bound the end of the turn can afford.
+        give_up_at = time.monotonic() + APPROVAL_FINAL_POLL_SECONDS
+        for _ in range(2):
+            if polling is None:
+                polling = asyncio.ensure_future(watch.poll())
+            done, _ = await asyncio.wait({polling}, timeout=max(0.0, give_up_at - time.monotonic()))
+            if not done:
+                break
+            task, polling = polling, None
+            for found in task.result():
+                yield found
+    finally:
+        for task in (pending, polling):
+            if task is not None:
+                task.cancel()
+
+
 class AgentNotApproved(Exception):
     """The turn would pin an agent whose registry record is not APPROVED.
 
@@ -709,6 +869,14 @@ class StreamingService:
                 "args": parsed_input,
                 "status": tool_use_data.get("status") or "completed",
             }
+            # Refused (or left unanswered) with nothing coming back: the tool
+            # never ran, and a reopened thread must not show it as completed.
+            if (
+                not tool_use_data.get("status")
+                and "result" not in tool_use_data
+                and tool_use_data.get("approval") in ("denied", "expired")
+            ):
+                call["status"] = "interrupted"
             # Lets a reopened thread interleave the call with the answer text the
             # way the live view did, instead of dropping every call to the bottom.
             if "content_offset" in tool_use_data:
@@ -717,6 +885,10 @@ class StreamingService:
             # that do not simply have nothing to store here.
             if "result" in tool_use_data:
                 call["result"] = tool_use_data["result"]
+            # How the person answered this call's confirmation card, so a
+            # reopened thread still says "refused" rather than just "no result".
+            if tool_use_data.get("approval"):
+                call["approval"] = tool_use_data["approval"]
             tool_calls.append(call)
         return tool_calls
 
@@ -932,6 +1104,37 @@ class StreamingService:
         usage["model_calls"] = 0
         usage["pending"] = 0
         tool_names.clear()
+
+    async def _approval_watch_for(self, agent_client: Any, thread_id: str) -> Optional[_ApprovalWatch]:
+        """The watch for this turn, when its harness has tools marked for
+        confirmation; None otherwise (then the turn does no extra work at all).
+
+        Marks the session as listening before the harness is called: the hook
+        refuses at once on a session nobody is answering on.
+        """
+        service = getattr(self, "tool_approval_service", None)
+        if service is None or not service.configured or not isinstance(agent_client, HarnessClient):
+            return None
+        try:
+            patterns = await _off_loop(service.patterns, agent_client.harness_arn)
+        except Exception:
+            # The hook cannot read them either, and refuses: nothing to relay.
+            logger.warning("Could not read confirm patterns of %s", agent_client.harness_arn, exc_info=True)
+            return None
+        if not patterns:
+            return None
+        # Taken now, just before the harness is called: slightly early is the
+        # safe side for a deadline.
+        limit = None
+        if hasattr(agent_client, "turn_limit_seconds"):
+            limit = await _off_loop(agent_client.turn_limit_seconds)
+        watch = _ApprovalWatch(
+            service,
+            AgentCoreClient._session_id(thread_id),
+            turn_deadline=int(time.time()) + limit if limit is not None else None,
+        )
+        await _off_loop(watch.start)
+        return watch
 
     def _require_approved(self, record_id: str, name: str) -> None:
         """Refuse to bind a thread to a registry record that is not APPROVED.
@@ -1217,6 +1420,10 @@ class StreamingService:
             # outside the scope where config_dict exists, and it needs the ARN.
             sweep_harness_arn: Optional[str] = None
 
+            # A harness whose builder marked tools for confirmation: this turn
+            # relays the questions its hook asks. None for every other turn.
+            approval_watch: Optional[_ApprovalWatch] = None
+
             # Track tool use for Strands Agent SDK
             current_tool_uses: Dict[str, Dict[str, Any]] = {}  # toolUseId -> {name, input}
             # A harness re-emits a tool result once per delta, each restamped
@@ -1453,6 +1660,9 @@ class StreamingService:
                     config=config_dict,
                     actor_id=actor_id,
                 )
+                approval_watch = await self._approval_watch_for(agent_client, thread_id)
+                if approval_watch is not None:
+                    raw_stream = _with_approvals(raw_stream, approval_watch)
                 # Flips false once the runtime puts the first real (non-heartbeat)
                 # event on the wire — that gap is the InvokeAgentRuntime/InvokeHarness
                 # latency (Memory retrieval + guardrail + model TTFT + any container
@@ -1853,6 +2063,12 @@ class StreamingService:
                                 verifications=current_verifications,
                             )
 
+                    if "toolApprovalResolved" in event_dict:
+                        resolved = event_dict.get("toolApprovalResolved") or {}
+                        tracked = current_tool_uses.get(resolved.get("toolCallId"))
+                        if tracked is not None:
+                            tracked["approval"] = resolved.get("decision")
+
                     # Handle messageStop event - save final AI message to thread
                     if "messageStop" in event_dict:
                         stop_info = event_dict.get("messageStop", {})
@@ -2096,6 +2312,8 @@ class StreamingService:
                         yield f"data: {json.dumps({'event': {'artifact': _artifact_event(record)}}, default=str)}\n\n"
 
                 await _off_loop(self.thread_service.update_thread_status, thread_id, ThreadStatusEnum.IDLE)
+                if approval_watch is not None:
+                    await _off_loop(approval_watch.stop)
 
                 event = StreamEvent(
                     event="end",
@@ -2122,6 +2340,14 @@ class StreamingService:
                 # from the stored record, so dropping it is what made every tool call
                 # and every token already on screen disappear, leaving the question
                 # alone. Synchronous by necessity: a closing generator cannot await.
+                if approval_watch is not None:
+                    # A hook may be waiting on a card nobody will answer now.
+                    # Refuse it, and store that on the call the card was for.
+                    approval_watch.release()
+                    for call_id in approval_watch.unanswered():
+                        if call_id in current_tool_uses:
+                            current_tool_uses[call_id]["approval"] = "denied"
+                    approval_watch.stop()
                 try:
                     self._persist_turn(
                         thread_id,
@@ -2206,6 +2432,9 @@ class StreamingService:
                 # the cancellation path above, for the same reason: whatever the
                 # agent had produced is worth keeping, and the flush has to happen
                 # even when there was no message to keep.
+                if approval_watch is not None:
+                    await _off_loop(approval_watch.release)
+                    await _off_loop(approval_watch.stop)
                 try:
                     self._persist_turn(
                         thread_id,

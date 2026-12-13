@@ -71,6 +71,8 @@ export interface HarnessCatalog {
   default_model_id: string;
   configured: boolean;
   llm_endpoints?: LlmEndpoint[];
+  /** Whether "ask before this tool runs" is deployed on this server. */
+  tool_confirmation?: boolean;
 }
 
 export interface HarnessSummary {
@@ -96,6 +98,8 @@ export interface HarnessSummary {
   max_iterations?: number | null;
   timeout_seconds?: number | null;
   allowed_tools?: string[] | null;
+  /** Tools that ask the person in the chat before they run. */
+  confirm_tools?: string[] | null;
   truncation?: TruncationSettings | null;
   memory?: MemorySettings | null;
   gateway_arns?: string[] | null;
@@ -122,6 +126,8 @@ export interface ComposeHarnessBody {
   builtin_tools: string[];
   gateway_arns: string[];
   allowed_tools?: string[];
+  /** Absent on an edit = leave as is; an empty list removes the confirmation. */
+  confirm_tools?: string[];
   max_iterations?: number;
   timeout_seconds?: number;
   max_tokens?: number;

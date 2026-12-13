@@ -40,6 +40,7 @@ from models.harness import (
     MODEL_PROVIDER_BEDROCK,
     UpdateHarnessRequest,
     allowed_tools_without_shell,
+    clean_confirm_tools,
     endpoint_model_block,
     endpoint_until,
     session_max_lifetime,
@@ -47,6 +48,7 @@ from models.harness import (
     model_block_parts,
 )
 from services.llm_endpoint_service import LlmEndpointService, provider_prefix
+from services.tool_approval_service import HOOK_NAME, ToolApprovalService, hook_block
 from models.registry import (
     CreateRecordRequest,
     RegistryRecordSummary,
@@ -193,6 +195,13 @@ def _endpoint_name(api_key_arn: Optional[str]) -> Optional[str]:
     return tail[1][len(provider_prefix()):] or None
 
 
+def _is_confirmation_hook(hook: Any) -> bool:
+    """Whether a `hooks` entry is the tool-confirmation hook this service attaches."""
+    if not isinstance(hook, dict):
+        return False
+    return any(isinstance(v, dict) and v.get("name") == HOOK_NAME for v in hook.values())
+
+
 def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
     environment = harness.get("environment") or {}
     runtime_env = environment.get("agentCoreRuntimeEnvironment") or {}
@@ -239,8 +248,13 @@ class HarnessService:
         skills_bucket: Optional[str] = None,
         bedrock=None,
         teams=None,
+        tool_approval: Optional[ToolApprovalService] = None,
     ):
         self.teams = teams
+        # "Ask before this tool runs": where a harness's confirm patterns are
+        # kept, and the hook it carries while it has any. Unconfigured (the
+        # default) = a harness cannot be given confirm patterns.
+        self.tool_approval = tool_approval or ToolApprovalService()
         # Registered LLM endpoints, resolved by name at compose time.
         self.llm_endpoints = LlmEndpointService(region=region)
         # Callable(AuthUser) -> gateway ARNs a non-admin may attach; the route
@@ -433,6 +447,7 @@ class HarnessService:
             default_model_id=BEDROCK_MODEL_ID,
             configured=bool(self.execution_role_arn),
             llm_endpoints=self._list_llm_endpoints(),
+            tool_confirmation=self.tool_approval.configured,
         )
 
     def _list_llm_endpoints(self):
@@ -722,6 +737,8 @@ class HarnessService:
         if not _HARNESS_NAME_RE.match(harness_name):
             raise ValueError(f"Invalid harness name: {harness_name}")
 
+        confirm_tools = self._confirm_patterns(req.confirm_tools)
+
         tools = self._compose_tools(
             req.mcp_record_ids, req.builtin_tools, req.gateway_arns
         )
@@ -815,12 +832,75 @@ class HarnessService:
             params["maxIterations"] = req.max_iterations
         if req.timeout_seconds:
             params["timeoutSeconds"] = req.timeout_seconds
+        if confirm_tools:
+            params["hooks"] = [hook_block(self.tool_approval.lambda_arn)]
 
         resp = self.control.create_harness(**params)
         summary = _to_harness_summary(resp.get("harness", {}))
         if not summary.harness_id:
             raise RuntimeError("CreateHarness returned no harness id")
+        if confirm_tools:
+            # The ARN the hook is keyed by exists only now. Until this write
+            # lands the hook finds no patterns and refuses every tool call — the
+            # safe side, and the harness is still CREATING anyway.
+            if not summary.harness_arn:
+                raise RuntimeError("CreateHarness returned no ARN; the confirm patterns were not stored")
+            self.tool_approval.set_patterns(summary.harness_arn, confirm_tools)
+            summary.confirm_tools = confirm_tools
         return summary
+
+    def _confirm_patterns(self, requested: Optional[List[str]]) -> List[str]:
+        """The request's confirm patterns, cleaned. Raises ValueError when they
+        are malformed, or asked for where confirmation is not deployed — never
+        dropped silently, which would look like protection and give none."""
+        patterns = clean_confirm_tools(requested)
+        if patterns and not self.tool_approval.configured:
+            raise ValueError("이 환경에는 도구 실행 전 확인 기능이 배포되어 있지 않습니다.")
+        return patterns
+
+    def _apply_confirm_tools(
+        self, harness_id: str, patterns: List[str], params: Dict[str, Any]
+    ) -> Tuple[str, Optional[List[str]]]:
+        """Put the confirmation hook in `params["hooks"]` (or take it out) and
+        return `(harness ARN, patterns it had before)` for `_settle_confirm_tools`.
+
+        The hook reads the patterns at call time, so until UpdateHarness has
+        gone through the table holds the old and the new patterns together:
+        whichever version of the harness is answering, every tool marked in
+        either still asks. A hook without patterns refuses, so the order is
+        patterns then hook when attaching, hook then patterns when detaching.
+        `hooks` replaces the whole list, so hooks that are not ours are resent.
+        """
+        current = self.control.get_harness(harnessId=harness_id).get("harness") or {}
+        arn = current.get("arn") or ""
+        hooks = current.get("hooks") or []
+        others = [h for h in hooks if not _is_confirmation_hook(h)]
+        if not patterns:
+            params["hooks"] = others
+            return arn, None
+        if not arn:
+            raise RuntimeError(f"Harness {harness_id} has no ARN; cannot store confirm patterns")
+        before = self.tool_approval.patterns(arn) if len(others) != len(hooks) else None
+        union = list(before or []) + [p for p in patterns if p not in (before or [])]
+        self.tool_approval.set_patterns(arn, union)
+        params["hooks"] = others + [hook_block(self.tool_approval.lambda_arn)]
+        return arn, before
+
+    def _settle_confirm_tools(
+        self, arn: str, patterns: List[str], before: Optional[List[str]], updated: bool
+    ) -> None:
+        """Leave the table saying what the harness now is: the new patterns
+        after an update that went through, the earlier ones after one that did
+        not (none at all when it had none)."""
+        if not arn:
+            return
+        final = patterns if updated else (before or [])
+        if not updated and not patterns:
+            return  # detaching failed before anything was written
+        if final:
+            self.tool_approval.set_patterns(arn, final)
+        else:
+            self.tool_approval.clear_patterns(arn)
 
     def update_harness(self, harness_id: str, req: UpdateHarnessRequest) -> HarnessSummary:
         """Change a harness in place; AgentCore makes a new version behind the
@@ -882,8 +962,22 @@ class HarnessService:
             params["timeoutSeconds"] = req.timeout_seconds
         if req.truncation is not None:
             params["truncation"] = req.truncation.to_api()
+        if req.confirm_tools is None:
+            resp = self.control.update_harness(**params)
+            return _to_harness_summary(resp.get("harness", {}))
 
-        resp = self.control.update_harness(**params)
+        patterns = self._confirm_patterns(req.confirm_tools)
+        arn, before = self._apply_confirm_tools(harness_id, patterns, params)
+        try:
+            resp = self.control.update_harness(**params)
+        except Exception:
+            try:
+                self._settle_confirm_tools(arn, patterns, before, updated=False)
+            except Exception:
+                # Left as the union: more tools ask than before, none fewer.
+                logger.warning("Could not restore confirm patterns of %s", harness_id, exc_info=True)
+            raise
+        self._settle_confirm_tools(arn, patterns, before, updated=True)
         return _to_harness_summary(resp.get("harness", {}))
 
     def _keep_shell_off_endpoint(
@@ -947,7 +1041,16 @@ class HarnessService:
 
     def get_harness(self, harness_id: str) -> HarnessSummary:
         resp = self.control.get_harness(harnessId=harness_id)
-        return _to_harness_summary(resp.get("harness", {}))
+        harness = resp.get("harness", {})
+        summary = _to_harness_summary(harness)
+        # Only a harness that carries the hook has patterns to read.
+        if summary.harness_arn and any(_is_confirmation_hook(h) for h in harness.get("hooks") or []):
+            try:
+                summary.confirm_tools = self.tool_approval.patterns(summary.harness_arn)
+            except Exception as exc:
+                logger.warning("Could not read confirm patterns of %s: %s", harness_id, exc)
+                summary.confirm_tools = None  # unknown, not "nothing marked"
+        return summary
 
     def gateway_target_names(self, gateway_arn: str) -> List[str]:
         """The names of the targets on one AgentCore gateway.
@@ -1139,6 +1242,11 @@ class HarnessService:
             arns = ()
 
         self.control.delete_harness(harnessId=harness_id)
+        if arns and arns[0]:
+            try:
+                self.tool_approval.clear_patterns(arns[0])
+            except Exception as exc:
+                logger.warning("Could not clear confirm patterns of %s: %s", harness_id, exc)
         return self.registry.deprecate_records_for_arns(*arns)
 
     def compose_and_register(

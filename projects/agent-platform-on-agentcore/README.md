@@ -166,9 +166,9 @@ flowchart TB
 | | **Amazon Bedrock Knowledge Bases** | 사용자별 관리형(MANAGED) 지식 베이스, S3 데이터 소스 인덱싱 |
 | 컴퓨팅·네트워크 | **Amazon ECS on AWS Fargate**, **Amazon ECR** | `web`·`server` 컨테이너 실행과 이미지 저장 |
 | | **Elastic Load Balancing (ALB)**, **Amazon VPC** | 공개 진입점, 프라이빗 서브넷 + NAT 게이트웨이 |
-| | **AWS Lambda** | 게이트웨이 툴, 내장 툴 브리지, 호출자 식별 인터셉터 |
+| | **AWS Lambda** | 게이트웨이 툴, 내장 툴 브리지, 호출자 식별 인터셉터, harness 툴 실행 전 확인 훅 |
 | 인증 | **Amazon Cognito** | User Pool 로그인, `admin` 그룹 기반 역할, `team:<이름>` 그룹이 팀 소속. 조직 관리 화면이 사용자·그룹을 직접 씀 |
-| 데이터 | **Amazon DynamoDB** | 스레드·메시지, artifact 메타데이터, Knowledge Base 상태, 사용량 원장, 팀·감사 로그, 사용자 설정 (PITR·삭제 보호) |
+| 데이터 | **Amazon DynamoDB** | 스레드·메시지, artifact 메타데이터, Knowledge Base 상태, 사용량 원장, 팀·감사 로그, 사용자 설정 (PITR·삭제 보호), 툴 실행 전 확인의 질문·답 (TTL) |
 | | **Amazon S3** | artifact·첨부 파일·지식 문서·스킬 번들 원본 |
 | 운영·비용 | **Amazon CloudWatch** | 지표·Logs Insights 드릴다운, ALB 5xx·헬스·DynamoDB 스로틀 알람 |
 | | **Amazon SNS** | 알람 알림 |
@@ -286,6 +286,15 @@ flowchart TB
 - 팀에 속한 사용자가 만든 harness 는 그 팀의 실행 역할로 돌고 `allowedTools` 는 팀 허용
   목록으로 제한됩니다. 게이트웨이 쪽에서는 같은 역할을 AgentCore Policy 가 다시 판정하므로,
   harness 정의를 우회해도 팀 밖의 툴은 호출되지 않습니다.
+- **실행 전 확인** — 만든 사람이 "실행 전 확인 툴"에 지정한 툴(`allowedTools` 와 같은
+  패턴, 예: `@builtin`, `*___send_mail`)은 실행 직전에 멈추고, 대화 중인 본인이 채팅의 확인
+  카드에서 툴 이름과 입력을 보고 **이번만 허용 / 이 대화에서 계속 허용 / 거부** 를 고릅니다.
+  harness 의 `before_tool_call` 훅(Lambda)이 답을 기다리므로 카드에서 본 그 호출이 그대로
+  실행됩니다. 거부하면 그 툴만 건너뛰고 에이전트는 이어서 답합니다. 최대 15분(턴 제한 시간이
+  더 이르면 그때)까지 기다리고, 답이 없거나 훅·저장소에 오류가 나면 실행하지 않습니다. 대화의
+  주인만 답할 수 있고(관리자도 남의 대화에는 답할 수 없음), 허용·거부는 감사 로그에 남습니다.
+  채팅에서 시작하지 않은 호출(평가 등)에서는 지정한 툴이 바로 거부됩니다. Runtime 에이전트는
+  대상이 아닙니다.
 
 <p align="center">
   <img src="docs/images/harness-compose.png" alt="/harness 조합 폼 — Registry 스킬·Knowledge Base·내장 툴을 골라 에이전트를 만듭니다" width="900"><br>

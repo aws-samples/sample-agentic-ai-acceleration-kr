@@ -63,6 +63,37 @@ def test_parse_rejects_wrong_mime_type():
         parse_resource_result(result, "ui://x/view")
 
 
+def test_parse_accepts_the_real_sdk_resource_type():
+    """설치된 mcp SDK의 실제 타입으로 검증한다.
+
+    mcp 2.x는 `mimeType`을 `mime_type` 속성으로 바꿨다. camelCase stub만 쓰던
+    테스트는 그걸 못 잡았고, 배포된 앱이 전부 "지원하지 않는 mimeType: None"으로
+    거부됐다.
+    """
+    from mcp.types import ReadResourceResult, TextResourceContents
+
+    uri = "ui://demo/app.html"
+    result = ReadResourceResult.model_validate(
+        {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": APP_MIME_TYPE,
+                    "text": "<html></html>",
+                    "_meta": {"ui": {"prefersBorder": True}},
+                }
+            ]
+        }
+    )
+    assert isinstance(result.contents[0], TextResourceContents)
+
+    payload = parse_resource_result(result, uri)
+
+    assert payload.mime_type == APP_MIME_TYPE
+    assert payload.text == "<html></html>"
+    assert payload.ui_meta == {"prefersBorder": True}
+
+
 def test_parse_rejects_uri_mismatch():
     """요청한 URI와 다른 리소스를 서버가 돌려주면 거부한다."""
     result = StubResult([StubContent("ui://other/view", APP_MIME_TYPE, "<html></html>")])
