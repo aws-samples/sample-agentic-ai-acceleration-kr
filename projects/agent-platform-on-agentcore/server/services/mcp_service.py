@@ -26,7 +26,7 @@ class MCPService:
         """
         try:
             from strands.tools.mcp import MCPClient
-            from mcp.client.streamable_http import streamablehttp_client
+            from mcp_core.transport import streamablehttp_client
             from mcp import stdio_client, StdioServerParameters
         except ImportError as e:
             logger.warning(f"MCP dependencies not available: {e}")
