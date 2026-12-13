@@ -1,0 +1,243 @@
+package com.example.orders;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
+
+/**
+ * End to end against the compose stack: HTTP -> Redis + DynamoDB + S3 -> Kafka -> worker -> DynamoDB + SQS + Redis.
+ * Refuses to run unless STS says the account is the emulator's 000000000000, so a misconfigured environment can never
+ * create resources in a real AWS account.
+ */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class EndToEndTest {
+    static Main app;
+    static HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    @BeforeAll
+    static void start() throws Exception {
+        Config c = Config.fromEnv();
+        if (c.awsEndpoint() == null) {
+            throw new IllegalStateException("AWS_ENDPOINT_URL is not set; refusing to run against real AWS");
+        }
+        String account = new Aws(c).sts.getCallerIdentity().account();
+        if (!"000000000000".equals(account)) {
+            throw new IllegalStateException("STS account is " + account + ", not the AWS Emulator; refusing to run");
+        }
+        app = new Main(c, 0);
+    }
+
+    @AfterAll
+    static void stop() throws Exception {
+        if (app != null) {
+            app.close();
+        }
+    }
+
+    static HttpResponse<String> post(String body, String idemKey) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + app.port() + "/orders"))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        if (idemKey != null) {
+            b.header("Idempotency-Key", idemKey);
+        }
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    static String placeOrder(String customer, String idemKey) throws Exception {
+        var r = post("{\"customerId\":\"" + customer + "\",\"sku\":\"SKU-1\",\"quantity\":2}", idemKey);
+        assertTrue(r.statusCode() == 201 || r.statusCode() == 200, r.body());
+        return OrderService.JSON.readTree(r.body()).get("orderId").asText();
+    }
+
+    static String awaitStatus(String orderId, String want, Duration limit) throws Exception {
+        long end = System.nanoTime() + limit.toNanos();
+        String last = null;
+        while (System.nanoTime() < end) {
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + app.port() + "/orders/" + orderId)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() == 200) {
+                last = OrderService.JSON.readTree(r.body()).get("status").asText();
+                if (want.equals(last)) {
+                    return last;
+                }
+            }
+            Thread.sleep(100);
+        }
+        return last;
+    }
+
+    /** Receives and deletes notifications until one receive (1 s long poll) comes back empty, or the limit passes. */
+    static List<Message> drainNotifications(Duration limit) {
+        List<Message> all = new ArrayList<>();
+        long end = System.nanoTime() + limit.toNanos();
+        while (System.nanoTime() < end) {
+            var msgs = app.aws.sqs.receiveMessage(r -> r.queueUrl(app.queueUrl).maxNumberOfMessages(10).waitTimeSeconds(1)).messages();
+            for (Message m : msgs) {
+                app.aws.sqs.deleteMessage(r -> r.queueUrl(app.queueUrl).receiptHandle(m.receiptHandle()));
+            }
+            all.addAll(msgs);
+            if (msgs.isEmpty()) {
+                break;
+            }
+        }
+        return all;
+    }
+
+    /** Waits until consumer group `group` has committed the end offset of every partition of the topic. */
+    static void awaitCaughtUp(String group, Duration limit) throws Exception {
+        try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, app.config.kafkaBootstrap()))) {
+            var parts = admin.describeTopics(List.of(app.config.topic())).allTopicNames().get().get(app.config.topic()).partitions().stream()
+                    .map(pi -> new TopicPartition(app.config.topic(), pi.partition())).toList();
+            Map<TopicPartition, OffsetSpec> latest = new HashMap<>();
+            parts.forEach(tp -> latest.put(tp, OffsetSpec.latest()));
+            var ends = admin.listOffsets(latest).all().get();
+            long deadline = System.nanoTime() + limit.toNanos();
+            while (System.nanoTime() < deadline) {
+                var committed = admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata().get();
+                if (parts.stream().allMatch(tp -> committed.get(tp) != null && committed.get(tp).offset() >= ends.get(tp).offset())) {
+                    return;
+                }
+                Thread.sleep(100);
+            }
+            throw new AssertionError("consumer group " + group + " did not catch up within " + limit);
+        }
+    }
+
+    @Test
+    @Order(1)
+    void orderFlowsThroughEveryService() throws Exception {
+        drainNotifications(Duration.ofSeconds(2));
+        String id = placeOrder("cust-e2e", null);
+        assertEquals("FULFILLED", awaitStatus(id, "FULFILLED", Duration.ofSeconds(60)));
+
+        var item = app.aws.ddb.getItem(r -> r.tableName(app.config.table()).key(Map.of("orderId", AttributeValue.fromS(id)))
+                .consistentRead(true)).item();
+        assertEquals("FULFILLED", item.get("status").s());
+        assertEquals("2", item.get("quantity").n());
+        assertTrue(item.containsKey("fulfilledAt"));
+
+        String receipt = app.aws.s3.getObjectAsBytes(r -> r.bucket(app.config.bucket()).key(OrderService.receiptKey(id))).asUtf8String();
+        JsonNode rj = OrderService.JSON.readTree(receipt);
+        assertEquals(id, rj.get("orderId").asText());
+        assertEquals("cust-e2e", rj.get("customerId").asText());
+
+        var notes = drainNotifications(Duration.ofSeconds(15));
+        assertTrue(notes.stream().anyMatch(m -> m.body().contains(id)), "SQS notification for " + id + ": " + notes);
+        assertEquals("FULFILLED", app.redis.get(OrderService.statusKey(id)));
+    }
+
+    @Test
+    @Order(2)
+    void idempotencyKeyReturnsTheSameOrder() throws Exception {
+        String key = UUID.randomUUID().toString();
+        var first = post("{\"customerId\":\"cust-idem\",\"sku\":\"SKU-2\",\"quantity\":1}", key);
+        var second = post("{\"customerId\":\"cust-idem\",\"sku\":\"SKU-2\",\"quantity\":1}", key);
+        assertEquals(201, first.statusCode());
+        assertEquals(200, second.statusCode());
+        JsonNode a = OrderService.JSON.readTree(first.body());
+        JsonNode b = OrderService.JSON.readTree(second.body());
+        assertEquals(a.get("orderId").asText(), b.get("orderId").asText());
+        assertTrue(b.get("duplicate").asBoolean());
+        assertEquals("FULFILLED", awaitStatus(a.get("orderId").asText(), "FULFILLED", Duration.ofSeconds(60)));
+        long notified = drainNotifications(Duration.ofSeconds(10)).stream().filter(m -> m.body().contains(a.get("orderId").asText())).count();
+        assertEquals(1, notified, "exactly one notification for one idempotent order");
+    }
+
+    @Test
+    @Order(3)
+    void redeliveredEventDoesNotNotifyTwice() throws Exception {
+        String id = placeOrder("cust-redeliver", null);
+        assertEquals("FULFILLED", awaitStatus(id, "FULFILLED", Duration.ofSeconds(60)));
+        drainNotifications(Duration.ofSeconds(5));
+        // Simulate an at-least-once redelivery: a second worker in a fresh consumer group replays the whole topic.
+        // The worker commits only after handling, so once the group has caught up any duplicate notification is in SQS.
+        String group = "replay-" + UUID.randomUUID();
+        try (var replay = new FulfillmentWorker(app.config, app.aws, app.redis, app.queueUrl, group).start()) {
+            awaitCaughtUp(group, Duration.ofSeconds(30));
+        }
+        var notes = drainNotifications(Duration.ofSeconds(3));
+        assertFalse(notes.stream().anyMatch(m -> m.body().contains(id)), "replay must not notify again: " + notes);
+    }
+
+    @Test
+    @Order(4)
+    void concurrentOrdersAllComplete() throws Exception {
+        int n = 25;
+        var pool = Executors.newFixedThreadPool(8);
+        List<Future<String>> fs = new ArrayList<>();
+        long t0 = System.nanoTime();
+        for (int i = 0; i < n; i++) {
+            int k = i;
+            fs.add(pool.submit((Callable<String>) () -> placeOrder("cust-load-" + k, null)));
+        }
+        Set<String> ids = new HashSet<>();
+        for (var f : fs) {
+            ids.add(f.get());
+        }
+        pool.shutdown();
+        for (String id : ids) {
+            assertEquals("FULFILLED", awaitStatus(id, "FULFILLED", Duration.ofSeconds(90)), id);
+        }
+        System.out.printf("concurrent: %d orders placed and fulfilled in %.1f s%n", n, (System.nanoTime() - t0) / 1e9);
+        assertEquals(n, ids.size());
+    }
+
+    @Test
+    @Order(5)
+    void badInputIsRejected() throws Exception {
+        assertEquals(400, post("{\"customerId\":\"c\",\"sku\":\"s\",\"quantity\":0}", null).statusCode());
+        assertEquals(400, post("not json", null).statusCode());
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + app.port() + "/orders/" + UUID.randomUUID())).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, r.statusCode());
+    }
+
+    /** Errors the code relies on must come back from the emulator the way AWS returns them. */
+    @Test
+    @Order(6)
+    void emulatorReturnsAwsErrors() {
+        String id = UUID.randomUUID().toString();
+        var item = Map.of("orderId", AttributeValue.fromS(id), "status", AttributeValue.fromS("PLACED"));
+        app.aws.ddb.putItem(r -> r.tableName(app.config.table()).item(item));
+        assertThrows(ConditionalCheckFailedException.class, () -> app.aws.ddb.putItem(r -> r.tableName(app.config.table())
+                .item(item).conditionExpression("attribute_not_exists(orderId)")));
+        var e = assertThrows(DynamoDbException.class, () -> app.aws.ddb.describeTable(r -> r.tableName("ab")));
+        assertEquals("ValidationException", e.awsErrorDetails().errorCode());
+        assertThrows(NoSuchKeyException.class, () -> app.aws.s3.getObjectAsBytes(r -> r.bucket(app.config.bucket()).key("missing")));
+        assertThrows(QueueDoesNotExistException.class, () -> app.aws.sqs.getQueueUrl(r -> r.queueName("no-such-queue-" + id)));
+    }
+}

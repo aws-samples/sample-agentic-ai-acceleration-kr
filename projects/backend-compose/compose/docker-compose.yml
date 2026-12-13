@@ -1,0 +1,93 @@
+# Integration-test stack for app/ (order-pipeline): Kafka, Redis, AWS Emulator, and a Gradle test runner.
+#
+# No service publishes a port. The test runner shares the emulator's network namespace (network_mode: service:...),
+# so it reaches the emulator on 127.0.0.1:9297 (where the emulator's certificate is valid and where it binds by
+# default) and Kafka/Redis by service name on the project network.
+name: orders-it
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "3"
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+      # kafka-run-class.sh otherwise enables unauthenticated JMX/RMI on a random port bound to all addresses.
+      KAFKA_JMX_OPTS: -Dcom.sun.management.jmxremote=false
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 1s
+      timeout: 10s
+      retries: 120
+    mem_limit: 1g
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:7.4.8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    mem_limit: 256m
+
+  aws-emulator:
+    build:
+      context: ./aws-emulator
+      args:
+        EMU_RPM_ARCH: ${EMU_RPM_ARCH:-x86_64}
+    # EMU_IMAGE: a prebuilt image (lab.py prebuilt) is pulled instead of built when set.
+    image: ${EMU_IMAGE:-orders-it/aws-emulator:local}
+    # Loopback only (the default bind). Telemetry off; stop by itself if a run is abandoned.
+    command: ["-p", "9297", "--telemetry", "off", "--idle-timeout", "3600"]
+    volumes:
+      - emu-home:/emu
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --cacert /emu/.aws/emulator/9297/ca.pem https://127.0.0.1:9297/__admin/health && test -s /emu/.aws/emulator/9297/truststore.p12"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    mem_limit: 2g
+
+  tests:
+    # TEST_RUNNER_IMAGE: compose/test-runner/Dockerfile, the same Gradle image with the dependency cache baked in.
+    image: ${TEST_RUNNER_IMAGE:-public.ecr.aws/docker/library/gradle:8.14.3-jdk17}
+    profiles: ["test"]
+    network_mode: service:aws-emulator
+    # Same uid as the emulator, so the 0600 credentials and trust store it writes are readable.
+    user: "1000"
+    depends_on:
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      aws-emulator: { condition: service_healthy }
+    working_dir: /src
+    environment:
+      GRADLE_USER_HOME: /home/gradle/.gradle
+      KAFKA_BOOTSTRAP: kafka:9092
+      REDIS_HOST: redis
+      AWS_ENDPOINT_URL: https://127.0.0.1:9297
+      AWS_SHARED_CREDENTIALS_FILE: /emu/.aws/emulator/9297/emulator_credentials
+      AWS_CONFIG_FILE: /emu/.aws/emulator/9297/config
+      AWS_REGION: us-east-1
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_DISABLE_HOST_PREFIX_INJECTION: "true"
+      EMULATOR_TRUSTSTORE: /emu/.aws/emulator/9297/truststore.p12
+    volumes:
+      - ${APP_DIR:-../app}:/src
+      - emu-home:/emu:ro
+      - gradle-home:/home/gradle/.gradle
+    command: ["gradle", "--no-daemon", "--console=plain", "test"]
+
+volumes:
+  emu-home: {}
+  gradle-home: {}
