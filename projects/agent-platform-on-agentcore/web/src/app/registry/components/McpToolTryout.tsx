@@ -34,10 +34,11 @@ interface ToolState {
 /**
  * Connect to a registered MCP server, list its tools, and call one.
  *
- * The registry equivalent of `RecordTryout`: a probe, not the MCP Inspector. The
- * Inspector page exists to reach *any* server from a hand-written config; this
- * only ever talks to the record that is open, so it takes no connection fields
- * and the endpoint is resolved server-side from the descriptor.
+ * The registry equivalent of `RecordTryout`. It only ever talks to the record
+ * that is open, so it takes no connection fields and the endpoint is resolved
+ * server-side from the descriptor. Keep it that way: a try-out that accepts a
+ * hand-written server config is the MCP inspector that was removed for running
+ * arbitrary commands on the server.
  *
  * Tools are fetched on demand rather than when the panel opens. A tools/list is
  * a live MCP session — a TCP connect plus an initialize round trip — and most

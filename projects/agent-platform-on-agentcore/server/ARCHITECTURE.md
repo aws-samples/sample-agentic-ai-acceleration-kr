@@ -51,7 +51,7 @@ server/
 │   ├── artifact_service.py, artifact_preview_service.py, attachment_service.py
 │   ├── browser_screenshot_service.py
 │   ├── knowledge_service.py, knowledge_provisioner.py   # Bedrock KB 4개 리소스 멱등 프로비저닝
-│   ├── mcp_service.py, mcp_apps_service.py
+│   ├── mcp_apps_service.py
 │   ├── usage_service.py, collector_service.py, pricing_service.py, rate_card_service.py,
 │   │   billing_service.py, telemetry_service.py, trace_service.py, observability_service.py,
 │   │   evaluation_service.py        # Insights 대시보드: 사용량 원장, 가격, Cost Explorer, CloudWatch
@@ -68,7 +68,7 @@ server/
 │   └── formatters/event_formatter.py
 │
 ├── mcp_core/                # MCP 클라이언트 공통 (세션, 에러 해석, _meta.ui 규칙, model context)
-├── data/                    # mcp-servers.json, 모델 단가 테이블
+├── data/                    # 모델 단가 테이블
 ├── scripts/                 # 운영 스크립트 (cost tag 활성화, 원장 백필, 데모 사용자 시드 등)
 │
 └── routes/                  # API 엔드포인트 (Controller Layer)
@@ -80,7 +80,7 @@ server/
     ├── knowledge.py         # /api/knowledge — 사용자별 Knowledge Base
     ├── registry.py          # /api/registry — Agent Registry
     ├── harness.py           # /api/harnesses — Harness 조회·생성·삭제
-    ├── mcp.py               # /api/mcp — MCP 서버 연결 테스트·툴 목록 (admin)
+    ├── mcp.py               # /api/mcp/records — 레지스트리 MCP 레코드 툴 목록·시험 호출 (admin)
     ├── mcp_apps.py          # /api/mcp-apps — MCP Apps 릴레이 (저권한)
     ├── insights.py          # /api/insights — 사용량·비용·트레이스 대시보드
     └── settings.py          # /api/settings — 관리자 플랫폼 설정
@@ -385,9 +385,10 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 "UI preloading": 호스트가 인자가 다 모이기 전에 앱을 띄우고
 `ui/notifications/tool-input-partial`로 인자를 스트리밍할 수 있어야 합니다.
 
-**설계 이유**: `/api/mcp/tools/call`은 admin 토큰을 요구하는데, 이유는 임의의 
-subprocess를 실행할 수 있기 때문입니다. MCP Apps 앱 사용자는 일반 사용자이므로, 
-저권한 별도 엔드포인트를 제공합니다.
+**설계 이유**: MCP Apps 앱 사용자는 일반 사용자이므로, 엔드포인트를 레지스트리
+`record_id`로만 정하는 저권한 엔드포인트를 둡니다. 요청 본문의 서버 설정으로 접속하던
+MCP 인스펙터(`/api/mcp/tools`, stdio 명령 실행 포함)는 서버 역할로 임의 명령을 실행하는
+경로라 삭제했습니다.
 
 ## 📚 참고 자료
 

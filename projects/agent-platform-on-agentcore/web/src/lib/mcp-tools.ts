@@ -1,9 +1,8 @@
 /**
  * Turning an MCP tool's JSON Schema into form fields, and back into arguments.
  *
- * Shared by the MCP Inspector page and the registry panel's tool try-out so the
- * two cannot disagree about what a schema means — they call the same tools and
- * would otherwise send differently-typed arguments for the same input.
+ * Used by the registry panel's tool try-out; ToolCallBox shares the result
+ * rendering so a tool result reads the same in chat and in the try-out.
  */
 
 export interface ArgumentField {
