@@ -11,6 +11,8 @@ import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { MermaidDiagram } from "@/app/components/MermaidDiagram";
 import { fileFillsPanel, fileRendererFor } from "@/app/components/filePreviewRenderer.mjs";
 import { renderPptxDeck } from "@/app/components/pptxDeckRender.mjs";
+import { withFrameCsp } from "@/app/components/artifactFrame.mjs";
+import { safeDocumentHref } from "@/app/components/documentLinks.mjs";
 import {
   fetchArtifactFile,
   fetchArtifactPreview,
@@ -370,6 +372,23 @@ function ServerPreview({
 }
 
 /**
+ * Keep a rendered document's web and mail links, opened in a new tab, and turn
+ * every other link into plain text (see documentLinks.mjs).
+ */
+function cleanDocumentLinks(root: HTMLElement) {
+  root.querySelectorAll("a").forEach((link) => {
+    const href = safeDocumentHref(link.getAttribute("href"));
+    if (href === null) {
+      link.removeAttribute("href");
+      return;
+    }
+    link.setAttribute("href", href);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+  });
+}
+
+/**
  * A .docx rendered from its own bytes: headings, emphasis, lists, tables and
  * embedded images all come from the document, not from an extraction of it.
  *
@@ -385,23 +404,34 @@ function DocxView({ blob, onFailure }: { blob: Blob; onFailure: () => void }) {
     const target = container.current;
     if (!target) return;
     let cancelled = false;
+    // Rendered off the page and attached only once its links are cleaned: the
+    // renderer copies each hyperlink's target from the file into `href`
+    // unchecked, and this lands in the platform's own DOM, where a
+    // `javascript:` link would run with the session. Detached, there is no
+    // moment at which an uncleaned link can be clicked.
+    const staging = document.createElement("div");
     // Dynamic, like MermaidDiagram: the renderer carries a zip reader and is
     // only needed once a .docx is actually opened.
     import("docx-preview")
       .then(({ renderAsync }) =>
-        renderAsync(blob, target, undefined, {
+        renderAsync(blob, staging, undefined, {
           // The panel is a narrow column, so the document flows to its width
           // instead of holding a 21cm page and forcing sideways scrolling.
           inWrapper: false,
           ignoreWidth: true,
           ignoreHeight: true,
           breakPages: false,
+          // An altChunk embeds document-provided HTML in an unsandboxed iframe.
+          renderAltChunks: false,
           // Data URLs, not blob URLs: nothing to revoke when the panel closes.
           useBase64URL: true,
         })
       )
       .then(() => {
-        if (!cancelled) setIsRendering(false);
+        if (cancelled) return;
+        cleanDocumentLinks(staging);
+        target.replaceChildren(...Array.from(staging.childNodes));
+        setIsRendering(false);
       })
       .catch((error) => {
         console.warn("docx render failed, falling back to the text preview", error);
@@ -729,6 +759,11 @@ function FilePreview({
 /**
  * Agent-authored HTML/SVG runs in a sandboxed iframe: it is model output, so it
  * must not reach the app's origin, cookies or localStorage.
+ *
+ * Nor send anything out. The sandbox alone let the document request any URL as
+ * it opened; the frame's policy (artifactFrame.mjs) allows its own inline code
+ * and a few library CDNs and nothing else, and the page's `frame-src`
+ * (src/proxy.ts) keeps the frame from being navigated away.
  */
 function SandboxedFrame({
   content,
@@ -740,8 +775,10 @@ function SandboxedFrame({
   return (
     <iframe
       title={title}
-      srcDoc={content}
+      srcDoc={withFrameCsp(content)}
       sandbox="allow-scripts"
+      // Keep the page URL out of the requests the document may make.
+      referrerPolicy="no-referrer"
       className="h-full w-full rounded-lg border border-border bg-white"
     />
   );

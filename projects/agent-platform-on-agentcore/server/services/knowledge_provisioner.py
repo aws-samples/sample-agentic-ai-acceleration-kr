@@ -22,12 +22,12 @@ gets ConflictException, which is treated as "the other one got there first".
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import boto3
 from botocore.exceptions import ClientError
 
-from core.config import AWS_REGION, KB_GATEWAY_ROLE_ARN, KB_SERVICE_ROLE_ARN
+from core.config import AWS_REGION, IDENTITY_GATE_LAMBDA_ARN, KB_GATEWAY_ROLE_ARN, KB_SERVICE_ROLE_ARN, PLATFORM
 from models.knowledge import (
     PROVISIONING_STATUSES,
     STATUS_CREATE_FAILED,
@@ -45,6 +45,9 @@ from repositories.knowledge_repository import KnowledgeRepository
 from services.registry_service import BOTO_CONFIG
 
 logger = logging.getLogger(__name__)
+
+# The function name infra/modules/identity_gate gives the gate: <project>-identity-gate.
+GATE_FUNCTION_SUFFIX = "-identity-gate"
 
 _AGENT_SERVICE = "bedrock-agent"
 _CONTROL_SERVICE = "bedrock-agentcore-control"
@@ -128,7 +131,14 @@ class KnowledgeProvisioner:
         gateway_role_arn: Optional[str] = None,
         agent: Optional[Any] = None,
         control: Optional[Any] = None,
+        gate_lambda_arn: Optional[str] = None,
     ):
+        # The identity gate (infra/modules/identity_gate): every knowledge
+        # gateway runs it as its REQUEST interceptor, so a retrieval is checked
+        # against the person in the chat. Empty = the gate is not deployed.
+        self.gate_lambda_arn = (
+            IDENTITY_GATE_LAMBDA_ARN if gate_lambda_arn is None else gate_lambda_arn
+        )
         self.repository = repository
         self.region = region or AWS_REGION
         self.service_role_arn = (
@@ -334,7 +344,7 @@ class KnowledgeProvisioner:
     def _ensure_gateway(self, record: KnowledgeBaseRecord) -> KnowledgeBaseRecord:
         name = gateway_name_for(record.kb_key)
         if record.gateway_id and record.gateway_arn:
-            self._wait_gateway(record.gateway_id)
+            self._wait_gated_gateway(record.gateway_id)
             return record
         self.repository.update(record.kb_key, status=STATUS_GATEWAY)
         gateway_id = self._find_or_create(
@@ -347,8 +357,13 @@ class KnowledgeProvisioner:
             gateway_id=gateway_id,
             gateway_arn=gateway.get("gatewayArn", ""),
         )
-        self._wait_gateway(gateway_id)
+        self._wait_gated_gateway(gateway_id)
         return record
+
+    def _wait_gated_gateway(self, gateway_id: str) -> None:
+        self._wait_gateway(gateway_id)
+        if self.gate_lambda_arn and self.attach_gate(gateway_id):
+            self._wait_gateway(gateway_id)
 
     def _create_gateway(self, record: KnowledgeBaseRecord, name: str) -> str:
         response = self.control.create_gateway(
@@ -360,8 +375,109 @@ class KnowledgeProvisioner:
             # SigV4. A harness signs outbound gateway calls with its execution
             # role, so CUSTOM_JWT would 401 at the first tool call.
             authorizerType="AWS_IAM",
+            **({"interceptorConfigurations": [self._gate_configuration()]} if self.gate_lambda_arn else {}),
         )
         return response["gatewayId"]
+
+    # --- identity gate ------------------------------------------------------------
+
+    # UpdateGateway's inputs that GetGateway also returns. UpdateGateway replaces
+    # the gateway whole — a field left out is reset (a policy engine detached, a
+    # description emptied) — so an update here sends back all of these.
+    _GATEWAY_UPDATE_FIELDS = (
+        "name", "description", "roleArn", "protocolType", "protocolConfiguration",
+        "authorizerType", "authorizerConfiguration", "kmsKeyArn",
+        "policyEngineConfiguration", "exceptionLevel",
+    )
+
+    def _gate_configuration(self) -> Dict[str, Any]:
+        return {
+            "interceptor": {"lambda": {"arn": self.gate_lambda_arn}},
+            "interceptionPoints": ["REQUEST"],
+            # The session id and the pass key arrive in the request headers.
+            "inputConfiguration": {"passRequestHeaders": True},
+        }
+
+    def _update_fields(self) -> Tuple[str, ...]:
+        """The fields to carry over, from the SDK's own model when it can be
+        read (so a field a newer API adds is carried too), else the list above."""
+        try:
+            members = self.control.meta.service_model.operation_model("UpdateGateway").input_shape.members
+            return tuple(m for m in members if m not in ("gatewayIdentifier", "interceptorConfigurations"))
+        except Exception:
+            return self._GATEWAY_UPDATE_FIELDS
+
+    def attach_gate(self, gateway_id: str) -> bool:
+        """Make the identity gate this gateway's REQUEST interceptor. False when
+        it already is. A gateway that carries another interceptor is left as it
+        is (ValueError): a gateway takes one, and replacing it is not ours to decide."""
+        gateway = self.control.get_gateway(gatewayIdentifier=gateway_id)
+        wanted = self._gate_configuration()
+        existing = gateway.get("interceptorConfigurations") or []
+        arns = [((c.get("interceptor") or {}).get("lambda") or {}).get("arn") for c in existing]
+        if arns == [self.gate_lambda_arn]:
+            current = existing[0]
+            if ("REQUEST" in (current.get("interceptionPoints") or [])
+                    and (current.get("inputConfiguration") or {}).get("passRequestHeaders") is True):
+                return False
+        elif existing:
+            raise ValueError(f"Gateway {gateway_id} already has another interceptor: {arns}")
+        carried = {field: gateway[field] for field in self._update_fields()
+                   if gateway.get(field) not in (None, "")}
+        self.control.update_gateway(gatewayIdentifier=gateway_id, **carried,
+                                    interceptorConfigurations=[wanted])
+        return True
+
+    def _is_gate(self, arn: Any) -> bool:
+        """Whether an interceptor Lambda is the identity gate: the configured
+        one, or, once the setting is gone (`identity_gate_mode = off` clears it
+        and deletes the function), the exact ARN of this deployment's function."""
+        if not isinstance(arn, str) or not arn:
+            return False
+        if self.gate_lambda_arn:
+            return arn == self.gate_lambda_arn
+        parts = self.gateway_role_arn.split(":", 5)
+        if len(parts) != 6 or parts[2] != "iam" or not parts[4]:
+            return False
+        return arn == f"arn:{parts[1]}:lambda:{self.region}:{parts[4]}:function:{PLATFORM}{GATE_FUNCTION_SUFFIX}"
+
+    def detach_gate(self, gateway_id: str) -> bool:
+        """Take the identity gate off this gateway. False when it is not on it;
+        another interceptor is left alone. Run before the gate is turned off:
+        a gateway whose interceptor Lambda is gone fails every request."""
+        gateway = self.control.get_gateway(gatewayIdentifier=gateway_id)
+        existing = gateway.get("interceptorConfigurations") or []
+        arns = [((c.get("interceptor") or {}).get("lambda") or {}).get("arn") for c in existing]
+        if len(arns) != 1 or not self._is_gate(arns[0]):
+            return False
+        carried = {field: gateway[field] for field in self._update_fields()
+                   if gateway.get(field) not in (None, "")}
+        # UpdateGateway replaces the whole gateway: leaving the field out removes it.
+        self.control.update_gateway(gatewayIdentifier=gateway_id, **carried)
+        return True
+
+    def sync_gates(self, detach: bool = False) -> Dict[str, Any]:
+        """Attach the gate to every knowledge gateway that lacks it (those made
+        before the gate was deployed), or with `detach` take it off them all
+        (before the gate is turned off). Safe to run again."""
+        result: Dict[str, Any] = {"attached": 0, "already": 0, "failed": 0, "detached": 0,
+                                  "failed_gateways": []}
+        if self.repository is None or (not detach and not self.gate_lambda_arn):
+            return result
+        for record in self.repository.all_records():
+            if not record.gateway_id:
+                continue
+            try:
+                if detach:
+                    result["detached"] += 1 if self.detach_gate(record.gateway_id) else 0
+                else:
+                    result["attached" if self.attach_gate(record.gateway_id) else "already"] += 1
+            except Exception as exc:  # noqa: BLE001
+                result["failed"] += 1
+                result["failed_gateways"].append(record.gateway_id)
+                logger.warning("Could not %s the identity gate on gateway %s of %s: %s",
+                               "detach" if detach else "attach", record.gateway_id, record.kb_key, exc)
+        return result
 
     def _find_gateway(self, name: str) -> Optional[str]:
         for item in self._paginate(self.control.list_gateways, "items"):

@@ -68,7 +68,7 @@ def session(monkeypatch):
 
 def relay_for(url="https://mcp.example/apps/mcp"):
     relay = McpAppsRelay(registry=object())
-    relay.resolve_endpoint = lambda record_id: url
+    relay.resolve_endpoint = lambda record_id, detail=None: url
     return relay
 
 
@@ -114,7 +114,7 @@ class NamedRegistry:
 
 def named_relay():
     relay = McpAppsRelay(registry=NamedRegistry())
-    relay.resolve_endpoint = lambda record_id: "https://mcp.example/apps/mcp"
+    relay.resolve_endpoint = lambda record_id, detail=None: "https://mcp.example/apps/mcp"
     return relay
 
 

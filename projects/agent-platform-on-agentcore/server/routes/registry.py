@@ -20,11 +20,14 @@ from models.registry import (
     UpdateStatusRequest,
 )
 from models.skill import (
+    MAX_BUNDLE_BYTES,
+    SKILL_NAME_PATTERN,
     InvalidSkillBundle,
     SkillBundleInfo,
     SkillFilesResponse,
     SkillStoreNotConfigured,
 )
+from routes.harness import _service as _harness_service
 from services.agent_sync_service import AgentSyncService, is_harness_managed_runtime
 from services.harness_service import HarnessNotConfigured
 from services.registry_service import (
@@ -56,7 +59,7 @@ router = APIRouter(prefix="/api/registry", tags=["registry"])
 
 
 _service = RegistryService()
-_sync_service = AgentSyncService(registry=_service, knowledge=knowledge_repository)
+_sync_service = AgentSyncService(registry=_service, harness=_harness_service, knowledge=knowledge_repository)
 _skills = SkillBundleService()
 
 
@@ -70,7 +73,6 @@ def _sync() -> AgentSyncService:
 
 from core.dependencies import team_service as _team_service  # noqa: E402 — after the singletons
 from core.dependencies import usage_service as _usage_service  # noqa: E402
-from routes.harness import _service as _harness_service  # noqa: E402
 
 # Tests swap this for a TeamService with or without declared teams.
 _teams_override = None
@@ -149,16 +151,17 @@ def list_records(
         records = _visible(_sync().deployed_agent_records(), user)
         return {"records": mark_default(records), "count": len(records)}
     try:
-        records = _registry().list_records(
-            descriptor_type=type, status=status, name=name
-        )
+        registry = _registry()
+        records = registry.list_records(descriptor_type=type, status=status, name=name)
+        if user is not None and not user.is_admin:
+            records = registry.published_summaries(records)
     except Exception as exc:
         # Registry configured but unreachable (SCP, retired namespace, outage):
-        # degrade to the same fallback rather than a blank page.
+        # Only the explicitly configured default remains usable without review.
         if not is_registry_unavailable(exc):
             _fail(exc)
-        logger.warning("Registry unavailable; listing deployed agents: %s", exc)
-        records = _sync().deployed_agent_records()
+        logger.warning("Registry unavailable; limiting fallback to the configured default: %s", exc)
+        records = [record for record in _sync().deployed_agent_records() if is_default_record(record)]
     # Outside the try: a filter error must never read as "registry unavailable".
     records = _visible(records, user)
     return {"records": mark_default(records), "count": len(records)}
@@ -199,7 +202,7 @@ def search_records(
 
 
 @router.get("/runtimes")
-def list_agent_runtimes(_: AuthUser = Depends(current_user)):
+def list_agent_runtimes(_: AuthUser = Depends(require_admin)):
     """Runtimes offered when registering an A2A agent by hand.
 
     A harness's companion runtime is left out: it rejects InvokeAgentRuntime, so a
@@ -218,7 +221,7 @@ def list_agent_runtimes(_: AuthUser = Depends(current_user)):
 
 
 @router.get("/gateways")
-def list_gateways(_: AuthUser = Depends(current_user)):
+def list_gateways(_: AuthUser = Depends(require_admin)):
     """Deployed MCP gateways, offered as composable tool surfaces."""
     try:
         gateways = _sync().composable_gateways()
@@ -228,10 +231,10 @@ def list_gateways(_: AuthUser = Depends(current_user)):
 
 
 @router.get("/deployed")
-def list_deployed_targets(_: AuthUser = Depends(current_user)):
+def list_deployed_targets(user: AuthUser = Depends(current_user)):
     """Deployed runtimes, harnesses and gateways, annotated with registration state."""
     try:
-        targets = _sync().list_deployed_targets()
+        targets = _sync().list_deployed_targets(caller=user)
         return {
             "targets": targets,
             "count": len(targets),
@@ -270,7 +273,7 @@ def sync_deployed_agents(
 # A skill is a directory, and the registry's AGENT_SKILLS descriptor holds only
 # two inline strings — AWS documents its markdown as discovery metadata and says
 # outright that the registry does not store the other files. So an upload is
-# validated, published to `s3://SKILLS_BUCKET/skills/<name>/`, and the record is
+# validated, published to a content-addressed directory in SKILLS_BUCKET, and the record is
 # created pointing at that prefix. The harness fetches the prefix; nobody touches
 # S3 by hand.
 
@@ -279,7 +282,9 @@ def _stage(file: UploadFile) -> StagedBundle:
     # The handlers below are plain `def` so FastAPI runs them on its threadpool:
     # unpacking the zip, writing the bundle to S3 and the registry calls are all
     # blocking. Starlette has already spooled the upload, so the sync read is local.
-    body = file.file.read()
+    # One byte past the limit is enough for `inspect` to say "too large"; the
+    # rest of an oversized upload is never brought into memory.
+    body = file.file.read(MAX_BUNDLE_BYTES + 1)
     return _bundles().inspect(file.filename or "", body)
 
 
@@ -313,11 +318,19 @@ def validate_skill_bundle(
 
 
 @router.get("/skills/bucket")
-def list_bucket_skills(_: AuthUser = Depends(current_user)):
+def list_bucket_skills(user: AuthUser = Depends(current_user)):
     """Skill bundles in SKILLS_BUCKET, listed without the registry — the
-    registry-off counterpart to what `GET /records` does for agents."""
+    registry-off counterpart to what `GET /records` does for agents.
+
+    With a registry, a non-admin is shown the bundles they could attach by URI
+    (HarnessService._bucket_skill_uris): the ones an approved record they can
+    see points at, not every upload of every team.
+    """
     try:
         skills = _bundles().list_skills()
+        attachable = _harness_service._bucket_skill_uris(user)
+        if attachable is not None:
+            skills = [s for s in skills if s.uri.rstrip("/") in attachable]
         return {"skills": skills, "count": len(skills)}
     except Exception as exc:
         _fail(exc)
@@ -336,6 +349,8 @@ def publish_bucket_skill(
     overwritten (publish prunes what it replaced), which is the registry-off
     equivalent of replacing a record's bundle.
     """
+    if registry_enabled():
+        raise HTTPException(status_code=409, detail="Publish the bundle through its registry record.")
     try:
         staged = _stage(file)
         info = staged.info
@@ -364,12 +379,15 @@ def delete_bucket_skill(
     The uri is checked to be inside this server's own skills bucket, so a caller
     cannot aim delete at an arbitrary location.
     """
+    if registry_enabled():
+        raise HTTPException(status_code=409, detail="Manage the bundle through its registry record.")
     bucket = _bundles().bucket
     if not bucket:
         raise HTTPException(
             status_code=503, detail="Skill storage (SKILLS_BUCKET) is not configured."
         )
-    if not uri.startswith(f"s3://{bucket}/skills/"):
+    root = f"s3://{bucket}/skills/"
+    if not uri.startswith(root) or not SKILL_NAME_PATTERN.fullmatch(uri[len(root):].removesuffix("/")):
         raise HTTPException(status_code=400, detail=f"Not a skills-bucket uri: {uri}")
     try:
         removed = _bundles().delete_prefix(uri)
@@ -412,8 +430,7 @@ def create_skill_record(
             None,
         )
         if clash:
-            # One prefix per skill name, so a second record of the same name would
-            # silently overwrite the first one's bundle.
+            # The registry exposes one active record per skill name.
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -422,7 +439,7 @@ def create_skill_record(
                 ),
             )
 
-        source = _bundles().publish(staged)
+        source = _bundles().publish(staged, revision=True)
         created = registry.create_record(
             CreateRecordRequest(
                 name=info.name,
@@ -479,7 +496,7 @@ def replace_skill_bundle(
                 f"'{current.name}' 입니다. 이름을 바꾸려면 새 스킬로 등록해주세요."
             )
 
-        source = _bundles().publish(staged)
+        source = _bundles().publish(staged, revision=True)
         updated = registry.update_record(
             record_id,
             UpdateRecordRequest(
@@ -531,7 +548,10 @@ def _record_detail(record_id: str, user: AuthUser) -> RegistryRecordDetail:
         detail = _deployed_detail(record_id)
     else:
         try:
-            detail = _registry().get_record(record_id)
+            registry = _registry()
+            detail = registry.get_record(record_id)
+            if user is not None and not user.is_admin and detail.status in ("DRAFT", "PENDING_APPROVAL", "REJECTED"):
+                detail = registry.approved_revision(record_id) or detail
         except Exception as exc:
             _fail(exc)
     # Deployed records too: a teamed harness carries its Team tag as metadata.
@@ -551,7 +571,7 @@ def get_record_defaults(record_id: str, user: AuthUser = Depends(current_user)):
 
 @router.get("/records/{record_id:path}", response_model=RegistryRecordDetail)
 def get_record(record_id: str, user: AuthUser = Depends(current_user)):
-    """The list filters by the approved revision's team; this detail by the latest's."""
+    """Members read the published revision when one exists. Admins can review edits."""
     detail = _record_detail(record_id, user)
     # The same one record the list flags, not "points at the default runtime".
     chosen = default_record(_registry()) if is_default_record(detail) else None

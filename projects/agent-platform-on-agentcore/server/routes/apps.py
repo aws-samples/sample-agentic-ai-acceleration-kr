@@ -84,7 +84,8 @@ def _read(file: UploadFile) -> bytes:
     return body
 
 
-def _source(artifact_id: str, artifact_version: int, user: AuthUser) -> Optional[VersionSource]:
+def _source(artifact_id: str, artifact_version: int, user: AuthUser,
+            body: bytes, filename: str) -> Optional[VersionSource]:
     """The artifact a version is published from, when the panel's button sent
     one. Which conversation it belongs to is read from the artifact's record
     and the caller must own that conversation (as in routes/artifacts.py): the
@@ -92,9 +93,16 @@ def _source(artifact_id: str, artifact_version: int, user: AuthUser) -> Optional
     A source that cannot be confirmed refuses the upload rather than being
     dropped, so a version never looks self-made when it was not."""
     if not artifact_id:
+        if artifact_version:
+            raise AppInvalid("출처 artifact ID가 필요합니다.")
         return None
+    artifact_service._require_configured()
     record = artifact_service._require_version(artifact_id, artifact_version)
     thread_service.require_owned(record.thread_id, user.sub, is_admin=user.is_admin)
+    if record.kind != "html" or not filename.lower().endswith((".html", ".htm")):
+        raise AppInvalid("HTML artifact만 앱의 출처로 지정할 수 있습니다.")
+    if record.size_bytes != len(body) or artifact_service.binary_body(artifact_id, artifact_version)[0] != body:
+        raise AppInvalid("올린 파일이 출처 artifact의 내용과 다릅니다.")
     return VersionSource(artifact_id=record.artifact_id, artifact_version=record.version,
                          thread_id=record.thread_id, title=(record.title or "")[:200])
 
@@ -143,8 +151,9 @@ def create_app(
     try:
         service = _service()
         service._require()
-        source = _source(artifact_id, artifact_version, user)
-        app = service.create(user, app_id, title, description, _read(file), file.filename or "", source)
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.create(user, app_id, title, description, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:
@@ -257,8 +266,9 @@ def add_version(app_id: str, background: BackgroundTasks, file: UploadFile = Fil
     try:
         service = _service()
         service.get_for(app_id, user, manage=True)      # the app first: its answer is the one to give
-        source = _source(artifact_id, artifact_version, user)
-        app = service.add_version(user, app_id, _read(file), file.filename or "", source)
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.add_version(user, app_id, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:

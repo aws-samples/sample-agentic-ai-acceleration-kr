@@ -61,6 +61,18 @@ variable "policy_engine_arn" {
   default     = ""
 }
 
+variable "attach_interceptor" {
+  type        = bool
+  description = "Whether interceptor_lambda_arn is set. Separate from the ARN for the same reason as attach_policy_engine: a new function's ARN is unknown until apply."
+  default     = false
+}
+
+variable "interceptor_lambda_arn" {
+  type        = string
+  description = "Lambda to run as this gateway's REQUEST interceptor on every inbound MCP request, with the request headers passed (the identity gate, modules/identity_gate). A gateway takes one. Empty = none."
+  default     = ""
+}
+
 variable "policy_mode" {
   type        = string
   description = "LOG_ONLY records the decision every call would get; ENFORCE applies it. Ignored when policy_engine_arn is empty. Defaults to ENFORCE to match the standalone stack."

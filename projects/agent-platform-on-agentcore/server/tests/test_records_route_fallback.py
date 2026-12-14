@@ -17,15 +17,16 @@ def _deployed(record_id, name):
                                  agent_runtime_arn="arn:x", source="deployed")
 
 
-def test_list_records_falls_back_on_client_error(monkeypatch):
+def test_list_records_only_offers_the_configured_default_on_outage(monkeypatch):
     monkeypatch.setattr(reg, "registry_enabled", lambda: True)
+    monkeypatch.setattr(reg, "is_default_record", lambda record: record.name == "x")
 
     def boom(**kw):
         raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "ListRegistryRecords")
 
     monkeypatch.setattr(reg._service, "list_records", boom)
     monkeypatch.setattr(reg._sync_service, "deployed_agent_records",
-                        lambda: [_deployed("deployed:arn:x", "x")])
+                        lambda: [_deployed("deployed:arn:x", "x"), _deployed("deployed:arn:y", "y")])
     out = reg.list_records(type=None, status=None, name=None, user=None)
     assert out["count"] == 1
     assert out["records"][0].source == "deployed"

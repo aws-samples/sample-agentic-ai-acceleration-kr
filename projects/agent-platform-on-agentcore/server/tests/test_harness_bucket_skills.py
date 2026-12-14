@@ -45,10 +45,10 @@ def _service(skills_bucket=BUCKET):
         skills_bucket=skills_bucket,
     )
     svc._control = RecordingControl()
-    svc._resolve_mcp_tools = lambda ids: []
+    svc._resolve_mcp_tools = lambda ids, read_record=None: []
     # Isolate the bucket-skill path: the registry stub has no get_record, and
     # _resolve_skills touches it even for empty inputs.
-    svc._resolve_skills = lambda record_ids, paths: []
+    svc._resolve_skills = lambda record_ids, paths, read_record=None: []
     return svc
 
 

@@ -442,3 +442,56 @@ def test_the_routes_require_a_caller(monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# --- identity gate sync --------------------------------------------------------------
+
+class _Provisioner:
+    def __init__(self):
+        self.runs = 0
+
+    def sync_gates(self):
+        self.runs += 1
+        return {"attached": 2, "already": 1, "failed": 0}
+
+
+def test_an_admin_can_attach_the_identity_gate_to_existing_knowledge_gateways(client, monkeypatch):
+    http, service = client()
+    service.provisioner = _Provisioner()
+    http.app.dependency_overrides[auth.current_user] = lambda: auth.AuthUser(
+        sub="admin-1", username="root", groups=["admin"])
+    monkeypatch.setattr(knowledge_routes, "audit", lambda *a, **k: None)
+
+    response = http.post("/api/knowledge/identity-gate/sync")
+
+    assert response.status_code == 200
+    assert response.json() == {"attached": 2, "already": 1, "failed": 0}
+    # Not swallowed by POST /{kb_key}/sync with kb_key = "identity-gate".
+    assert service.provisioner.runs == 1 and service.synced == []
+
+
+def test_a_user_cannot_run_the_identity_gate_sync(client):
+    http, service = client()
+    service.provisioner = _Provisioner()
+    assert http.post("/api/knowledge/identity-gate/sync").status_code == 403
+    assert service.provisioner.runs == 0
+
+
+def test_the_identity_gate_sync_can_detach(client, monkeypatch):
+    http, service = client()
+    seen = {}
+
+    class Detaching:
+        def sync_gates(self, detach=False):
+            seen["detach"] = detach
+            return {"attached": 0, "already": 0, "failed": 0, "detached": 3, "failed_gateways": []}
+
+    service.provisioner = Detaching()
+    http.app.dependency_overrides[auth.current_user] = lambda: auth.AuthUser(
+        sub="admin-1", username="root", groups=["admin"])
+    monkeypatch.setattr(knowledge_routes, "audit", lambda *a, **k: None)
+
+    response = http.post("/api/knowledge/identity-gate/sync?detach=true")
+
+    assert response.status_code == 200 and response.json()["detached"] == 3
+    assert seen == {"detach": True}

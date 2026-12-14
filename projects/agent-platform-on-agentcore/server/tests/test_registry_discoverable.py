@@ -187,3 +187,21 @@ def test_list_copies_custom_metadata_from_the_approved_revision():
     assert records["s"].custom_metadata == {"team": "platform"}
     assert records["s"].compliance_status == "COMPLIANT"
     assert len(data.batch_calls) == 1
+
+
+def test_fresh_execution_read_sees_deprecation_even_if_the_listing_is_cached():
+    service, control, data = _service([], details={"a": _full("a")}, discoverable={"a": _full("a")})
+    assert service.chattable_record("a").status == "APPROVED"
+    control.details["a"] = _full("a", status="DEPRECATED")
+    assert service.current_chattable_record("a").status == "DEPRECATED"
+    assert data.batch_calls == []
+
+
+def test_member_listing_uses_approved_name_and_target_from_the_same_revision():
+    service, _, _ = _service(
+        [_summary("edited", status="DRAFT")],
+        discoverable={"edited": {**_full("edited", arn=OLD_RUNTIME_ARN), "name": "published"}},
+    )
+    member = service.published_summaries(service.list_records())[0]
+    assert member.name == "published"
+    assert member.agent_runtime_arn == OLD_RUNTIME_ARN

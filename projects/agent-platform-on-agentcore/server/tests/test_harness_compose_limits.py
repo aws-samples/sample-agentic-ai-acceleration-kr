@@ -19,6 +19,7 @@ THEIRS = "arn:aws:bedrock-agentcore:us-west-2:1:gateway/kb-theirs"
 
 def _svc(statuses=None, offered=(MINE,)):
     svc = hs.HarnessService.__new__(hs.HarnessService)
+    svc.teams = None
     svc.allowed_gateway_arns = lambda user: list(offered)
     svc.registry = SimpleNamespace(
         get_record=lambda rid: SimpleNamespace(status=(statuses or {}).get(rid, "APPROVED")))

@@ -67,7 +67,7 @@ class FakeIndexTable:
             out["LastEvaluatedKey"] = {"n": str(start + Limit)}
         return out
 
-    def put_item(self, Item):
+    def put_item(self, Item, ConditionExpression):
         self.puts.append(Item)
 
 
@@ -218,3 +218,46 @@ def test_every_save_of_a_huge_thread_fits_the_item_cap():
     repo.update("t1", thread)
     assert len(repo.table.puts[-1]["values"].encode()) <= tr.VALUES_MAX_BYTES
     assert json.loads(repo.table.puts[-1]["summary"])["turns"] == 40  # the true count, not the kept one
+
+
+def test_large_runtime_result_on_first_turn_keeps_its_call_and_fits_the_item():
+    values = _huge(1, 80, tool_bytes=1)
+    call = values["messages"][-1]["tool_calls"][0]
+    call["result"] = [{"text": "문서 한 줄\n" * 40_000}]
+    stored = tr.fit_values(values)
+    assert len(stored.encode()) <= tr.VALUES_MAX_BYTES
+    saved = json.loads(stored)["messages"][-1]["tool_calls"][0]
+    assert saved["id"] == call["id"]
+    assert saved["result"].endswith("[clipped to fit the 400 KB store]")
+    assert isinstance(call["result"], list)
+
+
+def test_a_collision_reallocates_without_overwriting_and_a_save_cannot_recreate_a_deleted_row(monkeypatch):
+    from services.thread_service import ThreadNotFound, ThreadService
+
+    repo = _repo([])
+    items = {}
+
+    def conditional_put(Item, ConditionExpression):
+        thread_id = Item["thread_id"]
+        if ConditionExpression == "attribute_not_exists(thread_id)":
+            allowed = thread_id not in items
+        else:
+            assert ConditionExpression == "attribute_exists(thread_id)"
+            allowed = thread_id in items
+        if not allowed:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        items[thread_id] = Item
+
+    monkeypatch.setattr(repo.table, "put_item", conditional_put)
+    ids = iter(["first", "first", "second"])
+    monkeypatch.setattr("services.thread_service.uuid.uuid4", lambda: next(ids))
+    service = ThreadService(repo)
+    first = service.create_thread("alice")
+    second = service.create_thread("bob")
+    assert first.thread_id == "first" and second.thread_id == "second"
+    assert items["first"]["owner_sub"] == "alice"
+    del items["first"]
+    with pytest.raises(ThreadNotFound):
+        repo.update(first.thread_id, first)
+    assert "first" not in items

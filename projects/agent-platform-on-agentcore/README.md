@@ -166,7 +166,7 @@ flowchart TB
 | | **Amazon Bedrock Knowledge Bases** | 사용자별 관리형(MANAGED) 지식 베이스, S3 데이터 소스 인덱싱 |
 | 컴퓨팅·네트워크 | **Amazon ECS on AWS Fargate**, **Amazon ECR** | `web`·`server` 컨테이너 실행과 이미지 저장 |
 | | **Elastic Load Balancing (ALB)**, **Amazon VPC** | 공개 진입점, 프라이빗 서브넷 + NAT 게이트웨이 |
-| | **AWS Lambda** | 게이트웨이 툴, 내장 툴 브리지, 호출자 식별 인터셉터, harness 툴 실행 전 확인 훅 |
+| | **AWS Lambda** | 게이트웨이 툴, 내장 툴 브리지, 호출자 식별 인터셉터, 사용자 확인(검문) 인터셉터, harness 툴 실행 전 확인 훅 |
 | 인증 | **Amazon Cognito** | User Pool 로그인, `admin` 그룹 기반 역할, `team:<이름>` 그룹이 팀 소속. 조직 관리 화면이 사용자·그룹을 직접 씀 |
 | 데이터 | **Amazon DynamoDB** | 스레드·메시지, artifact 메타데이터, Knowledge Base 상태, 사용량 원장, 팀·감사 로그, 사용자 설정 (PITR·삭제 보호), 툴 실행 전 확인의 질문·답 (TTL) |
 | | **Amazon S3** | artifact·첨부 파일·지식 문서·스킬 번들 원본 |
@@ -208,7 +208,7 @@ flowchart TB
   않습니다. 모델 선택은 운영자 전역 허용 목록과 사용자 팀의 허용 모델 안에서만 됩니다.
 - 두 경로의 이벤트(텍스트, 리즈닝, 툴 호출·결과, 가드레일 개입, 파일)는 서버가 Strands
   이벤트 형식으로 정규화해 `POST /threads/{id}/runs/stream` 하나로 내보냅니다. 프론트는
-  어느 경로인지 몰라도 같은 화면을 그립니다.
+  새 채팅의 첫 첨부 또는 첫 턴 전에 `POST /threads`를 호출하고, 응답의 `thread_id`를 사용합니다.
 - 런은 응답 연결이 아니라 서버의 백그라운드 태스크가 끝까지 소비합니다(`RunBroker`).
   탭을 닫거나 다른 스레드로 가도 에이전트는 계속 돌고 턴은 DynamoDB 에 저장됩니다.
   `busy` 인 스레드를 다시 열면 `GET /threads/{id}/runs/stream` 이 지금까지의 이벤트를
@@ -304,8 +304,9 @@ flowchart TB
 ### 4. 툴 — AgentCore Gateway
 
 툴은 모두 AgentCore Gateway 의 MCP 엔드포인트로 제공되고, authorizer 는 `AWS_IAM` 입니다.
-Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므로 툴 호출에 사용자
-토큰이 흐르지 않습니다.
+Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니다. 사용자 토큰은 툴
+계층으로 흐르지 않고, 서버가 턴마다 쓴 **통행증**으로 게이트웨이가 "지금 누구의 대화인지"를
+확인합니다(아래 "사용자 확인").
 
 | 게이트웨이 | 타깃 | 툴 |
 | --- | --- | --- |
@@ -318,11 +319,19 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므�
   게이트웨이의 REQUEST 인터셉터가 호출자 식별자를 실어 대화마다 별도 세션에 붙게 합니다.
 - Code Interpreter 가 만든 파일(pptx·docx·pdf·이미지)은 artifact 로, Browser 의
   스크린샷은 툴 결과 박스 안의 이미지로 채팅에 뜹니다.
-- 툴 권한은 자체 인터셉터가 아니라 **AgentCore Policy** 로 강제합니다. 게이트웨이에 정책
+- 실행 역할의 툴 권한은 **AgentCore Policy** 로 강제합니다. 게이트웨이에 정책
   엔진을 붙이고 호출자(`principal is AgentCore::IamEntity`, 실행 역할 ARN)별로 허용 액션을
   Cedar 로 적습니다. 플랫폼 역할(런타임·기본 harness·서버)은 전체 허용, 팀 역할은 팀이
   고른 툴만 허용, 공유 툴(web search)은 모두에게 열립니다. `LOG_ONLY` 로 먼저 관찰하고
   `ENFORCE` 로 바꾸면 거부된 툴은 `tools/list` 에서도 사라집니다.
+- **사용자 확인** — 실행 역할만으로는 같은 에이전트를 쓰는 사람들을 구분할 수 없습니다.
+  서버는 턴을 시작할 때 DynamoDB 에 통행증(사용자, 팀, 쓸 수 있는 게이트웨이, 막힌 툴,
+  60초 수명)을 쓰고 턴이 끝나면 지웁니다. 위 세 종류 게이트웨이의 REQUEST 인터셉터(검문 Lambda)가
+  `tools/call` 마다 통행증을 읽어 호출자 역할·게이트웨이·툴을 대조하고, 누가 어떤 툴을
+  불렀는지 CloudWatch Logs 에 남깁니다. `identity_gate_mode` 가 `log_only` 면 기록만 하고
+  `enforce` 면 맞지 않는 호출을 거부합니다. 거부는 Insights 의 정책 거부 목록에 사유와 함께
+  보입니다. 플랫폼 Lambda 툴 Gateway에서 일반 사용자는 소속 팀에 배정된 도구와 명시적으로
+  공유한 도구만 쓸 수 있고, 조건부 도구는 지정 팀과 Cedar 조건을 함께 확인합니다. MCP Apps 버튼처럼 서버가 대신 부르는 호출도 누른 사람의 통행증으로 지나갑니다.
 
 <p align="center">
   <img src="docs/images/chat-browser-screenshot.png" alt="게이트웨이 Browser 툴이 찍은 스크린샷이 채팅과 패널에 뜬 턴" width="900"><br>
@@ -499,19 +508,25 @@ sequenceDiagram
     participant B as Bedrock (Claude + Guardrail)
 
     U->>W: 메시지 전송
+    opt 새 채팅
+        W->>S: POST /threads (Bearer JWT)
+        S-->>W: thread_id
+    end
     W->>S: POST /threads/{id}/runs/stream (Bearer JWT)
     S->>S: JWT 검증 (iss 로 Cognito / Entra JWKS 선택)
     S->>D: 스레드 소유권 확인, 고정된 Registry 레코드 조회
-    S->>A: InvokeAgentRuntime 또는 InvokeHarness
+    S->>D: 통행증 발급 (60초 수명, 20초마다 연장)
+    S->>A: InvokeAgentRuntime 또는 InvokeHarness (통행 키 전달)
     loop 에이전트 루프
         A->>B: 모델 호출 (Guardrail 적용)
         B-->>A: 텍스트 · 리즈닝 · 툴 호출
-        A->>G: tools/call (실행 역할 SigV4)
+        A->>G: tools/call (실행 역할 SigV4 + 통행 키)
+        G->>D: 검문 Lambda 가 통행증 확인, 호출 기록
         G-->>A: 툴 결과
     end
     A-->>S: 이벤트 스트림
     S-->>W: 정규화된 SSE (텍스트 · 툴 · artifact · 가드레일)
-    S->>D: 메시지 · artifact(S3) · 사용량 원장 저장
+    S->>D: 통행증 삭제, 메시지 · artifact(S3) · 사용량 원장 저장
     W-->>U: 답변과 artifact 패널 렌더링
 ```
 
@@ -532,8 +547,27 @@ sequenceDiagram
 - **네트워크** — `web`·`server` 는 프라이빗 서브넷에 있고 ALB 만 공개됩니다. MCP Apps 의
   HTML 은 별도 출처의 샌드박스 iframe 에서 실행됩니다.
 - **최소 권한 IAM** — ECS 태스크, Runtime 실행 역할, Harness 역할, 게이트웨이 역할,
-  Knowledge Base 서비스 역할을 각각 분리합니다. 게이트웨이는 `AWS_IAM` 인증이라
-  사용자 토큰이 툴 계층으로 내려가지 않습니다.
+  Knowledge Base 서비스 역할을 각각 분리합니다. 게이트웨이는 `AWS_IAM` 인증이고, 사용자
+  토큰은 툴 계층으로 흐르지 않습니다. 사람은 서버가 쓴 통행증으로 확인합니다.
+- **툴 호출의 사용자 확인** — 서버가 턴 동안만 사는 통행증을 쓰고, 플랫폼이 만드는 게이트웨이
+  (Lambda 툴·내장 툴·Knowledge Base)의 검문
+  Lambda 가 `tools/call` 마다 통행 키·호출자 역할·게이트웨이·툴을 대조해 기록합니다
+  (`identity_gate_mode`: `log_only` 는 기록만, `enforce` 는 거부). 차단된 사용자는 진행 중인
+  턴도 1분 안에 통행증이 지워지고 턴이 취소됩니다. Entra(OIDC) 로그인도 Cognito 와 같이
+  차단 목록을 확인합니다. 한계는 다음과 같습니다.
+  - **게이트웨이를 거치지 않는 Harness 툴**(셸·파일 등 내장 툴, 네이티브 브라우저·코드
+    인터프리터, 원격 MCP 서버)은 실행 역할 또는 무인증으로 동작하고 검문을 지나지 않습니다.
+    이들은 에이전트 단위 `allowedTools` 와 실행 전 확인으로만 좁힙니다. 누가 썼는지는 서버의
+    대화 기록과 사용량 기록에 남습니다.
+  - 셸을 가진 에이전트는 실행 역할의 자격 증명으로 AWS API 를 직접 부를 수 있습니다. 이것은
+    역할의 권한 경계가 막는 영역이고 사람 신원과 무관합니다.
+  - 같은 실행 역할을 쓰는 에이전트가, 실행 중인 다른 세션의 세션 id 와 통행 키를 둘 다
+    알아내면 그 턴 동안 그 사람으로 통과할 수 있습니다. 둘 다 서버와 그 세션의 호출 안에만
+    있습니다.
+  - Harness 가 `baggage` 로 세션 id 를 실어 주는 것은 문서에 없는 관찰된 동작입니다. 바뀌면
+    Harness 의 게이트웨이 호출은 `no_pass` 가 됩니다(`enforce` 에서 거부, `log_only` 에서
+    기록). 배포 확인 절차에 Harness 한 번 호출 → `allow` 로그 확인이 들어 있습니다.
+  - 메모리의 `actor_id` 는 여전히 서버가 넘기는 값을 Runtime 이 믿습니다.
 - **모델 안전** — Bedrock Guardrail 이 런타임과 Harness 의 모든 모델 호출 입력·출력에
   적용됩니다. 콘텐츠 필터와 프롬프트 공격 차단이 기본이고, 민감 정보(`guardrail_pii_block`
   은 턴을 거절, `guardrail_pii_mask` 는 답변에서만 가림, `guardrail_pii_patterns` 는 주민등록번호

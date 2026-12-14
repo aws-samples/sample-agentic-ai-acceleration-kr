@@ -58,37 +58,46 @@ def summary_of(values: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 # the UI shows; the agent's context comes from AgentCore Memory. So a transcript
 # near the cap is compacted on save, leaving room for the other attributes.
 VALUES_MAX_BYTES = 380_000
-# Messages at the end kept whole however big; older tool results are clipped first.
+# Prefer to keep recent tool results whole when clipping older results is enough.
 RECENT_MESSAGES_KEPT = 10
 TOOL_RESULT_CLIP = 2_000
 
 
-def fit_values(values: Optional[Dict[str, Any]], limit: int = VALUES_MAX_BYTES) -> str:
-    """The transcript as stored: unchanged when it fits, else compacted.
-
-    First the `result` of tool calls older than the last RECENT_MESSAGES_KEPT
-    messages is clipped (those dominate a long tool-heavy thread); then, if it
-    still does not fit, the oldest messages are dropped a question-and-answer at
-    a time and counted in `trimmed_messages`, so the UI can say so.
-    """
-    text = json.dumps(values) if values else "{}"
-    if len(text.encode("utf-8")) <= limit:
-        return text
-    out = dict(values or {})
-    messages = [dict(m) if isinstance(m, dict) else m for m in out.get("messages") or []]
-    for message in messages[:-RECENT_MESSAGES_KEPT]:
+def _clip_tool_results(messages: List[Any]) -> None:
+    """Shorten oversized outputs on the copies destined for the transcript."""
+    for message in messages:
         calls = message.get("tool_calls") if isinstance(message, dict) else None
         if not calls:
             continue
         clipped = []
         for call in calls:
             result = call.get("result") if isinstance(call, dict) else None
+            if isinstance(result, (list, dict)):
+                result = json.dumps(result, ensure_ascii=False)
             if isinstance(result, str) and len(result) > TOOL_RESULT_CLIP:
                 call = {**call, "result": result[:TOOL_RESULT_CLIP] + " …[clipped to fit the 400 KB store]"}
             clipped.append(call)
         message["tool_calls"] = clipped
+
+
+def fit_values(values: Optional[Dict[str, Any]], limit: int = VALUES_MAX_BYTES) -> str:
+    """The transcript as stored: unchanged when it fits, else compacted.
+
+    Clip older tool results first, then recent results if needed. When the
+    transcript still exceeds the limit, drop older exchanges and count their
+    messages in `trimmed_messages` for the UI.
+    """
+    text = json.dumps(values) if values else "{}"
+    if len(text.encode("utf-8")) <= limit:
+        return text
+    out = dict(values or {})
+    messages = [dict(m) if isinstance(m, dict) else m for m in out.get("messages") or []]
+    _clip_tool_results(messages[:-RECENT_MESSAGES_KEPT])
     out["messages"] = messages
     text = json.dumps(out)
+    if len(text.encode("utf-8")) > limit:
+        _clip_tool_results(messages[-RECENT_MESSAGES_KEPT:])
+        text = json.dumps(out)
     trimmed = int(out.get("trimmed_messages") or 0)
     while len(text.encode("utf-8")) > limit and len(messages) > 2:
         messages.pop(0)
@@ -100,6 +109,14 @@ def fit_values(values: Optional[Dict[str, Any]], limit: int = VALUES_MAX_BYTES) 
         out["trimmed_messages"] = trimmed
         text = json.dumps(out)
     return text
+
+
+class ThreadNotFound(ValueError):
+    """The thread no longer exists."""
+
+
+class ThreadAlreadyExists(Exception):
+    """Another thread already owns this primary key."""
 
 
 class ThreadRepository(DynamoDBRepository):
@@ -137,19 +154,19 @@ class ThreadRepository(DynamoDBRepository):
             item["basic_chat_model_id"] = thread.basic_chat_model_id
         if thread.agent_target:
             item["agent_target"] = {k: v for k, v in thread.agent_target.items() if v}
-        self.table.put_item(Item=self._index_fields(thread, item))
+        try:
+            self.table.put_item(Item=self._index_fields(thread, item),
+                                ConditionExpression="attribute_not_exists(thread_id)")
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise ThreadAlreadyExists(thread.thread_id) from exc
+            raise
         return thread
 
     def get(self, thread_id: str) -> Optional[Thread]:
-        """Get thread by ID"""
-        try:
-            response = self.table.get_item(Key={"thread_id": thread_id})
-            if "Item" not in response:
-                return None
-
-            return self._to_thread(response["Item"])
-        except ClientError:
-            return None
+        """Ownership checks and a first read after allocation need the current row."""
+        response = self.table.get_item(Key={"thread_id": thread_id}, ConsistentRead=True)
+        return self._to_thread(response["Item"]) if "Item" in response else None
 
     @staticmethod
     def _to_thread(item: Dict[str, Any]) -> Thread:
@@ -206,7 +223,13 @@ class ThreadRepository(DynamoDBRepository):
             else:
                 item["created_at"] = datetime.utcnow().isoformat()
 
-        self.table.put_item(Item=self._index_fields(thread, item))
+        try:
+            self.table.put_item(Item=self._index_fields(thread, item),
+                                ConditionExpression="attribute_exists(thread_id)")
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise ThreadNotFound(f"Thread {thread_id} not found") from exc
+            raise
         return thread
 
     def delete(self, thread_id: str) -> None:
@@ -299,6 +322,8 @@ class ThreadRepository(DynamoDBRepository):
                 item = full[row["thread_id"]]
                 summary = summary_of(json.loads(item.get("values", "{}")))
             else:
+                if "summary" not in row:  # deleted since the index read
+                    continue
                 item = row
                 summary = json.loads(row["summary"])
             out.append(self._to_list_thread(item, summary))

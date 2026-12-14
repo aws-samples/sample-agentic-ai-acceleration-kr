@@ -1,3 +1,6 @@
+# The generated container includes pip from its base image. Update it during
+# the uv install, including the package URL handling fix shipped in pip 26.2.
+pip>=26.2
 strands-agents>=1.69.0  # 1.52 fixed a thinking signature leaking into the next block, which the API rejects
 strands-agents-tools>=0.9.0
 boto3>=1.44.23

@@ -94,6 +94,10 @@ class MCPServerManager:
     def __init__(self, config: Config):
         self.config = config
         self.logger = logging.getLogger(__name__)
+        # The pass key of the session being served (AgentManager sets it before
+        # it builds a runner). Kept here so every agent builder's
+        # `load_tools(session_scope=...)` call carries it without knowing it.
+        self.pass_key: Optional[str] = None
     
     def is_server_running(self) -> bool:
         """Check if MCP server is running and accessible"""
@@ -101,12 +105,13 @@ class MCPServerManager:
             return False
         return True  # 실제 연결은 load_tools가 검증한다; SigV4 없는 사전 프로브는 403만 낸다
     
-    def load_tools(self, session_scope: Optional[str] = None) -> Tuple[Optional[list], Optional[Any]]:
+    def load_tools(self, session_scope: Optional[str] = None, pass_key: Optional[str] = None) -> Tuple[Optional[list], Optional[Any]]:
         """Load tools from MCP server with SigV4 authentication
 
         ``session_scope`` is sent as ``X-Agent-Session-Scope`` so a gateway with an
         identity interceptor (infra/builtin_tools_gateway) gives each conversation its
-        own sandbox; a gateway without one ignores it.
+        own sandbox; a gateway without one ignores it. The pass key (given, or
+        the one AgentManager set on this manager) is sent as ``X-Platform-Pass``.
         """
         if not self.config.mcp_server_url:
             self.logger.error("MCP server URL is not configured, cannot load tools")
@@ -118,8 +123,10 @@ class MCPServerManager:
         attempts = max(1, int(os.getenv("MCP_TOOLS_ATTEMPTS", "2")))
         for attempt in range(1, attempts + 1):
             try:
+                key = pass_key or self.pass_key
                 tools, mcp_client = access_token.load_tools_from_mcp(
-                    self.config.mcp_server_url, session_scope=session_scope
+                    self.config.mcp_server_url, session_scope=session_scope,
+                    **({"pass_key": key} if key else {}),
                 )
                 break
             except Exception as e:

@@ -27,6 +27,9 @@ RECORDS = [
 
 
 class StubRegistry:
+    def published_summaries(self, records):
+        return records
+
     def list_records(self, **kwargs):
         return list(RECORDS)
 

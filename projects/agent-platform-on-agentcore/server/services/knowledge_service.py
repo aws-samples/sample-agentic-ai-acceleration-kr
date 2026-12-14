@@ -18,7 +18,7 @@ of truth that drifts the first time an ingest fails.
 """
 import logging
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import boto3
 from botocore.exceptions import ClientError
@@ -260,6 +260,20 @@ class KnowledgeService:
             f"Knowledge base {kb_key} belongs to {record.owner_name or 'another user'} "
             "and is shared read-only."
         )
+
+    def gateway_access(self, user: AuthUser) -> Tuple[Set[str], Set[str]]:
+        """`(every knowledge gateway id, those this person may read)`, by the
+        rule of `_readable`. A turn's pass leaves out the knowledge gateways the
+        person in the chat cannot read (services/turn_pass_service.py)."""
+        if self.repository is None:
+            return set(), set()
+        # Read fresh each time: a knowledge base made a moment ago must already
+        # count as one, or its gateway would pass as an ordinary attached one.
+        rows = [r for r in self.repository.all_records(consistent=True) if r.gateway_id]
+        every = {r.gateway_id for r in rows}
+        readable = {r.gateway_id for r in rows
+                    if r.owner_id == user.sub or r.shared or user.is_admin}
+        return every, readable
 
     # --- listing ----------------------------------------------------------
 

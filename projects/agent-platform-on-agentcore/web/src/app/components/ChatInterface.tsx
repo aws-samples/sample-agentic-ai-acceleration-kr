@@ -128,7 +128,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [dragDepth, setDragDepth] = useState(0);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    const { agentConfig } = useChatContext();
+    const { agentConfig, stream: { ensureThread } } = useChatContext();
     // A harness cannot receive binary at all: InvokeHarness's content block has
     // only text/toolUse/toolResult/reasoningContent. Disabling the control is
     // honest; accepting files and dropping them silently is not.
@@ -139,8 +139,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // an upload the harness then drops.
     const attachmentsSupported = !readOnly && !agentConfig?.harnessArn;
 
-    // Uploads target the current thread, or the one this turn will create.
-    const pendingThreadIdRef = useRef<string | null>(null);
+    // Attachment references belong to the thread under which they were uploaded.
+    useEffect(() => {
+      setAttachments((current) => {
+        current.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+        return [];
+      });
+    }, [threadId]);
 
     useEffect(() => {
       const timeout = setTimeout(() => void textareaRef.current?.focus());
@@ -161,67 +166,57 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (files: File[]) => {
         if (!attachmentsSupported || files.length === 0) return;
 
-        if (!pendingThreadIdRef.current && !threadId) {
-          // randomId(), not crypto.randomUUID: the ALB serves plain HTTP, which
-          // is not a secure context.
-          pendingThreadIdRef.current = randomId();
-        }
-        const targetThread = threadId ?? pendingThreadIdRef.current!;
+        const room = MAX_FILES - attachments.length;
+        const accepted = files.slice(0, Math.max(0, room));
 
-        setAttachments((prev) => {
-          const room = MAX_FILES - prev.length;
-          const accepted = files.slice(0, Math.max(0, room));
+        const staged: PendingAttachment[] = accepted.map((file) => {
+          const localId = randomId();
+          const tooBig = file.size > MAX_BYTES;
+          const wrongType = !isAllowed(file);
+          const previewUrl = file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : undefined;
 
-          const staged: PendingAttachment[] = accepted.map((file) => {
-            const localId = randomId();
-            const tooBig = file.size > MAX_BYTES;
-            const wrongType = !isAllowed(file);
-            const previewUrl = file.type.startsWith("image/")
-              ? URL.createObjectURL(file)
-              : undefined;
+          if (tooBig || wrongType) {
+            return {
+              localId,
+              file,
+              state: "error",
+              error: tooBig
+                ? `${file.name} is larger than 4.5 MB`
+                : `${file.name} is not a supported file type`,
+              previewUrl,
+            };
+          }
+          return { localId, file, state: "uploading", previewUrl };
+        });
 
-            if (tooBig || wrongType) {
-              return {
-                localId,
-                file,
-                state: "error",
-                error: tooBig
-                  ? `${file.name} is larger than 4.5 MB`
-                  : `${file.name} is not a supported file type`,
-                previewUrl,
-              };
-            }
-            return { localId, file, state: "uploading", previewUrl };
-          });
-
-          staged
-            .filter((item) => item.state === "uploading")
-            .forEach((item) => {
-              uploadAttachment(targetThread, item.file)
-                .then((ref) =>
-                  setAttachments((current) =>
-                    current.map((entry) =>
-                      entry.localId === item.localId
-                        ? { ...entry, state: "ready", ref }
-                        : entry
-                    )
+        setAttachments((prev) => [...prev, ...staged]);
+        staged
+          .filter((item) => item.state === "uploading")
+          .forEach((item) => {
+            ensureThread().then((id) => uploadAttachment(id, item.file))
+              .then((ref) =>
+                setAttachments((current) =>
+                  current.map((entry) =>
+                    entry.localId === item.localId
+                      ? { ...entry, state: "ready", ref }
+                      : entry
                   )
                 )
-                .catch((error: Error) =>
-                  setAttachments((current) =>
-                    current.map((entry) =>
-                      entry.localId === item.localId
-                        ? { ...entry, state: "error", error: error.message }
-                        : entry
-                    )
+              )
+              .catch((error: Error) =>
+                setAttachments((current) =>
+                  current.map((entry) =>
+                    entry.localId === item.localId
+                      ? { ...entry, state: "error", error: error.message }
+                      : entry
                   )
-                );
-            });
-
-          return [...prev, ...staged];
-        });
+                )
+              );
+          });
       },
-      [attachmentsSupported, threadId]
+      [attachmentsSupported, ensureThread, attachments.length]
     );
 
     const removeAttachment = useCallback((localId: string) => {
@@ -313,7 +308,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const lastSentRef = useRef<{
       text: string;
       attachments: typeof attachments;
-      pendingThreadId: string | null;
     } | null>(null);
     const dropLastSent = useCallback(() => {
       lastSentRef.current?.attachments.forEach((item) => {
@@ -328,7 +322,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       if (sent.text && !(textareaRef.current?.value ?? "")) setInput(sent.text);
       setAttachments((current) => {
         if (current.length === 0) {
-          pendingThreadIdRef.current = sent.pendingThreadId;
           return sent.attachments;
         }
         sent.attachments.forEach((item) => {
@@ -374,18 +367,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         lastSentRef.current = {
           text: messageText,
           attachments,
-          pendingThreadId: pendingThreadIdRef.current,
         };
         // sendMessage is now async, but we don't need to await it
         sendMessage(
           messageText,
-          readyRefs.length > 0 ? readyRefs : undefined,
-          pendingThreadIdRef.current ?? undefined
+          readyRefs.length > 0 ? readyRefs : undefined
         );
 
         // Not revoked here: a refused turn hands these back (lastSentRef).
         setAttachments([]);
-        pendingThreadIdRef.current = null;
         appDraftPendingRef.current = false;
       },
       [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]

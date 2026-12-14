@@ -759,6 +759,10 @@ export interface PolicyDenialEvent {
   owner_sub: string;
   thread_id: string;
   turn_id: string;
+  /** Which layer refused: the policy engine ("policy") or the identity gate ("identity"). */
+  kind?: string;
+  /** The identity gate's reason code; empty for a policy denial. */
+  reason?: string;
 }
 
 export interface TeamInsights extends WindowFields {

@@ -73,9 +73,9 @@ def _fail(exc: Exception) -> None:
 
 
 @router.get("/catalog")
-def get_catalog(_: AuthUser = Depends(current_user)):
+def get_catalog(user: AuthUser = Depends(current_user)):
     try:
-        return _harness().catalog()
+        return _harness().catalog(caller=user)
     except Exception as exc:
         _fail(exc)
 
@@ -133,20 +133,26 @@ def delete_llm_endpoint(name: str, user: AuthUser = Depends(require_admin)):
 
 
 @router.get("")
-def list_harnesses(_: AuthUser = Depends(current_user)):
+def list_harnesses(user: AuthUser = Depends(current_user)):
+    """The harnesses the caller's teams (or nobody's) own; all of them for an admin."""
     try:
-        harnesses = _harness().list_harnesses()
+        harnesses = _harness().visible_harnesses(_harness().list_harnesses(), user)
         return {"harnesses": harnesses, "count": len(harnesses)}
     except Exception as exc:
         _fail(exc)
 
 
 @router.get("/{harness_id}", response_model=HarnessSummary)
-def get_harness(harness_id: str, _: AuthUser = Depends(current_user)):
+def get_harness(harness_id: str, user: AuthUser = Depends(current_user)):
     try:
-        return _harness().get_harness(harness_id)
+        summary = _harness().get_harness(harness_id)
     except Exception as exc:
         _fail(exc)
+    if not _harness().visible_to(summary, user):
+        # 404, not 403: the list does not show another team's harness either,
+        # and a 403 would confirm an id the caller only guessed.
+        raise HTTPException(status_code=404, detail=f"Harness not found: {harness_id}")
+    return summary
 
 
 @router.post("", response_model=ComposeHarnessResponse)

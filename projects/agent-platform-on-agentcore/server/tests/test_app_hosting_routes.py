@@ -184,8 +184,15 @@ def test_entering_without_a_good_ticket_sets_nothing(client):
 
 
 # ── what a version was made from ─────────────────────────────────────────────
+SOURCE_HTML = b"<!doctype html><title>Report</title>"
+SOURCE_FILE = {"file": ("report.html", SOURCE_HTML, "text/html")}
+
+
 class _Artifacts:
     """One artifact, `art1` v2, produced in thread `th1`."""
+
+    def _require_configured(self):
+        pass
 
     def _require_version(self, artifact_id, version):
         from models.artifact import ArtifactVersion
@@ -193,7 +200,10 @@ class _Artifacts:
         if (artifact_id, version) != ("art1", 2):
             raise ArtifactNotFound("no such artifact")
         return ArtifactVersion(artifact_id="art1", version=2, thread_id="th1", title="분기 보고서",
-                               kind="html", s3_key="k", size_bytes=1, created_at="2026-12-14T00:00:00+00:00")
+                               kind="html", s3_key="k", size_bytes=len(SOURCE_HTML), created_at="2026-12-14T00:00:00+00:00")
+
+    def binary_body(self, artifact_id, version):
+        return SOURCE_HTML, "report.html", "text/html"
 
 
 class _Threads:
@@ -233,15 +243,24 @@ def test_the_files_in_a_version_are_listed_for_those_who_manage_it(client):
 
 
 def test_a_version_made_from_an_artifact_says_which_conversation(client, artifacts):
-    made = client(OWNER).post("/api/apps", files=ZIP, data={
+    made = client(OWNER).post("/api/apps", files=SOURCE_FILE, data={
         "app_id": "demo", "title": "Demo", "artifact_id": "art1", "artifact_version": "2"})
     assert made.status_code == 200
     # The thread and title come from the artifact's record, not from the caller.
     assert made.json()["versions"][0]["source"] == {
         "artifact_id": "art1", "artifact_version": 2, "thread_id": "th1", "title": "분기 보고서"}
-    added = client(OWNER).post("/api/apps/demo/versions", files=ZIP,
+    added = client(OWNER).post("/api/apps/demo/versions", files=SOURCE_FILE,
                                data={"artifact_id": "art1", "artifact_version": "2"})
     assert added.json()["versions"][0]["source"]["thread_id"] == "th1"
+
+
+def test_provenance_requires_the_recorded_artifact_bytes(client, artifacts):
+    different = {"file": ("report.html", SOURCE_HTML.replace(b"Report", b"Edited"), "text/html")}
+    data = {"app_id": "demo", "artifact_id": "art1", "artifact_version": "2"}
+    assert client(OWNER).post("/api/apps", files=different, data=data).status_code == 400
+    assert client(OWNER).post("/api/apps", files=SOURCE_FILE, data=data).status_code == 200
+    assert client(OWNER).post("/api/apps/demo/versions", files=different, data=data).status_code == 400
+    assert len(client(OWNER).get("/api/apps/demo").json()["versions"]) == 1
 
 
 def test_an_artifact_that_is_not_yours_cannot_be_named_as_the_source(client, artifacts):

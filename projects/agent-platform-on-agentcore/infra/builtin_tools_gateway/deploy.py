@@ -205,8 +205,9 @@ def ensure_lambda_role(iam, names, bucket):
     return arn
 
 
-def ensure_interceptor_role(iam, names):
-    """Role for the identity interceptor: it only reads the request, so logs suffice."""
+def ensure_interceptor_role(iam, names, gate=None):
+    """Role for the identity interceptor: it only reads the request, so logs
+    suffice — plus one pass row per call when the identity gate is on."""
     arn = _put_role(
         iam,
         names.interceptor_role,
@@ -226,6 +227,14 @@ def ensure_interceptor_role(iam, names):
         RoleName=names.interceptor_role,
         PolicyArn="arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
     )
+    if gate:
+        table_arn = f"arn:aws:dynamodb:{names.region}:{names.account}:table/{gate['pass_table']}"
+        _put_role_policy(iam, names.interceptor_role, GATE_POLICY_NAME, pass_table_statements(table_arn))
+    else:
+        try:
+            iam.delete_role_policy(RoleName=names.interceptor_role, PolicyName=GATE_POLICY_NAME)
+        except iam.exceptions.NoSuchEntityException:
+            pass
     return arn
 
 
@@ -389,6 +398,108 @@ def _zip_lambda():
     return _zip_dir(LAMBDA_DIR)
 
 
+# --- Identity gate --------------------------------------------------------------
+#
+# The platform's identity gate (infra/modules/identity_gate) checks every tool
+# call against the pass the server wrote for the person in the chat. A gateway
+# takes one REQUEST interceptor and this gateway's is the sandbox labeller, so
+# the gate's two modules are packed into that function and run first.
+
+GATE_DIR = os.path.join(os.path.dirname(HERE), "modules", "identity_gate", "lambda")
+GATE_MODES = ("off", "log_only", "enforce")
+GATE_POLICY_NAME = "identity-gate-passes"
+
+
+def gate_in_package(payload):
+    """The gate settings inside an interceptor zip, None when it has none."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            if "gate_config.json" not in archive.namelist():
+                if {"gate.py", "gate_core.py"}.intersection(archive.namelist()):
+                    raise SystemExit("The deployed interceptor's identity gate configuration is missing.")
+                return None
+            loaded = json.loads(archive.read("gate_config.json"))
+    except (ValueError, zipfile.BadZipFile) as exc:
+        raise SystemExit("Cannot read the deployed interceptor package or its identity gate configuration.") from exc
+    if (not isinstance(loaded, dict) or loaded.get("mode") not in ("log_only", "enforce")
+            or not isinstance(loaded.get("pass_table"), str) or not loaded["pass_table"].strip()):
+        raise SystemExit("Invalid identity gate configuration in the deployed interceptor package.")
+    return loaded
+
+
+def deployed_gate(lam, function_name):
+    """The gate settings of the interceptor that is deployed now, None when
+    there is no function or it has no gate."""
+    import urllib.request
+
+    try:
+        location = lam.get_function(FunctionName=function_name)["Code"]["Location"]
+    except lam.exceptions.ResourceNotFoundException:
+        return None
+    with urllib.request.urlopen(location, timeout=30) as response:  # noqa: S310 - presigned Lambda URL
+        return gate_in_package(response.read())
+
+
+def resolve_gate_args(mode, pass_table, deployed):
+    """(mode, pass_table) for this run. A flag left out keeps what is deployed,
+    so a routine `up` cannot take the gate off: only `--identity-gate-mode off` does."""
+    deployed = deployed or {}
+    if mode is None:
+        mode = deployed.get("mode") or "off"
+    if mode == "off":
+        return "off", ""
+    return mode, pass_table or deployed.get("pass_table") or ""
+
+
+def gate_settings(mode, pass_table, cognito, shared_sessions):
+    """What the interceptor needs to run the gate, or None when it is off.
+    Exits on a combination that cannot work."""
+    if mode == "off":
+        return None
+    if cognito:
+        raise SystemExit(
+            f"--identity-gate-mode {mode} needs an AWS_IAM gateway: the gate binds a pass to the "
+            "calling role, and a CUSTOM_JWT gateway (--cognito-*) reports none. "
+            "Use --identity-gate-mode off with CUSTOM_JWT."
+        )
+    if shared_sessions:
+        raise SystemExit(
+            f"--identity-gate-mode {mode} runs inside the interceptor, and --shared-sessions "
+            "deploys the gateway without one. Drop one of the two."
+        )
+    if not pass_table:
+        raise SystemExit(
+            f"--identity-gate-mode {mode} needs --pass-table (terraform output identity_gate_table_name)"
+        )
+    return {"mode": mode, "pass_table": pass_table}
+
+
+def interceptor_package(gate):
+    """The interceptor's zip: its handler, plus the gate and its settings when on."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for entry in sorted(os.listdir(INTERCEPTOR_DIR)):
+            if entry.endswith(".py"):
+                archive.write(os.path.join(INTERCEPTOR_DIR, entry), entry)
+        if gate:
+            for entry in ("gate.py", "gate_core.py"):
+                archive.write(os.path.join(GATE_DIR, entry), entry)
+            archive.writestr("gate_config.json", json.dumps(gate))
+    return buffer.getvalue()
+
+
+def pass_table_statements(table_arn):
+    """Read one pass row by key, nothing else (same grant as the gate Lambda's)."""
+    return [
+        {
+            "Effect": "Allow",
+            "Action": ["dynamodb:GetItem"],
+            "Resource": [table_arn],
+            "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["PASS#*"]}},
+        }
+    ]
+
+
 def _has_stale_kms_grant(lam, iam, names):
     """Detect a function whose env-var KMS grant points at a deleted role.
 
@@ -486,14 +597,16 @@ def ensure_lambda(lam, names, role_arn, bucket, shared_sessions=False):
     ]
 
 
-def ensure_interceptor(lam, names, role_arn):
+def ensure_interceptor(lam, names, role_arn, gate=None):
     """Deploy the REQUEST interceptor that binds each tool call to its caller.
 
     Deliberately configured with no environment variables: that keeps Lambda from
     creating an aws/lambda KMS grant, so this function is immune to the stale-grant
     failure that `_has_stale_kms_grant` exists to repair on the tool Lambda.
     """
-    payload = _zip_dir(INTERCEPTOR_DIR)
+    # The gate's settings travel in the package (gate_config.json), not in
+    # environment variables, for the reason above.
+    payload = interceptor_package(gate)
     description = "Stamps the gateway-verified caller onto every tool call"
 
     try:
@@ -853,6 +966,13 @@ def cmd_up(args):
             )
         cognito = (args.cognito_user_pool_id, args.cognito_client_id)
 
+    mode, pass_table = args.identity_gate_mode, args.pass_table
+    if mode is None or (mode != "off" and not pass_table):
+        mode, pass_table = resolve_gate_args(mode, pass_table, deployed_gate(lam, names.interceptor_name))
+        if mode != "off":
+            log(f"identity gate: keeping {mode} with table {pass_table} (pass --identity-gate-mode off to remove it)")
+    gate = gate_settings(mode, pass_table, cognito, args.shared_sessions)
+
     step("Screenshot bucket")
     bucket = ensure_bucket(s3, names)
 
@@ -870,8 +990,10 @@ def cmd_up(args):
         )
     else:
         step("Identity interceptor")
-        interceptor_role_arn = ensure_interceptor_role(iam, names)
-        interceptor_arn = ensure_interceptor(lam, names, interceptor_role_arn)
+        interceptor_role_arn = ensure_interceptor_role(iam, names, gate)
+        interceptor_arn = ensure_interceptor(lam, names, interceptor_role_arn, gate)
+        if gate:
+            log(f"identity gate: {gate['mode']} (passes in {gate['pass_table']})")
 
     step("Gateway role")
     gateway_role_arn = ensure_gateway_role(
@@ -1044,7 +1166,7 @@ def cmd_down(args):
 
     for role, inline in (
         (names.lambda_role, [f"{names.lambda_role}-policy"]),
-        (names.interceptor_role, []),
+        (names.interceptor_role, [GATE_POLICY_NAME]),
         (names.gateway_role, [f"{names.gateway_role}-policy"]),
     ):
         try:
@@ -1259,6 +1381,21 @@ def main():
         help="policy engine mode when --policy-engine-arn is given. Use LOG_ONLY "
         "here: this gateway has no baseline Cedar policy, so ENFORCE would deny "
         "every call (team isolation is the harness allowedTools @builtin)",
+    )
+    up.add_argument(
+        "--identity-gate-mode",
+        choices=list(GATE_MODES),
+        default=None,
+        help="check every tool call against the pass the platform server wrote for the "
+        "person in the chat (infra/modules/identity_gate). log_only records what "
+        "would be refused; enforce refuses it; off removes the gate. Left out, the "
+        "deployed interceptor's setting is kept (off on a first run). AWS_IAM gateways only",
+    )
+    up.add_argument(
+        "--pass-table",
+        default="",
+        help="the turn pass table (terraform output identity_gate_table_name); "
+        "required the first time the gate is turned on, kept after that",
     )
     up.set_defaults(func=cmd_up)
 

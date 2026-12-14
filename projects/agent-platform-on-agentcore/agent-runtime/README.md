@@ -47,7 +47,13 @@ Stateful gateway tools (code interpreter, browser) keep a sandbox per *session*.
 end user presents the same execution-role identity, so `main.py` passes the
 `runtimeSessionId` down as the session scope and `AgentManager` rebuilds the runner
 when it changes — a cached runner would otherwise run one conversation's code in
-another's sandbox. How the gateway side binds that scope is described in
+another's sandbox. The payload's `pass_key` travels the same way: when the server sends
+one, every gateway request carries it as `X-Platform-Pass` next to
+`X-Agent-Session-Scope`, and the gateway's identity gate uses the pair to look up whose
+turn this is (`infra/modules/identity_gate`). The key belongs to the conversation, not
+the turn; the runner is rebuilt if it ever changes. A runtime image built before this
+header existed sends the scope without a key, is recorded as `bad_key`, and loses its
+gateway tools once the gate is set to `enforce`, so redeploy the runtime before switching. How the gateway side binds that scope is described in
 [`infra/builtin_tools_gateway`](../infra/builtin_tools_gateway/README.md#multi-user-isolation).
 
 ### Memory

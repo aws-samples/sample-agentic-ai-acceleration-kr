@@ -56,7 +56,7 @@ export function classifyLookupFailure(failure) {
  * @param {{
  *   threadId: string | null,
  *   selected: object | undefined,
- *   data: {agent?: object, problem?: string} | undefined,
+ *   data: {agent?: object, problem?: string, draft?: boolean} | undefined,
  *   error: {status?: number, detail?: string} | undefined,
  *   isLoading: boolean,
  * }} input
@@ -71,7 +71,7 @@ export function resolveThreadAgentState({
 }) {
   // No thread open: the sidebar selection is correct, because that is what a new
   // chat starts.
-  if (!threadId) {
+  if (!threadId || data?.draft) {
     return { agent: selected ?? null, problem: null, loading: false };
   }
 

@@ -29,3 +29,15 @@ variable "source_buckets" {
     additionally needs a bucket policy naming this role, which this does not write.
   EOT
 }
+
+variable "attach_identity_gate" {
+  description = "Whether identity_gate_lambda_arn is set. Separate from the ARN because a new function's ARN is unknown until apply."
+  type        = bool
+  default     = false
+}
+
+variable "identity_gate_lambda_arn" {
+  description = "The identity gate Lambda (modules/identity_gate). Every knowledge base gateway runs it as its REQUEST interceptor, invoked with the gateway role. Empty = none."
+  type        = string
+  default     = ""
+}

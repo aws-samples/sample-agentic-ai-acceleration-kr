@@ -67,8 +67,8 @@ def test_harness_model_outside_the_team_list_is_refused(teams):
             return {"harness": {"harnessId": "h", "arn": "arn:h", "harnessName": params["harnessName"], "status": "CREATING"}}
     svc = HarnessService(registry=object(), region="us-east-1", execution_role_arn="arn:aws:iam::1:role/x")
     svc._control = Control()
-    svc._resolve_mcp_tools = lambda ids: []
-    svc._resolve_skills = lambda record_ids, paths: []
+    svc._resolve_mcp_tools = lambda ids, read_record=None: []
+    svc._resolve_skills = lambda record_ids, paths, read_record=None: []
     svc.teams = teams
     with pytest.raises(ValueError):
         svc.create_harness(ComposeHarnessRequest(name="fin", team="finance", model_id=OPUS))
@@ -81,18 +81,19 @@ def test_a_legacy_pin_outside_the_team_list_is_dropped_not_refused(teams, monkey
     # allows must still move onto the default agent (with the agent's default
     # model); refusing would leave the thread stuck on `__basic_chat__` forever.
     from services import agent_access
-    record = SimpleNamespace(record_id="rec-default", name="bap_default",
+    record = SimpleNamespace(status="APPROVED", record_id="rec-default", name="bap_default",
                              agent_runtime_arn=DEFAULT.agent_runtime_arn, harness_arn=None, qualifier="DEFAULT")
     monkeypatch.setattr(agent_access, "default_record", lambda registry_service: record)
+    registry = SimpleNamespace(chattable_record=lambda rid: record)
     thread = SimpleNamespace(agent_record_id="__basic_chat__", agent_target=None, basic_chat_model_id=OPUS, metadata=None)
-    config, _ = bind_execution({}, existing_thread=thread, registry_service=None, default_client=DEFAULT,
+    config, _ = bind_execution({}, existing_thread=thread, registry_service=registry, default_client=DEFAULT,
                                caller=member("finance"), team_service=teams)
     assert config["registry_record_id"] == "rec-default"
     assert not config.get("model_id") and config["adopted_model_id"] is None
     # An explicit choice of that same model is still refused like any override.
     with pytest.raises(AgentTargetMismatch):
         bind_execution({"model_id": OPUS}, existing_thread=SimpleNamespace(agent_record_id="__basic_chat__", agent_target=None, basic_chat_model_id=SONNET, metadata=None),
-                       registry_service=None, default_client=DEFAULT, caller=member("finance"), team_service=teams)
+                       registry_service=registry, default_client=DEFAULT, caller=member("finance"), team_service=teams)
 
 
 # ── allowed_tools: patterns vs gateway names (final review C1) ─────────────

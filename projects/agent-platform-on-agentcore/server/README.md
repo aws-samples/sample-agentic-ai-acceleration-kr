@@ -78,9 +78,11 @@ DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 | `insights` | `/api/insights/*` | 사용량·비용·평가·트레이스·토큰 가격(`rates`)·위젯 배치(`layout`). 집계(summary/telemetry/composition/users)는 admin, `me` 는 본인(또는 admin) |
 | `settings` | `/api/settings/nav` | 일반 사용자에게 보일 메뉴 (읽기 로그인, 쓰기 admin) |
 
+새 대화에서는 `POST /threads`로 먼저 스레드를 생성하고, 반환된 `thread_id`로 첨부를 업로드하거나 첫 턴을 시작합니다. 존재하지 않거나 삭제된 ID로 첨부 또는 스트리밍을 요청하면 `404`를 반환합니다.
+
 역할 강제는 서버에서 합니다. bearer 의 `iss` 가 Cognito 풀이면 access token 으로,
 설정된 OIDC 공급자(Entra ID)면 id_token 으로 각자의 JWKS 에 검증하고, 관리자 판정은
-Cognito 는 `cognito:groups` 의 `admin`, Entra 는 공급자 설정의 `admin_groups`/`admin_emails` 입니다.
+Cognito 는 `cognito:groups` 의 `admin`, Entra 는 공급자 설정의 `admin_groups` 또는 검증된 `email`(`email_verified=true`)에 대한 `admin_emails` 설정을 사용합니다.
 조회 경로는 로그인만, 생성·편집·상태변경·삭제·sync와 harness·MCP Tools는 admin을
 요구합니다. 스레드는 `owner_sub`에 귀속되어 소유자만 스트리밍합니다.
 

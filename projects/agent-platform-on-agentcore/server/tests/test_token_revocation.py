@@ -88,3 +88,16 @@ def test_an_unreadable_cut_off_refuses_only_a_privileged_token():
     assert revocations.revoked("s-user", 100) is False
     with _pytest.raises(RevocationUnavailable):
         revocations.revoked("s-admin", 100, fail_closed=True)
+
+
+def test_an_expired_cached_answer_cannot_refresh_a_privileged_pass_during_an_outage():
+    import pytest
+    from services.token_revocation import RevocationUnavailable
+
+    table = _Table()
+    store, tick = _store(table)
+    assert not store.revoked("u1", 500, fail_closed=True)
+    tick[0] += 60
+    table.fail = True
+    with pytest.raises(RevocationUnavailable):
+        store.revoked("u1", 500, fail_closed=True)

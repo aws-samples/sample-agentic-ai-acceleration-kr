@@ -138,6 +138,9 @@ async def strands_agent_bedrock_streaming(payload, context):
         actor_id=actor_id,
         session_id=session_scope,
         skip_recall=skip_recall,
+        # The session's pass key from the platform server: sent to the gateway
+        # with every tool call so the identity gate can tell whose turn this is.
+        pass_key=payload.get("pass_key"),
     ):
         yield {"error": "Failed to initialize agent. Please check the configuration and logs."}
         return

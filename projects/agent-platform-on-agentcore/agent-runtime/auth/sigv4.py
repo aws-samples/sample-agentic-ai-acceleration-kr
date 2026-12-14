@@ -6,22 +6,29 @@ harness(server/mcp_core/app_session.py)와 같은 패턴이다. runtime은 실�
 자격증명으로 게이트웨이 MCP 엔드포인트에 서명한다 — bearer 토큰을 대체한다.
 """
 from __future__ import annotations
+import re
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 AGENTCORE_SERVICE = "bedrock-agentcore"
-AGENTCORE_HOST_SUFFIX = ".amazonaws.com"
+_GATEWAY_HOST = re.compile(r"[a-z0-9-]+\.gateway\.bedrock-agentcore\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?")
 
 
-def _is_gateway_url(url: str) -> bool:
-    return f".gateway.{AGENTCORE_SERVICE}." in url and AGENTCORE_HOST_SUFFIX in url
-
-
-def _signing_region(url: str) -> str:
-    return url.split(f"{AGENTCORE_SERVICE}.", 1)[1].split(".", 1)[0]
+def gateway_region(url: str) -> Optional[str]:
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None
+                or parsed.port not in (None, 443)):
+            return None
+        host = _GATEWAY_HOST.fullmatch(parsed.hostname or "")
+        return host.group(1) if host else None
+    except ValueError:
+        return None
 
 
 def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
-    if not _is_gateway_url(url):
+    region = gateway_region(url)
+    if not region:
         return None
 
     import boto3
@@ -29,7 +36,6 @@ def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
 
-    region = _signing_region(url)
     credentials = boto3.Session().get_credentials()
     if credentials is None:
         raise RuntimeError(
@@ -62,7 +68,7 @@ def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
             headers=headers,
             auth=_SigV4(),
             timeout=timeout or httpx2.Timeout(120.0),
-            follow_redirects=True,
+            follow_redirects=False,
         )
 
     return factory

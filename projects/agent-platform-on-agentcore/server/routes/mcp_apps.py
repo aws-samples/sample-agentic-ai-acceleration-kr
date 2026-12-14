@@ -33,12 +33,12 @@ def _relay() -> McpAppsRelay:
     return shared_relay()
 
 
-def _authorize(record_id: str, user: AuthUser) -> None:
+def _authorize(record_id: str, user: AuthUser):
     """The caller must be someone chat would have served this record to."""
     from core.dependencies import team_service  # lazy: avoids an import cycle
 
     try:
-        _relay().authorize(
+        return _relay().authorize(
             record_id, user, teams_enabled=bool(getattr(team_service, "enabled", False))
         )
     except PermissionError as exc:
@@ -68,7 +68,7 @@ def read_ui_resource(
     request: McpAppResourceReadRequest, user: AuthUser = Depends(current_user)
 ):
     """ui:// 리소스를 릴레이한다."""
-    _authorize(request.record_id, user)
+    detail = _authorize(request.record_id, user)
     if not request.uri.startswith(UI_URI_SCHEME):
         # 임의 URL을 호스트가 가져오게 하면 안 된다.
         raise HTTPException(
@@ -76,7 +76,7 @@ def read_ui_resource(
         )
 
     try:
-        payload = _relay().read_ui_resource(request.record_id, request.uri)
+        payload = _relay().read_ui_resource(request.record_id, request.uri, detail=detail)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -102,12 +102,12 @@ def call_app_tool(
     검사와 호출이 한 MCP 세션 안에서 일어난다 — 따로 열면 세션이 두 번 생기고, 그
     사이에 서버가 visibility를 바꾸면 검사한 것과 호출한 것이 달라진다.
     """
-    _authorize(request.record_id, user)
+    detail = _authorize(request.record_id, user)
     relay = _relay()
 
     try:
         result = relay.call_app_tool_checked(
-            request.record_id, request.tool_name, request.arguments
+            request.record_id, request.tool_name, request.arguments, user=user, detail=detail
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -130,9 +130,9 @@ def describe_app_tool(
     visibility 를 보지 않는다: 이 툴은 모델이 이미 호출해 앱을 띄운 진입점이고, 정의를
     읽는 것은 호출이 아니다. 호출은 여전히 /tools/call 의 검사를 거친다.
     """
-    _authorize(request.record_id, user)
+    detail = _authorize(request.record_id, user)
     try:
-        tool = _relay().describe_tool(request.record_id, request.tool_name)
+        tool = _relay().describe_tool(request.record_id, request.tool_name, detail=detail)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

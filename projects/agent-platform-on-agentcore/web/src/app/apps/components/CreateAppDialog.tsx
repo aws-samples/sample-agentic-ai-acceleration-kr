@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createApp, validateBundle, type AppView, type ArtifactRef } from "@/lib/apps";
+import { createApp, type AppView, type ArtifactRef } from "@/lib/apps";
 import { BundlePicker, type BundleSelection } from "./BundlePicker";
 import { addressHint, appIdProblem, reportBlocks } from "../appsLogic.mjs";
 
@@ -58,35 +58,13 @@ export function CreateAppDialog({
     !reportBlocks(selection.report);
 
   // AI-made pages usually name themselves; fill in only what is still empty.
-  const choose = (next: BundleSelection | null) => {
+  const choose = useCallback((next: BundleSelection | null) => {
     setSelection(next);
     if (!next?.report.ok) return;
-    if (!title.trim() && next.report.page_title) setTitle(next.report.page_title);
-    if (!description.trim() && next.report.page_description) {
-      setDescription(next.report.page_description);
-    }
-  };
-
-  // Check the handed-in file the way a picked one is checked.
-  const presetFile = preset?.file;
-  useEffect(() => {
-    if (!open || !presetFile) return;
-    let cancelled = false;
-    setError(null);
-    validateBundle(presetFile)
-      .then((report) => {
-        if (!cancelled) choose({ file: presetFile, report });
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-    // `choose` only fills fields that are still empty; rerunning it on every
-    // keystroke would be wrong.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, presetFile]);
+    const { page_title, page_description } = next.report;
+    if (page_title) setTitle((current) => current.trim() ? current : page_title);
+    if (page_description) setDescription((current) => current.trim() ? current : page_description);
+  }, []);
 
   const reset = () => {
     setAppId("");
@@ -179,6 +157,7 @@ export function CreateAppDialog({
               selection={selection}
               onSelect={choose}
               disabled={saving}
+              preset={open ? preset?.file : undefined}
             />
           </div>
 
@@ -189,7 +168,7 @@ export function CreateAppDialog({
           <Button
             variant="outline"
             disabled={saving}
-            onClick={() => onOpenChange(false)}
+            onClick={() => { reset(); onOpenChange(false); }}
           >
             취소
           </Button>
