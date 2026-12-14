@@ -214,3 +214,22 @@ export function placeholderArt(appId, title) {
   for (const ch of appId || source) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
   return { letter, hue: hash % 360 };
 }
+
+/** Where a version's source conversation opens, or null when none is recorded. */
+export function sourceHref(source) {
+  if (!source || !source.thread_id) return null;
+  return `/?threadId=${encodeURIComponent(source.thread_id)}`;
+}
+
+/** What a version was made from, in one line, or "" for versions with no record. */
+export function sourceLine(version) {
+  const source = version.source;
+  if (source) return `대화의 artifact "${source.title || source.artifact_id}" v${source.artifact_version}`;
+  return version.filename || "";
+}
+
+/** The file name an HTML artifact is uploaded under: its title, kept readable. */
+export function artifactBundleName(title) {
+  const base = (title || "").replace(/[\\/\u0000-\u001f]+/g, " ").trim().slice(0, 120);
+  return `${base || "artifact"}.html`;
+}

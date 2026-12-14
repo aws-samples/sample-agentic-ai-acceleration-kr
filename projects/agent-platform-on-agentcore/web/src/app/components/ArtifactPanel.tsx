@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, Download, Share2, X, LoaderCircle } from "lucide-react";
+import { AppWindow, Check, Copy, Download, Share2, X, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -15,6 +15,8 @@ import {
 } from "@/lib/artifacts";
 import { cn, copyText } from "@/lib/utils";
 import { fileFillsPanel } from "@/app/components/filePreviewRenderer.mjs";
+import { CreateAppDialog, type AppPreset } from "@/app/apps/components/CreateAppDialog";
+import { artifactBundleName } from "@/app/apps/appsLogic.mjs";
 
 interface ArtifactPanelProps {
   /** Every artifact version streamed in this thread. */
@@ -116,6 +118,19 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+    }, [artifact]);
+
+    // Publishing an HTML artifact as a hosted app. The file is built when the
+    // dialog opens and kept, so the dialog sees one file for as long as it is open.
+    const [appPreset, setAppPreset] = useState<AppPreset | null>(null);
+    const handlePublish = useCallback(() => {
+      if (!artifact?.content) return;
+      setAppPreset({
+        file: new File([artifact.content], artifactBundleName(artifact.title), {
+          type: "text/html",
+        }),
+        source: { artifactId: artifact.artifactId, version: artifact.version },
+      });
     }, [artifact]);
 
     const [isSharing, setIsSharing] = useState(false);
@@ -232,6 +247,21 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
                 <Download className="h-4 w-4" />
               </Button>
             )}
+            {displayArtifact.kind === "html" && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handlePublish}
+                disabled={!artifact?.content || unstored}
+                title={
+                  unstored
+                    ? "저장되지 않은 artifact는 앱으로 게시할 수 없습니다"
+                    : "앱으로 게시"
+                }
+              >
+                <AppWindow className="h-4 w-4" />
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -251,6 +281,22 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
             </Button>
           </div>
         </div>
+
+        <CreateAppDialog
+          open={appPreset !== null}
+          preset={appPreset ?? undefined}
+          onOpenChange={(next) => {
+            if (!next) setAppPreset(null);
+          }}
+          onCreated={(app) =>
+            toast.success(`"${app.title}" 앱을 올렸습니다.`, {
+              action: {
+                label: "앱 보기",
+                onClick: () => window.location.assign("/apps"),
+              },
+            })
+          }
+        />
 
         {unstored && (
           <p className="border-b border-border bg-muted px-4 py-2 text-xs text-muted-foreground">
