@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "0.05475"
 QUESTION = "What is the p-value from the chi-square test examining the association between gender and romantic status in math students?"
-REWARD_MODE = "numeric"
-ATOL = "0.001"
-RTOL = "0.005"
 
 [agent]
 timeout_sec = 600.0

@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "52.23%"
 QUESTION = "What percentage of patients who survived 5 years or longer had zero positive axillary nodes?"
-REWARD_MODE = "flexible"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "0.29068291621469522"
 QUESTION = "What is the p-value from the one-way chi-square test analyzing the distribution of gender in math students?"
-REWARD_MODE = "numeric"
-ATOL = "0.001"
-RTOL = "0.005"
 
 [agent]
 timeout_sec = 600.0

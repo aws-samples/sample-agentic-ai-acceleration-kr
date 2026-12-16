@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "179"
 QUESTION = "What is the maximum number of days a patient had to wait between scheduling their appointment and the actual appointment date?"
-REWARD_MODE = "numeric"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

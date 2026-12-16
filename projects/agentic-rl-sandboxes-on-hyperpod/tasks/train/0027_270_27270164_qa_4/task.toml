@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "96.5%"
 QUESTION = "What is the accuracy of the logistic regression model in classifying test data?"
-REWARD_MODE = "flexible"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

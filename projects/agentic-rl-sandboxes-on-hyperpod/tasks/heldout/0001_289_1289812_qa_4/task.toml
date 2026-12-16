@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "426"
 QUESTION = "How many Netflix shows in the dataset contain missing values in at least one column?"
-REWARD_MODE = "numeric"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "20"
 QUESTION = "How many features were retained after applying the chi-square feature selection method with the top 20 scores?"
-REWARD_MODE = "numeric"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

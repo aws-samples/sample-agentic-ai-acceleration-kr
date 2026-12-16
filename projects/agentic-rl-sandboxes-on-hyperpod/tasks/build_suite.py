@@ -10,6 +10,8 @@ Changes from the upstream task (same for both sandboxes):
     from the Hugging Face bucket at sandbox start (removes network noise and HF rate limits)
   * resources set explicitly to 2 vCPU / 4096 MB (E2B template); AgentCore is fixed at 2 vCPU / 8 GB
   * verifier: no LLM judge (OPENAI_API_KEY removed) and no `pip install openai` at verify time
+  * tests/grader.py comes from tasks/grader.py (numeric answers must hold exactly one number); the verifier settings
+    the grader never reads (REWARD_MODE, ATOL, RTOL) are dropped
   * solution/solve.sh added (oracle writes the gold answer), since upstream tasks have none
 """
 
@@ -95,12 +97,14 @@ def build_task(src: Path, dst: Path, rec: dict, split: str) -> None:
         "interval_sec": 1.0, "timeout_sec": 30.0, "start_period_sec": 0.0, "start_interval_sec": 1.0, "retries": 3,
     }
     env["env"] = {"KAGGLE_DATASET_NAME": rec["kaggle_dataset_name"]}
-    cfg["verifier"]["env"].pop("OPENAI_API_KEY", None)
+    # The grader never reads REWARD_MODE, ATOL and RTOL (its tolerances are fixed), so do not ship them as settings.
+    for key in ("OPENAI_API_KEY", "REWARD_MODE", "ATOL", "RTOL"):
+        cfg["verifier"]["env"].pop(key, None)
     (dst / "task.toml").write_text(tomli_w.dumps(cfg))
 
     (dst / "environment" / "Dockerfile").write_text(DOCKERFILE)
     (dst / "tests" / "test.sh").write_text(TEST_SH)
-    shutil.copy(src / "tests" / "grader.py", dst / "tests" / "grader.py")
+    shutil.copy(HERE / "grader.py", dst / "tests" / "grader.py")
     solve = f"#!/usr/bin/env bash\nset -eu\nmkdir -p /workdir\nprintf '%s' {shlex.quote(rec['answer'])} > /workdir/answer.txt\n"
     (dst / "solution" / "solve.sh").write_text(solve)
     for p in [dst / "tests" / "test.sh", dst / "solution" / "solve.sh"]:

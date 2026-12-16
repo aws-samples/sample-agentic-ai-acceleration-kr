@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "35.015%"
 QUESTION = "What is the baseline predicted win percentage for a candy with none of the nine features included in the model?"
-REWARD_MODE = "flexible"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

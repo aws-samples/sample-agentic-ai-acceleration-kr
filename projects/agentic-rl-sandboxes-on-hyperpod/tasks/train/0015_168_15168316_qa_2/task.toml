@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "14"
 QUESTION = "How many categorical features demonstrate statistically significant associations with customer churn at the p < 0.05 level?"
-REWARD_MODE = "numeric"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0

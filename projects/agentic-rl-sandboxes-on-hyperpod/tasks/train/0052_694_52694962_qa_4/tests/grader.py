@@ -1,5 +1,8 @@
 """Shared three-tier grader.
 
+Modified from the upstream task grader (see NOTICE): the numeric tier accepts an answer only when it holds exactly
+one number. tasks/build_suite.py copies this file into every task.
+
 Used by both runtimes:
   * `env/server.py` — inline inside the `final_answer` ORS @tool method
   * `tests/test.sh` — Harbor CLI path; this module is mounted at /tests/grader.py
@@ -7,7 +10,7 @@ Used by both runtimes:
 
 Tiers (cheapest → most expensive):
   1. Exact (case-insensitive, whitespace-collapsed)
-  2. Numeric (parse a float, accept abs/rel diff ≤ 1e-3)
+  2. Numeric (the answer holds exactly one number; accept abs/rel diff ≤ 1e-3)
   3. LLM-judge (gpt-4o-mini, A/B/C verdict, OpenAI simple-evals prompt)
      — only invoked if OPENAI_API_KEY is set
 
@@ -26,7 +29,10 @@ import sys
 from dataclasses import dataclass
 
 
-_NUMERIC_RE = re.compile(r"-?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?")
+# One number: optional sign, digits (with or without thousands separators), optional fraction and exponent.
+_NUMERIC_RE = re.compile(
+    r"[-+]?(?:(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+)
 
 # Locked in PLAN.md §"Locked decisions" — adapted from
 # https://github.com/openai/simple-evals/blob/main/simpleqa_eval.py
@@ -72,11 +78,12 @@ def _normalize(s: str) -> str:
 def _to_float(s: str) -> float | None:
     if not s:
         return None
-    m = _NUMERIC_RE.search(s.replace(",", ""))
-    if not m:
+    # "k=5, silhouette 0.55" or "5 or maybe 7" does not commit to one value, so it is not a numeric answer.
+    tokens = _NUMERIC_RE.findall(s)
+    if len(tokens) != 1:
         return None
     try:
-        return float(m.group(0))
+        return float(tokens[0].replace(",", ""))
     except ValueError:
         return None
 

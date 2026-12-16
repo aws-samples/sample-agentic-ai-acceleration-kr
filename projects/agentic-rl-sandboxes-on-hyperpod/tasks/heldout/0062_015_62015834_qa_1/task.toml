@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "2.8107671499679467"
 QUESTION = "What is the mean root mean squared error (RMSE) from 10-fold cross-validation of the Linear Regression model on the training data?"
-REWARD_MODE = "numeric"
-ATOL = "0.001"
-RTOL = "0.005"
 
 [agent]
 timeout_sec = 600.0

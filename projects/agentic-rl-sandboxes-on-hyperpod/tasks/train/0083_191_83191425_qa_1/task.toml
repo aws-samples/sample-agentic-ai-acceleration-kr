@@ -50,9 +50,6 @@ timeout_sec = 120.0
 [verifier.env]
 EXPECTED_ANSWER = "5"
 QUESTION = "What is the optimal number of clusters (k) based on the elbow method for inertia values in the Mall Customers dataset?"
-REWARD_MODE = "numeric"
-ATOL = "0.0"
-RTOL = "0.0"
 
 [agent]
 timeout_sec = 600.0
