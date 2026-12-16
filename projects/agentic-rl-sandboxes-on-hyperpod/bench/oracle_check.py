@@ -56,7 +56,8 @@ def main():
             print(f"[{args.sandbox}] {task_dir.name}: reward={reward} {err}")
     env._run(env._stop())
     print(f"[{args.sandbox}] oracle passed {passed}/{len(task_dirs)} -> {path}")
+    return 0 if task_dirs and passed == len(task_dirs) else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

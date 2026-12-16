@@ -82,6 +82,7 @@ async def main_async(args):
         print(r)
     failed = [r for r in results if isinstance(r, Exception)]
     print(f"templates: {len(results) - len(failed)} ok, {len(failed)} failed")
+    return 1 if failed else 0  # a missing template would only surface later as a provisioning failure
 
 
 def main():
@@ -91,8 +92,8 @@ def main():
     ap.add_argument("--region", default=os.environ.get("AWS_REGION", "us-west-2"))
     ap.add_argument("--parallel", type=int, default=8)
     ap.add_argument("--force", action="store_true")
-    asyncio.run(main_async(ap.parse_args()))
+    return asyncio.run(main_async(ap.parse_args()))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
