@@ -53,9 +53,12 @@ eval "$("$ROOT/agentcore/network.sh" | grep -E '^(SUBNETS|SESSION_SG)=')"
 NETWORK="{\"networkMode\":\"VPC\",\"networkModeConfig\":{\"subnets\":[\"${SUBNETS//,/\",\"}\"],\"securityGroups\":[\"${SESSION_SG}\"]}}"
 
 # 4. Runtime (one per image). V2 cold-starts sessions from a snapshot.
+#    The AWS CLI applies --query to each page of the list, so filter the ids of all pages and take the first one.
+#    awk (not grep) so that "no match" is an empty string, not a non-zero exit that stops the script.
 RUNTIME_ID="$(aws bedrock-agentcore-control list-agent-runtimes --region "$AWS_REGION" \
-  --query "agentRuntimes[?agentRuntimeName=='${RUNTIME_NAME}'].agentRuntimeId | [0]" --output text)"
-if [ "$RUNTIME_ID" = "None" ] || [ -z "$RUNTIME_ID" ]; then
+  --query "agentRuntimes[?agentRuntimeName=='${RUNTIME_NAME}'].agentRuntimeId" --output text \
+  | tr '\t' '\n' | awk 'NF && $0 != "None" && !found {print; found=1}')"
+if [ -z "$RUNTIME_ID" ]; then
   RUNTIME_ID="$(aws bedrock-agentcore-control create-agent-runtime --region "$AWS_REGION" \
     --agent-runtime-name "$RUNTIME_NAME" \
     --description "Harbor RL task sandbox (shared image ${TAG})" \
