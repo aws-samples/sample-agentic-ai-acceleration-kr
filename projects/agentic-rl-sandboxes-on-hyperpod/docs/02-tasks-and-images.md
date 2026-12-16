@@ -19,7 +19,7 @@ The starting point is the dataset used by the TRL Harbor example, `AdithyaSK/dat
 | No oracle solution | No way to confirm that a task is valid (environment, data, verifier) in each sandbox | Add `solution/solve.sh` that writes the correct answer |
 | LLM judge step in the verifier (`OPENAI_API_KEY`) | External API dependency, reward noise | Select only tasks with numeric answers and remove the judge step |
 
-The repository contains only the selection and generation scripts and the generated task directories, not the Kaggle data (`tasks/image/data/` is in `.gitignore`). The upstream instructions and grader (`tests/grader.py`) are kept as is.
+The repository contains only the selection and generation scripts and the generated task directories, not the Kaggle data (`tasks/image/data/` is in `.gitignore`). The upstream instructions are kept. The grader (`tests/grader.py`) is a copy of [`tasks/grader.py`](../tasks/grader.py), the upstream grader with one change: a numeric answer must hold exactly one number (`k=5, silhouette 0.55` and `5 or maybe 7` are wrong answers).
 
 ## 2. Task selection rules
 
@@ -68,7 +68,7 @@ instruction.md           # upstream prompt (LLM-judge sentence removed)
 task.toml                # config (below)
 environment/Dockerfile   # ARG BASE_IMAGE=harbor-rl-tasks-base:latest; FROM ${BASE_IMAGE}; WORKDIR /workdir (identical for all 56 tasks)
 tests/test.sh            # reads /workdir/answer.txt, writes /logs/verifier/reward.txt
-tests/grader.py          # upstream grader: exact match, then numeric tolerance
+tests/grader.py          # exact match, then numeric tolerance (copy of tasks/grader.py)
 solution/solve.sh        # oracle: printf '<gold>' > /workdir/answer.txt
 ```
 
@@ -81,10 +81,10 @@ What differs from upstream in `task.toml`:
 | `environment.network_mode` | `"no-network"` | See 3.1 below |
 | `environment.healthcheck.command` | `rm -rf /home/user/input && ln -s /data/<owner>__<dataset> /home/user/input && [ -n "$(ls /home/user/input/)" ]` | Symlinks the data included in the image instead of downloading it. Runs the same way in both sandboxes through Harbor `run_healthcheck()` |
 | `environment.env` | `KAGGLE_DATASET_NAME` | |
-| `verifier.env` | `EXPECTED_ANSWER`, `QUESTION`, `REWARD_MODE`, `ATOL`, `RTOL` (`OPENAI_API_KEY` removed) | No judge step, no `pip install openai` during verification |
+| `verifier.env` | `EXPECTED_ANSWER`, `QUESTION` (`OPENAI_API_KEY`, `REWARD_MODE`, `ATOL`, `RTOL` removed) | No judge step, no `pip install openai` during verification |
 | `metadata` | `suite_split`, `sweep_solve_frac`, `data_prefix` | For analysis |
 
-The reward is 0.0 or 1.0. If the answer file is missing or empty, `test.sh` records 0.0.
+The reward is 0.0 or 1.0. If the answer file is missing or empty, the reward is 0.0. `test.sh` is the entry point for the Harbor CLI; training and the oracle check run the same `grader.py` in the trainer Pod ([`04-grpo-training.md`](04-grpo-training.md) section 4.5).
 
 ### 3.1 `network_mode = "no-network"`
 
@@ -234,7 +234,8 @@ Run every task's oracle (`solution/solve.sh`) in both sandboxes with the same ha
 
 ```bash
 TAG=v12 ./infra/k8s/submit.sh oracle-e2b 0 python3 bench/oracle_check.py --sandbox e2b --out /results/oracle
-TAG=v12 AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID> \
+TAG=v12 AGENTCORE_NETWORK_ISOLATED=1 \
+  AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID> \
   ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore --out /results/oracle
 ```
 
@@ -256,7 +257,7 @@ The pass counts and time per task (the cost of porting to arm64) are in section 
 | `build-push.sh` exits immediately with `set TAG` | Image scripts have no default for `TAG` | `TAG=v2 ./tasks/image/build-push.sh` |
 | Trying to create an AgentCore runtime with an amd64 image | AgentCore Runtime supports only arm64 [documented] | Use the arm64 variant of the index, and build the AgentCore image with `--platform linux/arm64` |
 | Sessions do not start after creating the AgentCore runtime | The base image alone does not satisfy the `/ping`, `/invocations` contract | Use the `tasks-agentcore` image with the shim layer added (`ENTRYPOINT agentcore-shim`) |
-| All rollouts fail with `network_mode='no-network' is not supported by ...` | The environment does not declare support for blocking internet access, so Harbor rejects the task | AgentCore: deploy the runtime in isolated VPC mode and set `AGENTCORE_NETWORK_ISOLATED=1` (the `submit.sh` default). Other providers: check whether they support blocking internet access |
+| All rollouts fail with `network_mode='no-network' is not supported by ...` | The environment does not declare support for blocking internet access, so Harbor rejects the task | AgentCore: deploy the runtime in isolated VPC mode and set `AGENTCORE_NETWORK_ISOLATED=1` (`submit.sh` defaults to `0`). Other providers: check whether they support blocking internet access |
 | Harbor builds the E2B template itself and fails at `FROM ${BASE_IMAGE}` | The Harbor E2B environment does not pass private registry credentials | Create the same aliases ahead of time with `prebuild_e2b_templates.py` before training |
 | Templates were prebuilt, but training tries to build them again | The alias includes the `environment/` content hash, so changing the task Dockerfile changes the alias | Rerun the prebuild after changing `environment/` |
 | The digest-pinned base image was removed from the registry, or needs a security patch | A digest pin pulls the same image even after the tag moves to a different image | Look up the new digest (`finch image inspect`, or `docker buildx imagetools inspect`), update `FROM` in `tasks/image/Dockerfile`, and build with a new tag |
@@ -266,7 +267,7 @@ The pass counts and time per task (the cost of porting to arm64) are in section 
 | `400: Timeout cannot be greater than 1 hours` on self-hosted E2B | The default team tier is 1 hour / 20 concurrent. Harbor creates sandboxes with a 24-hour timeout | Adjust the team tier (`finalize.sh` in `03a-sandbox-e2b.md`) |
 | Self-hosted E2B is not reachable from a laptop | Internal ALB, names resolve only to private IPs | Run the prebuild and oracle checks as cluster Jobs |
 | On AgentCore, `cat` or `python3` with no arguments hangs until the timeout | `InvokeAgentRuntimeCommand` passes a stdin pipe that never sends EOF | The AgentCore environment prefixes every command with `exec </dev/null;` and wraps it in `/bin/bash -c` |
-| Changing `ATOL`/`RTOL` in `task.toml` does not change grading | The upstream `grader.py` does not read these values and uses fixed tolerances | Modify the grader to change tolerances |
+| Adding `ATOL`/`RTOL` to `task.toml` does not change grading | `grader.py` does not read these values (they were dropped from the upstream tasks) and accepts an absolute or relative difference of 1e-3. For gold values well below 1 the absolute tolerance is the looser one | Change the tolerances in `tasks/grader.py` and rerun `tasks/build_suite.py` |
 
 Source URLs and check dates are in `references.md`.
 

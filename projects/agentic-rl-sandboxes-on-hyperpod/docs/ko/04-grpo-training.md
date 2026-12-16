@@ -14,7 +14,7 @@
 
 ## 1. 아키텍처: external agent 패턴
 
-정책 모델은 학습 Pod 안의 vLLM 서버가 서빙하고, TRL이 생성 결과의 토큰 ID와 logprob을 학습 쪽에서 직접 받습니다. 샌드박스는 모델이 요청한 `bash` 명령과 verifier만 실행합니다(TRL Harbor 통합의 external agent 패턴). 샌드박스 안의 에이전트가 vLLM을 호출하는 구조가 아니므로 샌드박스에서 Pod로 돌아오는 네트워크 경로가 필요 없고, 샌드박스를 인터넷 없이(`no-network`) 실행할 수 있습니다. Pod에서 샌드박스로 나가는 호출은 세션 생성, `exec`, 파일 업로드와 다운로드, 종료뿐입니다.
+정책 모델은 학습 Pod 안의 vLLM 서버가 서빙하고, TRL이 생성 결과의 토큰 ID와 logprob을 학습 쪽에서 직접 받습니다. 샌드박스는 모델이 요청한 `bash` 명령만 실행합니다(TRL Harbor 통합의 external agent 패턴). 샌드박스 안의 에이전트가 vLLM을 호출하는 구조가 아니므로 샌드박스에서 Pod로 돌아오는 네트워크 경로가 필요 없고, 샌드박스를 인터넷 없이(`no-network`) 실행할 수 있습니다. Pod에서 샌드박스로 나가는 호출은 세션 생성, `exec`, 파일 업로드와 다운로드, 종료뿐입니다.
 
 ```mermaid
 flowchart LR
@@ -147,7 +147,7 @@ TAG=v12 ./infra/k8s/submit.sh grpo-e2b 8 \
 [`infra/k8s/submit.sh`](../../infra/k8s/submit.sh) `<job 이름> <GPU 수> <명령...>`:
 - `TAG`(Trainer 이미지 태그)는 필수이며, 빠뜨리면 즉시 중단합니다. `IMAGE`를 직접 지정하면 `TAG` 대신 그 값을 씁니다.
 - `AGENTCORE_RUNTIME_ARN`은 AgentCore Job에만 필요합니다.
-- `AGENTCORE_NETWORK_ISOLATED`는 기본값 `1`입니다. 런타임이 인터넷 경로가 없는 서브넷의 VPC 모드로 배포되었다는 운영자의 선언이며, 이 값이 `1`일 때만 AgentCore 환경이 `no-network` 태스크를 받습니다(6.1절).
+- `AGENTCORE_NETWORK_ISOLATED`는 기본값 `0`입니다. `1`은 런타임이 인터넷 경로가 없는 서브넷의 VPC 모드로 배포되었다는 운영자의 선언이며, 이 값이 `1`일 때만 AgentCore 환경이 `no-network` 태스크를 받습니다(6.1절).
 - `RESULTS_S3_URI`는 기본값 `s3://harbor-rl-sandbox-<ACCOUNT_ID>-us-west-2/results`입니다.
 - 명령을 JSON 배열로 바꿔 [`infra/k8s/job.yaml`](../../infra/k8s/job.yaml)을 `envsubst`로 렌더링한 뒤 `kubectl apply`합니다.
 
@@ -202,7 +202,7 @@ CUDA_VISIBLE_DEVICES=0,1 VLLM_SERVER_DEV_MODE=1 setsid vllm serve "$MODEL" \
 
 - **vLLM은 Pod 안에서만 접근 가능.** dev 모드 서버는 가중치 업데이트를 인증 없이 받으므로 `127.0.0.1`에만 바인드합니다(4.4절). 샌드박스는 vLLM을 호출하지 않습니다(external agent 패턴).
 - **학습 Pod는 root로 실행되고 GPU 노드의 hostPath 볼륨**(`/cache`, `/results`)을 씁니다. 이 워크로드 전용인 단일 테넌트 HyperPod 노드에서는 허용 가능한 구성입니다. 다른 테넌트와 공유하는 노드에서는 이렇게 실행하지 마세요.
-- **신뢰할 수 없는 정책의 보상은 조작될 수 있습니다.** 에이전트 명령은 나중에 verifier가 실행될 같은 샌드박스에서 root로 실행되므로, 정책이 원리적으로 verifier가 쓰는 파일이나 도구를 바꿔 자신의 보상을 올릴 수 있습니다. 이는 Harbor 설계의 성질이며 어느 샌드박스의 문제도 아닙니다. 신뢰할 수 없는 정책(외부에서 받은 체크포인트 등)의 보상은 이 점을 감안해 해석하세요.
+- **채점은 샌드박스 밖에서 합니다.** 에이전트 명령은 샌드박스에서 root로 실행되므로, 그 안에서 verifier를 돌리면 조작될 수 있습니다(`reward.txt`를 계속 덮어쓰는 백그라운드 프로세스, 바꿔치기한 `python3` 등). 하네스는 `/workdir/answer.txt`의 텍스트(최대 4 KB)만 읽어 와 태스크의 `grader.py`를 학습 Pod에서 실행하며, 정답은 샌드박스에 들어가지 않습니다. Harbor CLI로 태스크를 실행하면 여전히 `tests/test.sh`로 샌드박스 안에서 채점하므로, 그 보상은 이 점을 감안해 해석하세요.
 - **Pod 권한**은 EKS Pod Identity에서 받으며, 신뢰 정책은 이 클러스터, 네임스페이스 `harbor-rl`, ServiceAccount `trainer`로 범위가 제한됩니다([`01-hyperpod-eks.md`](01-hyperpod-eks.md) 6절).
 
 ## 5. 하이퍼파라미터 (두 샌드박스 동일)
@@ -247,7 +247,8 @@ self._env = EnvironmentFactory.create_environment_from_config(..., network_polic
 - 이 스위트의 모든 태스크는 `network_mode = "no-network"`입니다(`02-tasks-and-images.md` 3.1).
 - E2B: Harbor E2B 환경이 샌드박스를 `allow_internet_access=False`로 생성합니다.
 - AgentCore: `AGENTCORE_NETWORK_ISOLATED=1`일 때만 `AgentCoreEnvironment`가 인터넷 차단 지원을 선언합니다. 네트워크는 런타임 단위 설정이므로 실제 차단은 런타임의 격리 VPC 구성(`03b-sandbox-agentcore.md`)이 담당합니다.
-- 인터넷 차단을 지원하지 않는 환경은 Harbor가 생성 단계에서 거부합니다. 하네스는 이를 `rollout_failed`(cause `provision`)로 기록하고 해당 롤아웃의 보상을 0으로 처리하므로, 조용히 인터넷이 허용된 채 학습이 진행되지 않습니다.
+- 인터넷 차단을 지원하지 않는 환경은 Harbor가 생성 단계에서 거부합니다. 하네스는 이를 `rollout_failed`(cause `provision`)로 기록하고 해당 롤아웃을 손실에서 제외하므로, 조용히 인터넷이 허용된 채 학습이 진행되지 않습니다.
+- `AGENTCORE_NETWORK_ISOLATED=1`은 선언일 뿐입니다. `training/run.sh`는 vLLM을 시작하기 전에 실제 샌드박스 하나에서 [`bench/egress_check.py`](../../bench/egress_check.py)를 실행하고, 외부 연결이 성공하거나 샌드박스가 시작되지 않으면 종료합니다.
 - [`bench/sandbox_bench.py`](../../bench/sandbox_bench.py)도 같은 방식으로 정책을 전달합니다. 이 벤치마크는 세션 시작 직후 `python3 -c 'import pandas, numpy, sklearn'`을 두 번 실행해 `py_import_first`, `py_import_again`으로 기록합니다(`:70-74`). 첫 번째는 스냅샷이 라이브러리를 담고 있지 않으면 디스크에서 읽는 비용을 치르므로, 샌드박스 워밍업([`02-tasks-and-images.md`](02-tasks-and-images.md) 4.2절)의 효과를 보여 줍니다.
 
 ### 6.2 타이밍 기록
@@ -259,13 +260,15 @@ TRL 로그에 의존하지 않도록 모든 샌드박스 호출을 직접 측정
 | `provision` | 아래 다섯 단계 전체 |
 | `create`, `start`, `upload_build_files`, `healthcheck`, `prepare` | 환경 객체 생성, 세션 시작, 빌드 파일 업로드, 태스크 healthcheck, 작업 디렉터리 준비 |
 | `exec` | 도구 호출 1회(`rc`, 명령 앞 300자 포함) |
-| `verify` | verifier 실행 |
+| `verify` | 샌드박스에서 답을 읽어 학습 Pod에서 채점 |
 | `reward` | 롤아웃 보상 값(`reward`) |
 | `stop` | 세션 종료 |
-| `rollout_failed` | 프로비저닝 또는 verifier 실패(`cause`, `err`, 프로비저닝 실패 시 traceback) |
+| `rollout_failed` | 프로비저닝 또는 채점 실패(`cause`, `err`, 프로비저닝 실패 시 traceback) |
 | `generate` | [`training/trl_patches.py`](../../training/trl_patches.py)가 기록하는 vLLM 생성 라운드 1회. 모든 rank가 같은 라운드를 기다리므로 rank마다 기록 |
 
-프로비저닝이 실패하면 해당 롤아웃은 오류 메시지를 돌려주는 도구와 보상 0으로 계속 진행되어 학습 스텝이 중단되지 않습니다.
+프로비저닝이 실패하면 해당 롤아웃은 오류 메시지를 돌려주는 도구로 계속 진행되어 학습 스텝이 중단되지 않습니다. 보상은 NaN이며, TRL은 이를 GRPO 기준값, 손실, 보상 평균(`reward`, `eval_reward`)에서 제외하므로 인프라 실패가 풀이 실패로 집계되지 않습니다.
+
+샌드박스가 시작된 뒤 채점에서 예외가 나면 보상은 0.0입니다. 이 시점에는 정책이 이미 샌드박스의 root 권한을 가졌고 일부러 망가뜨릴 수 있으므로, 이런 롤아웃을 제외하면 정책이 불리한 롤아웃을 빼낼 수 있기 때문입니다. 두 실패 모두 `steps.jsonl`의 `rollout_failure_rate` 지표에 집계됩니다. 샌드박스 간 보상을 비교하기 전에 이 값부터 비교하세요.
 
 ### 6.3 스텝별 분해 (`bench/analyze.py`)
 
@@ -363,8 +366,8 @@ E2B 실행은 Job 이름과 경로의 `grpo-agentcore`를 `grpo-e2b`로 바꿉�
 | 학습 시작 직후(평가 단계) vLLM 400 오류로 종료 | 다중 턴 컨텍스트 + 생성 상한이 `--max-model-len` 초과(7절 (5)) | `--max-model-len 32768` |
 | `IndexError` 또는 스텝 중 응답 없음(교착) | 서버 모드 + 도구 호출 + 다중 rank(7절 (1)) | `trl_patches.apply()`가 `train_grpo.py` 맨 앞에서 호출되는지 확인 |
 | 학습은 끝났는데 Pod가 종료되지 않음 | `HarborEnv.__del__` 무한 대기 | `training.harness:TimedBashEnv` 사용 |
-| 모든 롤아웃이 `network_mode='no-network' is not supported`로 실패 | AgentCore 환경이 인터넷 차단을 선언하지 않음 | 런타임을 격리 VPC 모드로 배포하고 `AGENTCORE_NETWORK_ISOLATED=1`(기본값)로 제출 |
-| AgentCore 롤아웃이 모두 `rollout_failed`(`AGENTCORE_RUNTIME_ARN is not set`)로 기록되고 보상이 0 | 제출 시 ARN을 넘기지 않음 | `AGENTCORE_RUNTIME_ARN=... ./infra/k8s/submit.sh ...` |
+| 모든 롤아웃이 `network_mode='no-network' is not supported`로 실패 | AgentCore 환경이 인터넷 차단을 선언하지 않음 | 런타임을 격리 VPC 모드로 배포하고 `AGENTCORE_NETWORK_ISOLATED=1`로 제출(기본값은 `0`) |
+| AgentCore 롤아웃이 모두 `rollout_failed`(`AGENTCORE_RUNTIME_ARN is not set`)로 기록됨 | 제출 시 ARN을 넘기지 않음 | `AGENTCORE_RUNTIME_ARN=... ./infra/k8s/submit.sh ...` |
 | 다른 Pod나 노드에서 `<pod IP>:8000`으로 vLLM에 접속이 안 됨 | 의도된 동작. vLLM은 `127.0.0.1`에만 바인드 | 같은 Pod 안에서 `localhost:8000` 사용(`kubectl exec`) |
 | `build-image.sh`가 버킷 확인에서 실패하거나 버킷을 만들려다 `BucketAlreadyExists` | 같은 이름의 버킷을 다른 계정이 소유(`--expected-bucket-owner` 확인 실패). 스크립트는 그 버킷에 아무것도 올리지 않음 | 그 버킷은 쓰지 않음. 이름을 바꾸려면 버킷 이름을 정하는 스크립트(`training/build-image.sh`, `infra/k8s/setup-access.sh`, `infra/k8s/submit.sh`, `infra/e2b-selfhosted/deploy.sh`)를 함께 수정 |
 | `python: command not found` | vLLM 공식 이미지에는 `python3`만 있음 | 스크립트와 Job 명령에서 `python3` 사용 |

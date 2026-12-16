@@ -134,6 +134,7 @@ All experiments (oracle validation, benchmarks, training) run as Kubernetes Jobs
 ```bash
 export KUBECONFIG=$HOME/.kube/harbor-rl-hp
 export AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID>   # AgentCore jobs only
+export AGENTCORE_NETWORK_ISOLATED=1
 
 # infra/k8s/submit.sh <job name> <gpus> <command...>
 TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
@@ -144,7 +145,7 @@ How [`infra/k8s/submit.sh`](../infra/k8s/submit.sh) behaves:
 
 - `TAG` is required. There is no default, so the script stops immediately if you omit it. The image is `<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/harbor-rl/trainer:<TAG>`; to use a different image, set the full URI in `IMAGE`.
 - It renders [`infra/k8s/job.yaml`](../infra/k8s/job.yaml) with `envsubst` and runs `kubectl apply`. The Job runs as ServiceAccount `trainer` (Pod Identity), has `backoffLimit: 0` so it is not retried on failure, and is deleted automatically 24 hours after completion.
-- `AGENTCORE_RUNTIME_ARN` is needed only for Jobs that use AgentCore. `AGENTCORE_NETWORK_ISOLATED` defaults to `1` (because the runtime is deployed in VPC mode with no internet access).
+- `AGENTCORE_RUNTIME_ARN` is needed only for Jobs that use AgentCore. `AGENTCORE_NETWORK_ISOLATED` defaults to `0`; set it to `1` only for a runtime deployed in VPC mode with no internet access, as `agentcore/deploy_runtime.sh` does.
 - `E2B_API_KEY`, `E2B_DOMAIN`, and `HF_TOKEN` are injected from the Secret `sandbox-secrets` (all optional). Without `E2B_DOMAIN`, the E2B SDK connects to E2B Cloud.
 - Results are stored in `/opt/dlami/nvme/harbor-rl/results/<RUN_ID>` on the node and in S3 at `s3://harbor-rl-sandbox-<ACCOUNT_ID>-us-west-2/results/`. You can change this with `RESULTS_S3_URI`.
 

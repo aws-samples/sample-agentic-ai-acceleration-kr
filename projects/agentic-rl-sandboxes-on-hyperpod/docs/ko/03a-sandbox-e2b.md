@@ -267,7 +267,7 @@ Trainer 이미지는 `e2b==2.50.0`을 고정합니다([`training/Dockerfile`](..
 | 배포 입력 | 샘플을 전체 커밋 SHA로 고정. CloudFormation 템플릿 업로드는 `--expected-bucket-owner`로 버킷 소유 계정을 확인 |
 | API 키 | 배스천에서 Secrets Manager로 바로 저장(SSM 기록에 남지 않음), 샘플 로그(`/tmp/e2b.log`, 처음부터 모드 600)에서 가림, 설정 파일 root 전용. 클러스터에는 `set-secret.sh`가 Kubernetes Secret으로만 전달(server-side apply). 사전 빌드 Job이 E2B에 넘기는 것은 저장소 하나만 pull할 수 있는 12시간 ECR 토큰뿐. 교체는 3.6절 |
 | DB 비밀번호 | 명령줄이 아닌 임시 0600 파일로 CloudFormation에 전달(템플릿 파라미터는 `NoEcho`), 스택이 Secrets Manager에 보관. `db-query.sh`도 배스천 안에서만 읽음 |
-| 샌드박스 이그레스 | 모든 `task.toml`이 `[environment] network_mode = "no-network"`. TRL의 Harbor 통합은 네트워크 정책을 넘기지 않으므로 하네스가 Harbor의 `resolve_agent_env_baseline`으로 태스크 정책을 계산해 `network_policy=`로 넘깁니다([`training/harness.py:111-125`](../../training/harness.py)). Harbor E2B 환경은 이를 `allow_internet_access=False`로 생성 요청에 넣습니다(`e2b.py:232-234`). 정책을 강제할 수 없는 환경이면 Harbor가 환경 생성 시점에 태스크를 거부합니다(`harbor/environments/base.py:776-790`) |
+| 샌드박스 이그레스 | 모든 `task.toml`이 `[environment] network_mode = "no-network"`. TRL의 Harbor 통합은 네트워크 정책을 넘기지 않으므로 하네스가 Harbor의 `resolve_agent_env_baseline`으로 태스크 정책을 계산해 `network_policy=`로 넘깁니다([`training/harness.py:120-135`](../../training/harness.py)). Harbor E2B 환경은 이를 `allow_internet_access=False`로 생성 요청에 넣습니다(`e2b.py:232-234`). 정책을 강제할 수 없는 환경이면 Harbor가 환경 생성 시점에 태스크를 거부합니다(`harbor/environments/base.py:776-790`) |
 | 오케스트레이터 | 샘플이 Nomad ACL을 켠 상태로 배포합니다 |
 | 학습 Pod 권한 | EKS Pod Identity. E2B 쪽에 필요한 AWS 권한은 템플릿 빌드용 ECR 토큰과 `tasks-base` pull뿐. 템플릿 사전 빌드를 Job으로만 실행하는 이유(3.8절) |
 

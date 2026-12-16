@@ -119,6 +119,8 @@ Sources: `results/summary/training_runs.csv`, `training_steps.csv`, `training_sa
 | verifier | 84 / 96 ms | 1,149 / 1,641 ms |
 | stop | 29 / 84 ms | 170 / 248 ms |
 
+The runs were measured when the verifier still ran inside the sandbox (file upload, `test.sh`, download). The harness now reads only the answer and grades in the trainer Pod ([`04-grpo-training.md`](04-grpo-training.md) section 4.5), so the verifier times of a new run will differ from this table.
+
 Interpretation:
 
 - **Sandbox latency changes training time.** E2B steps were 197 s shorter on average (48%) [measured]. The difference splits into 77 s of each rank's sandbox wait, 110 s of "training and waiting on other ranks", and 10 s of generation. Ranks wait for the slowest rank at synchronization points, so one rank's sandbox latency also shows up as wait time on the other ranks.
@@ -248,7 +250,7 @@ With E2B Cloud, the infrastructure row shrinks to "one API key", but data leaves
 
 Threat-model notes that apply to both sandboxes equally:
 
-- **Reward integrity.** The agent's commands run as root in the same sandbox where the verifier later runs, so a policy could in principle tamper with the files or tools the verifier uses and raise its own reward. This is a property of Harbor's design, not of either sandbox. Treat rewards from untrusted policies accordingly.
+- **Reward integrity.** The agent's commands run as root in the sandbox, so the harness grades the answer in the trainer Pod instead ([`04-grpo-training.md`](04-grpo-training.md) section 4.5). The measured runs predate this and graded inside the sandbox, where a policy could in principle forge its reward. A search of the logged commands (first 300 characters of each) found none that touched the reward file, the grader or the Python interpreter.
 - **Trainer Pod.** It runs as root with hostPath volumes on the GPU node, which is acceptable for a single-tenant HyperPod node dedicated to this workload. The vLLM server, whose development-mode weight-update routes have no authentication, listens on `127.0.0.1` inside the Pod.
 - **Pinned inputs.** Base images are pinned by digest, trainer Python packages by exact version, Hugging Face dataset revisions by commit, and the self-hosted E2B sample by full commit SHA ([`02-tasks-and-images.md`](02-tasks-and-images.md), [`04-grpo-training.md`](04-grpo-training.md)).
 

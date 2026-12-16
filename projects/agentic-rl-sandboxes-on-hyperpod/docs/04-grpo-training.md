@@ -14,7 +14,7 @@ Time required: trainer image build a few tens of minutes (CodeBuild), one traini
 
 ## 1. Architecture: the external agent pattern
 
-The policy model is served by a vLLM server inside the training Pod, and TRL receives the token IDs and logprobs of the generations directly on the training side. The sandbox runs only the `bash` commands the model requests and the verifier (the external agent pattern of the TRL Harbor integration). Because there is no agent inside the sandbox calling vLLM, no network path from the sandbox back to the Pod is needed, and the sandbox can run without internet (`no-network`). The only calls going from the Pod to the sandbox are session creation, `exec`, file upload and download, and termination.
+The policy model is served by a vLLM server inside the training Pod, and TRL receives the token IDs and logprobs of the generations directly on the training side. The sandbox runs only the `bash` commands the model requests (the external agent pattern of the TRL Harbor integration). Because there is no agent inside the sandbox calling vLLM, no network path from the sandbox back to the Pod is needed, and the sandbox can run without internet (`no-network`). The only calls going from the Pod to the sandbox are session creation, `exec`, file upload and download, and termination.
 
 ```mermaid
 flowchart LR
@@ -147,7 +147,7 @@ TAG=v12 ./infra/k8s/submit.sh grpo-e2b 8 \
 [`infra/k8s/submit.sh`](../infra/k8s/submit.sh) `<job name> <GPU count> <command...>`:
 - `TAG` (trainer image tag) is required; if omitted, the script stops immediately. If you set `IMAGE` directly, that value is used instead of `TAG`.
 - `AGENTCORE_RUNTIME_ARN` is needed only for the AgentCore Job.
-- `AGENTCORE_NETWORK_ISOLATED` defaults to `1`. It is the operator's declaration that the runtime was deployed in VPC mode on subnets with no internet path, and the AgentCore environment accepts `no-network` tasks only when this value is `1` (section 6.1).
+- `AGENTCORE_NETWORK_ISOLATED` defaults to `0`. Setting it to `1` is the operator's declaration that the runtime was deployed in VPC mode on subnets with no internet path, and the AgentCore environment accepts `no-network` tasks only when this value is `1` (section 6.1).
 - `RESULTS_S3_URI` defaults to `s3://harbor-rl-sandbox-<ACCOUNT_ID>-us-west-2/results`.
 - Converts the command into a JSON array, renders [`infra/k8s/job.yaml`](../infra/k8s/job.yaml) with `envsubst`, and runs `kubectl apply`.
 
@@ -201,7 +201,7 @@ CUDA_VISIBLE_DEVICES=0,1 VLLM_SERVER_DEV_MODE=1 setsid vllm serve "$MODEL" \
 
 - **vLLM is reachable only inside the Pod.** The development-mode server accepts weight updates without authentication, so it listens on `127.0.0.1` (section 4.4). Sandboxes never call it (external agent pattern).
 - **The trainer Pod runs as root and uses hostPath volumes** (`/cache`, `/results`) on the GPU node. This is acceptable for a single-tenant HyperPod node dedicated to this workload; do not run it this way on a node shared with other tenants.
-- **Rewards from an untrusted policy can be tampered with.** The agent's commands run as root in the same sandbox where the verifier later runs, so a policy could in principle modify the files or tools the verifier uses and raise its own reward. This is a property of Harbor's design, not of either sandbox. Treat rewards from untrusted policies accordingly.
+- **Grading runs outside the sandbox.** The agent's commands run as root in the sandbox, so a verifier running there could be tampered with (a background process that rewrites `reward.txt`, or a replaced `python3`). The harness reads only the text of `/workdir/answer.txt` (up to 4 KB) and runs the task's `grader.py` in the trainer Pod, and the expected answer never enters the sandbox. Running a task with the Harbor CLI still grades inside the sandbox through `tests/test.sh`; treat those rewards accordingly.
 - **Pod permissions** come from EKS Pod Identity with a trust policy scoped to this cluster, namespace `harbor-rl` and ServiceAccount `trainer` ([`01-hyperpod-eks.md`](01-hyperpod-eks.md) section 6).
 
 ## 5. Hyperparameters (identical for both sandboxes)
@@ -246,7 +246,8 @@ self._env = EnvironmentFactory.create_environment_from_config(..., network_polic
 - Every task in this suite has `network_mode = "no-network"` (`02-tasks-and-images.md` section 3.1).
 - E2B: the Harbor E2B environment creates the sandbox with `allow_internet_access=False`.
 - AgentCore: `AgentCoreEnvironment` declares support for blocking internet only when `AGENTCORE_NETWORK_ISOLATED=1`. The network is a per-runtime setting, so the actual blocking is done by the runtime's isolated VPC configuration (`03b-sandbox-agentcore.md`).
-- Harbor rejects environments that do not support blocking internet at creation time. The harness records this as `rollout_failed` (cause `provision`) and sets that rollout's reward to 0, so training never silently proceeds with internet allowed.
+- Harbor rejects environments that do not support blocking internet at creation time. The harness records this as `rollout_failed` (cause `provision`) and leaves that rollout out of the loss, so training never silently proceeds with internet allowed.
+- `AGENTCORE_NETWORK_ISOLATED=1` is only a declaration. Before starting vLLM, `training/run.sh` runs [`bench/egress_check.py`](../bench/egress_check.py) in one real sandbox and exits if an outbound connection succeeds or the sandbox does not start.
 - [`bench/sandbox_bench.py`](../bench/sandbox_bench.py) passes the policy the same way.
 
 ### 6.2 Timing records
@@ -258,13 +259,15 @@ To avoid depending on TRL logs, every sandbox call is measured directly and writ
 | `provision` | All five stages below |
 | `create`, `start`, `upload_build_files`, `healthcheck`, `prepare` | Environment object creation, session start, build file upload, task healthcheck, working directory preparation |
 | `exec` | One tool call (including `rc` and the first 300 characters of the command) |
-| `verify` | Verifier run |
+| `verify` | Reading the answer from the sandbox and grading it in the trainer Pod |
 | `reward` | Rollout reward value (`reward`) |
 | `stop` | Session termination |
-| `rollout_failed` | Provisioning or verifier failure (`cause`, `err`, and a traceback on provisioning failure) |
+| `rollout_failed` | Provisioning or grading failure (`cause`, `err`, and a traceback on provisioning failure) |
 | `generate` | One vLLM generation round, recorded by [`training/trl_patches.py`](../training/trl_patches.py). All ranks wait for the same round, so it is recorded on each rank |
 
-If provisioning fails, that rollout continues with a tool that returns an error message and a reward of 0, so the training step is not interrupted.
+If provisioning fails, that rollout continues with a tool that returns an error message, so the training step is not interrupted. Its reward is NaN, which TRL leaves out of the GRPO baseline, the loss and the reward means (`reward`, `eval_reward`), so an infrastructure failure does not count as a failed solve.
+
+If grading raises after the sandbox has started, the reward is 0.0. By then the policy has had root in the sandbox and could break it on purpose, so masking these rollouts would let it drop the ones it expects to lose. Both kinds count in the `rollout_failure_rate` metric in `steps.jsonl`; compare it between sandboxes before comparing rewards.
 
 ### 6.3 Per-step breakdown (`bench/analyze.py`)
 
@@ -362,8 +365,8 @@ For the E2B run, replace `grpo-agentcore` in the Job name and paths with `grpo-e
 | Terminates with a vLLM 400 error right after training starts (evaluation phase) | Multi-turn context + generation limit exceeds `--max-model-len` (section 7 (5)) | `--max-model-len 32768` |
 | `IndexError` or no response during a step (deadlock) | Server mode + tool calling + multiple ranks (section 7 (1)) | Check that `trl_patches.apply()` is called at the very top of `train_grpo.py` |
 | Training finished but the Pod does not terminate | `HarborEnv.__del__` hangs indefinitely | Use `training.harness:TimedBashEnv` |
-| Every rollout fails with `network_mode='no-network' is not supported` | The AgentCore environment does not declare internet blocking | Deploy the runtime in isolated VPC mode and submit with `AGENTCORE_NETWORK_ISOLATED=1` (the default) |
-| Every AgentCore rollout is recorded as `rollout_failed` (`AGENTCORE_RUNTIME_ARN is not set`) with reward 0 | The ARN was not passed at submission | `AGENTCORE_RUNTIME_ARN=... ./infra/k8s/submit.sh ...` |
+| Every rollout fails with `network_mode='no-network' is not supported` | The AgentCore environment does not declare internet blocking | Deploy the runtime in isolated VPC mode and submit with `AGENTCORE_NETWORK_ISOLATED=1` (the default is `0`) |
+| Every AgentCore rollout is recorded as `rollout_failed` (`AGENTCORE_RUNTIME_ARN is not set`) | The ARN was not passed at submission | `AGENTCORE_RUNTIME_ARN=... ./infra/k8s/submit.sh ...` |
 | `python: command not found` | The official vLLM image has only `python3` | Use `python3` in scripts and Job commands |
 | E2B sandbox creation fails with `404 method not allowed` | This self-hosted E2B does not support `POST /v2/sandboxes` used by E2B SDK 2.51.0 | Pin `e2b==2.50.0` (already in the trainer image) |
 | E2B creation fails with `400: Timeout cannot be greater than 1 hours` | Harbor creates with a 24-hour timeout, while the self-hosted default tier is 1 hour / 20 concurrent | Adjust the team tier (`03a-sandbox-e2b.md`) |

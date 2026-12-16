@@ -134,6 +134,7 @@ export E2B_API_KEY=<your-e2b-api-key>           # E2B Cloud only; leave unset fo
 ```bash
 export KUBECONFIG=$HOME/.kube/harbor-rl-hp
 export AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID>   # AgentCore jobs only
+export AGENTCORE_NETWORK_ISOLATED=1
 
 # infra/k8s/submit.sh <job name> <gpus> <command...>
 TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
@@ -144,7 +145,7 @@ kubectl -n harbor-rl logs -f job/oracle-agentcore
 
 - `TAG`가 필수입니다. 기본값이 없으므로 빠뜨리면 즉시 중단합니다. 이미지는 `<ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/harbor-rl/trainer:<TAG>`이며, 다른 이미지를 쓰려면 `IMAGE`로 전체 URI를 지정합니다.
 - [`infra/k8s/job.yaml`](../../infra/k8s/job.yaml)을 `envsubst`로 렌더링해 `kubectl apply`합니다. Job은 ServiceAccount `trainer`(Pod Identity)로 실행되고, `backoffLimit: 0`이라 실패해도 재시도하지 않으며, 완료 24시간 뒤 자동 삭제됩니다.
-- `AGENTCORE_RUNTIME_ARN`은 AgentCore를 쓰는 Job에만 필요합니다. `AGENTCORE_NETWORK_ISOLATED`는 기본값 `1`입니다(런타임이 인터넷 없는 VPC 모드로 배포되므로).
+- `AGENTCORE_RUNTIME_ARN`은 AgentCore를 쓰는 Job에만 필요합니다. `AGENTCORE_NETWORK_ISOLATED`는 기본값 `0`이며, `agentcore/deploy_runtime.sh`처럼 인터넷 없는 VPC 모드로 배포한 런타임에만 `1`로 설정합니다.
 - `E2B_API_KEY`, `E2B_DOMAIN`, `HF_TOKEN`은 Secret `sandbox-secrets`에서 주입됩니다(모두 optional). `E2B_DOMAIN`이 없으면 E2B SDK는 E2B Cloud에 연결합니다.
 - 결과는 노드의 `/opt/dlami/nvme/harbor-rl/results/<RUN_ID>`와 S3 `s3://harbor-rl-sandbox-<ACCOUNT_ID>-us-west-2/results/`에 저장됩니다. `RESULTS_S3_URI`로 바꿀 수 있습니다.
 

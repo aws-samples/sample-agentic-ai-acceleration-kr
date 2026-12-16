@@ -45,13 +45,14 @@ flowchart LR
   HAR -- "B: InvokeAgentRuntimeCommand<br/>(EKS Pod Identity, SigV4, PrivateLink)" --> AC["AgentCore Runtime V2<br/>세션별 microVM (arm64)<br/>격리 VPC 모드"]
 ```
 
-정책 모델은 학습 Pod 안에서만 호출되고, 샌드박스는 명령 실행과 verifier만 담당합니다(TRL Harbor 통합의 external agent 패턴). 샌드박스에서 vLLM으로 돌아오는 네트워크 경로가 필요 없고, 토큰과 logprob은 학습 쪽에서 그대로 잡힙니다. 모델이 만든 코드가 샌드박스에서 실행되므로 모든 태스크는 `network_mode = "no-network"`이고, 두 샌드박스 모두 인터넷 이그레스를 막은 상태로 측정했습니다.
+정책 모델은 학습 Pod 안에서만 호출되고, 샌드박스는 명령 실행만 담당합니다(TRL Harbor 통합의 external agent 패턴). 샌드박스에서 vLLM으로 돌아오는 네트워크 경로가 필요 없고, 토큰과 logprob은 학습 쪽에서 그대로 잡힙니다. 모델이 만든 코드가 샌드박스에서 실행되므로 모든 태스크는 `network_mode = "no-network"`이고, 두 샌드박스 모두 인터넷 이그레스를 막은 상태로 측정했습니다.
 
 ## 보안 참고
 
 - **두 샌드박스 모두 이그레스 차단.** 모든 태스크가 `network_mode = "no-network"`입니다. E2B는 샌드박스 네트워크 정책(`allow_internet_access=False`)으로, AgentCore는 인터넷 경로가 없는 격리 서브넷으로 막으며, 둘 다 `bench/egress_check.py`로 확인했습니다([docs/ko/03a](docs/ko/03a-sandbox-e2b.md) 3.7절, [docs/ko/03b](docs/ko/03b-sandbox-agentcore.md) 9.1절).
 - **샌드박스 API까지 사설 경로.** 학습 Pod는 E2B를 VPC 피어링과 내부 ALB로, AgentCore 데이터 플레인(`InvokeAgentRuntime`, `InvokeAgentRuntimeCommand`, `StopRuntimeSession`)을 HyperPod VPC의 인터페이스 VPC 엔드포인트 `com.amazonaws.us-west-2.bedrock-agentcore`(PrivateLink, 프라이빗 DNS)로 호출합니다([docs/ko/03b](docs/ko/03b-sandbox-agentcore.md) 3절).
 - **AgentCore 서브넷의 엔드포인트 정책.** 격리 라우팅 테이블 전용 S3 게이트웨이 엔드포인트는 리전 ECR 레이어 버킷의 `s3:GetObject`만, ECR, CloudWatch Logs, AgentCore 데이터 플레인 인터페이스 엔드포인트는 이 계정의 주체만 허용합니다([docs/ko/03b](docs/ko/03b-sandbox-agentcore.md) 3절).
+- **보상은 샌드박스 밖에서 계산.** 모델이 만든 코드가 샌드박스에서 root로 실행되므로, 하네스는 답 파일만 읽어 와 학습 Pod에서 채점합니다([docs/ko/04](docs/ko/04-grpo-training.md) 4.5절).
 - **남은 경로: DNS.** 격리 서브넷에서도 VPC 리졸버가 공개 DNS 이름에 응답하므로 DNS 터널링은 가능합니다. 태스크가 민감한 데이터를 다룬다면 Route 53 Resolver DNS Firewall을 추가하세요(이 가이드에서는 구성하지 않음).
 - **내부 ALB, SSH 없음.** 셀프호스팅 E2B는 두 VPC의 HTTPS만 받는 내부 로드 밸런서로만 접근하고, 배스천은 SSM으로만 다루며 키 페어의 개인 키는 생성 직후 버립니다([docs/ko/03a](docs/ko/03a-sandbox-e2b.md) 3.1, 3.4, 6절).
 - **비밀은 Secrets Manager와 Kubernetes Secret에만.** 자격 증명은 환경 변수로만 받고, E2B 팀 API 키는 Secrets Manager에 있으며, Pod는 `HF_TOKEN`, `E2B_API_KEY`를 Secret `sandbox-secrets`에서 받습니다. Secret은 server-side apply로 써서 어노테이션에 사본이 남지 않습니다. Pod의 AWS 권한은 EKS Pod Identity이며, 신뢰 정책은 클러스터, 네임스페이스, ServiceAccount 하나로 제한됩니다([docs/ko/01](docs/ko/01-hyperpod-eks.md) 6절).
@@ -98,11 +99,11 @@ TAG=v12 ./infra/k8s/submit.sh e2b-prebuild 0 \
 # 5. Validation: oracle (56 tasks) and egress blocking (docs/03a, 03b)
 TAG=v12 ./infra/k8s/submit.sh oracle-e2b 0 python3 bench/oracle_check.py --sandbox e2b
 TAG=v12 ./infra/k8s/submit.sh egress-e2b 0 python3 bench/egress_check.py --sandbox e2b
-AGENTCORE_RUNTIME_ARN=<arn> TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
+AGENTCORE_RUNTIME_ARN=<arn> AGENTCORE_NETWORK_ISOLATED=1 TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
 
 # 6. Training (docs/04): one argument switches the sandbox
 TAG=v12 ./infra/k8s/submit.sh grpo-e2b 8 bash -c "RUN_ID=grpo-e2b training/run.sh e2b"
-AGENTCORE_RUNTIME_ARN=<arn> TAG=v12 ./infra/k8s/submit.sh grpo-agentcore 8 \
+AGENTCORE_RUNTIME_ARN=<arn> AGENTCORE_NETWORK_ISOLATED=1 TAG=v12 ./infra/k8s/submit.sh grpo-agentcore 8 \
   bash -c "RUN_ID=grpo-agentcore training/run.sh agentcore"
 
 # 7. Analysis (docs/04 section 8, docs/05): after downloading the results into results/,

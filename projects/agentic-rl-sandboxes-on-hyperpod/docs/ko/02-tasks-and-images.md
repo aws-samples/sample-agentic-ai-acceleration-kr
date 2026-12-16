@@ -19,7 +19,7 @@
 | oracle 해답 없음 | 태스크가 각 샌드박스에서 유효한지(환경, 데이터, verifier) 확인할 수 없음 | `solution/solve.sh`가 정답을 기록하도록 추가 |
 | verifier에 LLM judge 단계(`OPENAI_API_KEY`) | 외부 API 의존, 보상 잡음 | 정답이 숫자인 태스크만 선택하고 judge 단계 제거 |
 
-저장소에는 선택과 생성 스크립트, 생성된 태스크 디렉터리만 있고 Kaggle 데이터는 없습니다(`tasks/image/data/`는 `.gitignore` 대상). 업스트림 instruction과 grader(`tests/grader.py`)는 그대로 유지합니다.
+저장소에는 선택과 생성 스크립트, 생성된 태스크 디렉터리만 있고 Kaggle 데이터는 없습니다(`tasks/image/data/`는 `.gitignore` 대상). 업스트림 instruction은 그대로 유지합니다. grader(`tests/grader.py`)는 [`tasks/grader.py`](../../tasks/grader.py)의 복사본으로, 업스트림 grader에서 한 가지만 바꿨습니다. 숫자 답은 숫자를 정확히 하나만 담아야 합니다(`k=5, silhouette 0.55`나 `5 or maybe 7`은 오답).
 
 ## 2. 태스크 선택 규칙
 
@@ -68,7 +68,7 @@ instruction.md           # upstream prompt (LLM-judge sentence removed)
 task.toml                # config (below)
 environment/Dockerfile   # ARG BASE_IMAGE=harbor-rl-tasks-base:latest; FROM ${BASE_IMAGE}; WORKDIR /workdir (identical for all 56 tasks)
 tests/test.sh            # reads /workdir/answer.txt, writes /logs/verifier/reward.txt
-tests/grader.py          # upstream grader: exact match, then numeric tolerance
+tests/grader.py          # exact match, then numeric tolerance (copy of tasks/grader.py)
 solution/solve.sh        # oracle: printf '<gold>' > /workdir/answer.txt
 ```
 
@@ -81,10 +81,10 @@ solution/solve.sh        # oracle: printf '<gold>' > /workdir/answer.txt
 | `environment.network_mode` | `"no-network"` | 아래 3.1 |
 | `environment.healthcheck.command` | `rm -rf /home/user/input && ln -s /data/<owner>__<dataset> /home/user/input && [ -n "$(ls /home/user/input/)" ]` | 다운로드 대신 이미지에 포함된 데이터를 심볼릭 링크. Harbor `run_healthcheck()`로 두 샌드박스에서 같은 방식으로 실행 |
 | `environment.env` | `KAGGLE_DATASET_NAME` | |
-| `verifier.env` | `EXPECTED_ANSWER`, `QUESTION`, `REWARD_MODE`, `ATOL`, `RTOL` (`OPENAI_API_KEY` 제거) | judge 단계 없음, 검증 시 `pip install openai` 없음 |
+| `verifier.env` | `EXPECTED_ANSWER`, `QUESTION` (`OPENAI_API_KEY`, `REWARD_MODE`, `ATOL`, `RTOL` 제거) | judge 단계 없음, 검증 시 `pip install openai` 없음 |
 | `metadata` | `suite_split`, `sweep_solve_frac`, `data_prefix` | 분석용 |
 
-보상은 0.0 또는 1.0입니다. 답 파일이 없거나 비어 있으면 `test.sh`가 0.0을 기록합니다.
+보상은 0.0 또는 1.0입니다. 답 파일이 없거나 비어 있으면 보상은 0.0입니다. `test.sh`는 Harbor CLI용 진입점이고, 학습과 oracle 검증은 같은 `grader.py`를 학습 Pod에서 실행합니다([`04-grpo-training.md`](04-grpo-training.md) 4.5절).
 
 ### 3.1 `network_mode = "no-network"`
 
@@ -243,7 +243,8 @@ E2B Cloud를 쓰는 경우에도 같은 Job으로 실행합니다. 더 넓은 EC
 
 ```bash
 TAG=v12 ./infra/k8s/submit.sh oracle-e2b 0 python3 bench/oracle_check.py --sandbox e2b --out /results/oracle
-TAG=v12 AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID> \
+TAG=v12 AGENTCORE_NETWORK_ISOLATED=1 \
+  AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID> \
   ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore --out /results/oracle
 ```
 
@@ -265,7 +266,7 @@ TAG=v12 AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:r
 | `build-push.sh`가 `set TAG`로 즉시 종료 | 이미지 스크립트는 `TAG` 기본값이 없음 | `TAG=v2 ./tasks/image/build-push.sh` |
 | amd64 이미지로 AgentCore 런타임을 만들려 함 | AgentCore Runtime은 arm64만 지원 [documented] | 인덱스의 arm64 variant 사용, AgentCore 이미지는 `--platform linux/arm64`로 빌드 |
 | AgentCore 런타임 생성 후 세션이 시작되지 않음 | 베이스 이미지만으로는 `/ping`, `/invocations` 계약을 만족하지 않음 | shim 레이어를 추가한 `tasks-agentcore` 이미지 사용(`ENTRYPOINT agentcore-shim`) |
-| 모든 롤아웃이 `network_mode='no-network' is not supported by ...`로 실패 | 환경이 인터넷 차단 지원을 선언하지 않아 Harbor가 태스크를 거부 | AgentCore: 런타임을 격리 VPC 모드로 배포하고 `AGENTCORE_NETWORK_ISOLATED=1`(`submit.sh` 기본값). 다른 provider: 인터넷 차단을 지원하는지 확인 |
+| 모든 롤아웃이 `network_mode='no-network' is not supported by ...`로 실패 | 환경이 인터넷 차단 지원을 선언하지 않아 Harbor가 태스크를 거부 | AgentCore: 런타임을 격리 VPC 모드로 배포하고 `AGENTCORE_NETWORK_ISOLATED=1`로 설정(`submit.sh` 기본값은 `0`). 다른 provider: 인터넷 차단을 지원하는지 확인 |
 | Harbor가 E2B 템플릿을 직접 빌드하다 `FROM ${BASE_IMAGE}`에서 실패 | Harbor E2B 환경은 프라이빗 레지스트리 자격 증명을 넘기지 않음 | 학습 전에 `prebuild_e2b_templates.py`로 같은 alias를 미리 생성 |
 | 사전 빌드했는데 학습 시 템플릿을 또 빌드하려 함 | alias에 `environment/` 내용 해시가 들어가므로 태스크 Dockerfile을 바꾸면 alias가 바뀜 | `environment/`를 바꾼 뒤에는 사전 빌드를 다시 실행 |
 | 다이제스트로 고정한 베이스 이미지가 레지스트리에서 사라졌거나 보안 패치가 필요함 | 다이제스트 고정은 태그가 다른 이미지를 가리키게 되어도 같은 이미지를 받음 | 새 다이제스트를 확인(`finch image inspect` 또는 `docker buildx imagetools inspect`)해 `tasks/image/Dockerfile`의 `FROM`을 바꾸고 새 태그로 빌드 |
@@ -275,7 +276,7 @@ TAG=v12 AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:r
 | 셀프호스팅 E2B에서 `400: Timeout cannot be greater than 1 hours` | 기본 팀 티어가 1시간 / 동시 20개. Harbor는 24시간 타임아웃으로 생성 | 팀 티어 조정(`03a-sandbox-e2b.md`의 `finalize.sh`) |
 | 노트북에서 셀프호스팅 E2B에 접근할 수 없음 | 내부 ALB, 이름이 사설 IP로만 해석됨 | 사전 빌드와 oracle 확인은 클러스터 Job으로 실행 |
 | AgentCore에서 `cat`, 인자 없는 `python3`이 타임아웃까지 멈춤 | `InvokeAgentRuntimeCommand`가 EOF가 오지 않는 stdin 파이프를 넘김 | AgentCore 환경이 모든 명령 앞에 `exec </dev/null;`을 붙이고 `/bin/bash -c`로 감쌈 |
-| `task.toml`의 `ATOL`/`RTOL`을 바꿔도 채점이 그대로 | 업스트림 `grader.py`는 이 값을 읽지 않고 고정 허용 오차를 사용 | 허용 오차를 바꾸려면 grader를 수정 |
+| `task.toml`에 `ATOL`/`RTOL`을 넣어도 채점이 그대로 | `grader.py`는 이 값을 읽지 않으며(업스트림 태스크에 있던 값은 제거함), 절대 또는 상대 차이 1e-3까지 정답으로 인정. 정답이 1보다 훨씬 작으면 절대 허용 오차가 더 느슨함 | `tasks/grader.py`의 허용 오차를 바꾸고 `tasks/build_suite.py`를 다시 실행 |
 
 근거 URL과 확인 날짜는 `references.md`에 있습니다.
 

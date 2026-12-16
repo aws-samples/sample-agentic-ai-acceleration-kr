@@ -45,7 +45,7 @@ flowchart LR
   HAR -- "B: InvokeAgentRuntimeCommand<br/>(PrivateLink, EKS Pod Identity, SigV4)" --> AC["AgentCore Runtime V2<br/>per-session microVM (arm64)<br/>isolated VPC mode"]
 ```
 
-The policy model is called only inside the trainer pod; the sandbox only runs commands and the verifier (the external agent pattern of TRL's Harbor integration). No network path from the sandbox back to vLLM is needed, and TRL captures tokens and logprobs on the trainer side. Because model-generated code runs in the sandbox, every task uses `network_mode = "no-network"`, and both sandboxes were measured with internet egress blocked.
+The policy model is called only inside the trainer pod; the sandbox only runs commands (the external agent pattern of TRL's Harbor integration). No network path from the sandbox back to vLLM is needed, and TRL captures tokens and logprobs on the trainer side. Because model-generated code runs in the sandbox, every task uses `network_mode = "no-network"`, and both sandboxes were measured with internet egress blocked.
 
 ## When to use E2B, when to use AgentCore
 
@@ -87,11 +87,11 @@ TAG=v12 ./infra/k8s/submit.sh e2b-prebuild 0 \
 # 5. Validation: oracle (56 tasks) and egress blocking (docs/03a, 03b)
 TAG=v12 ./infra/k8s/submit.sh oracle-e2b 0 python3 bench/oracle_check.py --sandbox e2b
 TAG=v12 ./infra/k8s/submit.sh egress-e2b 0 python3 bench/egress_check.py --sandbox e2b
-AGENTCORE_RUNTIME_ARN=<arn> TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
+AGENTCORE_RUNTIME_ARN=<arn> AGENTCORE_NETWORK_ISOLATED=1 TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
 
 # 6. Training (docs/04): one argument switches the sandbox
 TAG=v12 ./infra/k8s/submit.sh grpo-e2b 8 bash -c "RUN_ID=grpo-e2b training/run.sh e2b"
-AGENTCORE_RUNTIME_ARN=<arn> TAG=v12 ./infra/k8s/submit.sh grpo-agentcore 8 \
+AGENTCORE_RUNTIME_ARN=<arn> AGENTCORE_NETWORK_ISOLATED=1 TAG=v12 ./infra/k8s/submit.sh grpo-agentcore 8 \
   bash -c "RUN_ID=grpo-agentcore training/run.sh agentcore"
 
 # 7. Analysis (docs/04, 05): after downloading the results into results/, regenerate the usage inputs of
@@ -138,6 +138,7 @@ results/     Raw results (CSV, JSONL), summary tables, charts
 - **Egress blocked in both sandboxes.** Every task uses `network_mode = "no-network"`. E2B sandboxes apply it as a sandbox network policy (created with `allow_internet_access=False`); AgentCore sessions run in isolated subnets with no internet route. Both were checked with `bench/egress_check.py` ([docs/03a](docs/03a-sandbox-e2b.md) section 3.7, [docs/03b](docs/03b-sandbox-agentcore.md) section 9.1).
 - **Endpoint policies on the AgentCore subnets.** The isolated route table has its own S3 gateway endpoint that allows only `s3:GetObject` on the regional ECR layer bucket, and the ECR, CloudWatch Logs and AgentCore data-plane interface endpoints allow only principals of this account ([docs/03b](docs/03b-sandbox-agentcore.md) section 3).
 - **Private path to AgentCore.** The trainer pods call `InvokeAgentRuntime`, `InvokeAgentRuntimeCommand` and `StopRuntimeSession` through an interface endpoint for `com.amazonaws.us-west-2.bedrock-agentcore` (PrivateLink, private DNS) in the HyperPod VPC, as they reach self-hosted E2B through an internal ALB. The runtime execution role has no AgentCore data-plane permissions, so session code cannot use this endpoint to drive other sessions.
+- **Rewards are computed outside the sandbox.** Model-generated code runs as root in the sandbox, so the harness reads only the answer file from it and grades in the trainer pod ([docs/04](docs/04-grpo-training.md) section 4.5).
 - **DNS is a residual path.** The VPC resolver still answers public names from the isolated subnets, so DNS tunneling remains possible. Add Route 53 Resolver DNS Firewall if tasks handle sensitive data (not configured in this guide).
 - **Internal ALB, no SSH.** Self-hosted E2B is reached only through an internal load balancer that admits HTTPS from the two VPCs; the bastion is reached through SSM only and its key pair's private key is discarded ([docs/03a](docs/03a-sandbox-e2b.md) sections 3.1, 3.4, 6).
 - **Secrets stay in Secrets Manager and Kubernetes Secrets.** Credentials come from environment variables, the E2B team API key lives in Secrets Manager, and pods receive `HF_TOKEN` and `E2B_API_KEY` from the Secret `sandbox-secrets`, written with server-side apply so no annotation keeps a copy ([docs/01](docs/01-hyperpod-eks.md) section 6). Pods get AWS permissions through EKS Pod Identity with a trust policy scoped to one cluster, namespace and ServiceAccount.

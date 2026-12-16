@@ -67,7 +67,7 @@ flowchart LR
   ENV -. "AgentCore data plane over PrivateLink (private DNS)" .-> VPCE
 ```
 
-- **롤아웃 1개 = 세션 1개.** 새 `runtimeSessionId`로 처음 호출하면 서비스가 microVM을 하나 띄웁니다. 정책 모델은 Trainer Pod 안에서만 호출되고, 세션은 명령 실행과 verifier만 담당합니다(TRL Harbor 통합의 external agent 패턴). 세션에서 vLLM으로 돌아오는 네트워크 경로는 필요 없습니다.
+- **롤아웃 1개 = 세션 1개.** 새 `runtimeSessionId`로 처음 호출하면 서비스가 microVM을 하나 띄웁니다. 정책 모델은 Trainer Pod 안에서만 호출되고, 세션은 명령 실행만 담당합니다(TRL Harbor 통합의 external agent 패턴). 세션에서 vLLM으로 돌아오는 네트워크 경로는 필요 없습니다.
 - **스위트 전체에 런타임 1개.** 런타임 하나는 이미지 하나를 가리킵니다. 이 가이드의 56개 태스크는 공용 베이스 이미지 하나를 쓰므로 런타임도 하나입니다. 태스크마다 이미지가 다르면 이미지 내용으로 중복을 제거해 런타임 수를 줄이고, 계정당 런타임 쿼터(7절)를 확인합니다.
 - **VPC 모드, 인터넷 없음.** 세션의 네트워크 인터페이스는 HyperPod VPC 안의 격리 서브넷에 놓이고, 이 서브넷의 라우트 테이블에는 local 경로만 있습니다. 모델이 생성한 코드는 인터넷에 나갈 수 없고, 이미지 pull과 로그 전송만 VPC 엔드포인트로 가며, 각 엔드포인트의 정책이 거기서 할 수 있는 일을 제한합니다(3.1절). 네트워크 설정은 **런타임 단위**이므로 세션마다 인터넷을 켜고 끌 수 없습니다. 인터넷이 필요한 태스크와 그렇지 않은 태스크를 섞으려면 런타임을 나눕니다.
 - **학습 Pod에서 AgentCore까지 PrivateLink.** 같은 서브넷에 AgentCore 데이터 플레인 인터페이스 엔드포인트(`com.amazonaws.us-west-2.bedrock-agentcore`, 프라이빗 DNS)가 있으므로, 학습 Pod의 `InvokeAgentRuntime`, `InvokeAgentRuntimeCommand`, `StopRuntimeSession` 호출은 퍼블릭 엔드포인트가 아니라 VPC 안의 사설 경로로 갑니다. E2B 쪽에서 학습 Pod가 VPC 피어링과 내부 ALB로 E2B API에 닿는 것과 같은 조건입니다.
@@ -181,13 +181,13 @@ TAG=v2 SKIP_BUILD=1 ./agentcore/deploy_runtime.sh  # reuse an already pushed tas
 1. **이미지** (`:22-37`): ECR 리포지토리 `harbor-rl/tasks-agentcore`가 없으면 `scanOnPush=true`, `Project=harbor-rl-sandbox` 태그로 만들고, 4.1절의 Finch 빌드(shim과 워밍업 스크립트를 담은 임시 컨텍스트)와 푸시를 합니다. `SKIP_BUILD=1`이면 이미 푸시된 `tasks-agentcore:$TAG`를 그대로 씁니다.
 2. **실행 역할** (`:39-49`): `harbor-rl-agentcore-exec`가 없으면 만들고, 인라인 정책을 **매번 다시 적용**합니다(정책 파일을 바꾼 뒤 재실행하면 반영됨). 범위는 6절.
 3. **네트워크** (`:51-53`): `network.sh`를 실행해 서브넷과 세션 보안 그룹을 받아 `networkMode: VPC` 설정을 만듭니다. 같은 스크립트가 학습 Pod용 `bedrock-agentcore` 인터페이스 엔드포인트도 만듭니다(3절).
-4. **런타임** (`:55-81`): 이름 `harbor_rl_tasks`(`RUNTIME_NAME`으로 변경 가능)가 없으면 생성하고, 있으면 같은 설정으로 갱신합니다. 갱신하면 새 런타임 버전이 생기고 `DEFAULT` 엔드포인트가 최신 버전을 따라갑니다.
-5. **대기** (`:83-91`): `READY`가 될 때까지 15초 간격으로 확인하고, `*FAILED*`이면 `failureReason`을 출력하고 종료합니다.
+4. **런타임** (`:55-84`): 이름 `harbor_rl_tasks`(`RUNTIME_NAME`으로 변경 가능)가 없으면 생성하고, 있으면 같은 설정으로 갱신합니다. 갱신하면 새 런타임 버전이 생기고 `DEFAULT` 엔드포인트가 최신 버전을 따라갑니다.
+5. **대기** (`:86-94`): `READY`가 될 때까지 15초 간격으로 확인하고, `*FAILED*`이면 `failureReason`을 출력하고 종료합니다.
 
 생성 호출의 핵심 부분:
 
 ```bash
-# agentcore/deploy_runtime.sh:59-69 (values substituted)
+# agentcore/deploy_runtime.sh:62-72 (values substituted)
 aws bedrock-agentcore-control create-agent-runtime --region us-west-2 \
   --agent-runtime-name harbor_rl_tasks \
   --agent-runtime-artifact '{"containerConfiguration":{"containerUri":"<REGISTRY>/harbor-rl/tasks-agentcore:<TAG>"}}' \
@@ -257,7 +257,7 @@ Harbor 0.23.0의 `BaseEnvironment`(`harbor/environments/base.py`)를 구현합�
 |---|---|
 | `AGENTCORE_RUNTIME_ARN` | 필수. 없으면 `_validate_definition()`이 환경 생성 시점에 실패(`:153-155`) |
 | `AGENTCORE_QUALIFIER` | 엔드포인트 qualifier, 기본 `DEFAULT` |
-| `AGENTCORE_NETWORK_ISOLATED` | `1`이면 런타임이 격리 VPC 모드라고 선언. `infra/k8s/submit.sh`의 기본값이 `1` |
+| `AGENTCORE_NETWORK_ISOLATED` | `1`이면 런타임이 격리 VPC 모드라고 선언. `infra/k8s/submit.sh`의 기본값은 `0`이므로 직접 켜야 함 |
 | `AGENTCORE_MAX_THREADS` | boto3 호출용 스레드 풀 크기, 기본 512 |
 | `AWS_REGION` | 런타임 리전 |
 
@@ -270,7 +270,7 @@ def capabilities(self) -> EnvironmentCapabilities:
     return EnvironmentCapabilities(disable_internet=self._network_isolated)
 ```
 
-네트워크는 세션이 아니라 런타임의 속성이므로 환경 클래스가 스스로 확인할 수 없습니다. 운영자가 `AGENTCORE_NETWORK_ISOLATED=1`로 "이 런타임은 격리 서브넷에 있다"고 선언할 때만 `disable_internet`을 지원한다고 알립니다. 이 가이드의 모든 태스크는 `network_mode = "no-network"`이므로, 선언이 없으면 Harbor가 환경 생성 시점에 `network_mode='no-network' is not supported by agentcore environment`로 태스크를 거부합니다(`harbor/environments/base.py:776-790`). 조용히 인터넷이 열린 채로 실행되는 경우는 없습니다. 반대로 PUBLIC 런타임에 `1`을 설정하면 이 보장이 깨지므로, 값은 실제 네트워크 구성과 맞춰야 합니다.
+네트워크는 세션이 아니라 런타임의 속성이므로 환경 클래스가 스스로 확인할 수 없습니다. 운영자가 `AGENTCORE_NETWORK_ISOLATED=1`로 "이 런타임은 격리 서브넷에 있다"고 선언할 때만 `disable_internet`을 지원한다고 알립니다. 이 가이드의 모든 태스크는 `network_mode = "no-network"`이므로, 선언이 없으면 Harbor가 환경 생성 시점에 `network_mode='no-network' is not supported by agentcore environment`로 태스크를 거부합니다(`harbor/environments/base.py:776-790`). 조용히 인터넷이 열린 채로 실행되는 경우는 없습니다. 반대로 PUBLIC 런타임에 `1`을 설정하면 이 보장이 깨지므로, 값은 실제 네트워크 구성과 맞춰야 합니다. 그래서 `training/run.sh`는 먼저 실제 세션에서 `bench/egress_check.py`를 실행하고, 외부 연결이 성공하면 학습을 시작하지 않습니다.
 
 `type()`은 `"agentcore"`입니다(`:143-145`). boto3 클라이언트는 프로세스당 하나를 공유하며(`:68-78`) 연결 풀 512, read timeout 3,720초(최대 명령 타임아웃 + 120초)입니다. boto3 호출은 블로킹이므로 전용 스레드 풀에서 실행합니다(`:59-65`). asyncio 기본 executor는 스레드 수가 작아 높은 동시성에서 클라이언트 쪽 병목이 됩니다.
 
@@ -412,7 +412,7 @@ r = await self.exec(f"mkdir -p {target} && tar -xzf {archive} -C {target} && rm 
 TRL 1.14.1의 `HarborSpec(environment_type=...)`은 Harbor 내장 환경 이름만 Harbor에 `type=`으로 넘깁니다. import path(`module:Class`)를 넘기면 첫 `reset()`에서 검증 오류가 납니다. 대신 `agent=` 인자는 `"pkg.mod:Class"`를 받으므로, TRL bash 하네스의 서브클래스([`training/harness.py`](../../training/harness.py)의 `TimedBashEnv`)를 넘기고 그 안에서 Harbor의 `import_path`와 태스크 네트워크 정책을 씁니다.
 
 ```python
-# training/harness.py:109-125 (abridged)
+# training/harness.py:118-135 (abridged)
 et = self._environment_type
 config = TrialEnvironmentConfig(import_path=et) if ":" in et else TrialEnvironmentConfig(type=et)
 # TRL's Harbor env does not pass a network policy, so every sandbox would default to public internet.
@@ -425,7 +425,7 @@ self._env = EnvironmentFactory.create_environment_from_config(
 ```
 
 ```python
-# training/train_grpo.py:30-34, 104
+# training/train_grpo.py:30-34, 112
 SANDBOXES = {
     "e2b": "e2b",  # Harbor's built-in E2B environment
     "agentcore": "harbor_agentcore.environment:AgentCoreEnvironment",
@@ -438,8 +438,8 @@ train_spec = HarborSpec(args.train_tasks, agent=HARNESS, environment_type=env_ty
 
 - 네트워크 정책: 태스크의 `[environment] network_mode`를 Harbor 트라이얼과 같은 방식으로 계산해 전달
 - 시간 측정: create, start, upload_build_files, healthcheck, prepare, exec, verify, stop을 `$SANDBOX_TIMING_DIR`에 JSONL로 기록
-- 실패 처리: 프로비저닝이 실패하면 학습 스텝을 멈추지 않고 그 롤아웃의 보상을 0으로 하고 원인을 `rollout_failed`로 기록
-- 종료 처리: TRL `HarborEnv.__del__`이 인터프리터 종료 시 멈추는 문제를 피하고, 종료 훅(`:186-196`)이 살아 있는 세션을 모두 중지
+- 실패 처리: 프로비저닝이 실패하면 학습 스텝을 멈추지 않고 그 롤아웃을 손실과 보상 평균에서 제외하며(보상 NaN) 원인을 `rollout_failed`로 기록
+- 종료 처리: TRL `HarborEnv.__del__`이 인터프리터 종료 시 멈추는 문제를 피하고, 종료 훅(`:215-225`)이 살아 있는 세션을 모두 중지
 
 Trainer 이미지는 `PYTHONPATH=/app:/app/agentcore`로 `harbor_agentcore`를 import할 수 있게 하고([`training/Dockerfile`](../../training/Dockerfile)), Job 매니페스트가 `AGENTCORE_RUNTIME_ARN`과 `AGENTCORE_NETWORK_ISOLATED`를 넘깁니다([`infra/k8s/job.yaml`](../../infra/k8s/job.yaml)). Harbor CLI에서 쓸 때는 `-e harbor_agentcore.environment:AgentCoreEnvironment`로 지정합니다.
 
@@ -447,6 +447,7 @@ Trainer 이미지는 `PYTHONPATH=/app:/app/agentcore`로 `harbor_agentcore`를 i
 
 ```bash
 export AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:<ACCOUNT_ID>:runtime/<RUNTIME_ID>
+export AGENTCORE_NETWORK_ISOLATED=1
 TAG=v12 ./infra/k8s/submit.sh oracle-agentcore 0 python3 bench/oracle_check.py --sandbox agentcore
 kubectl -n harbor-rl logs -f job/oracle-agentcore   # last line: "[agentcore] oracle passed 56/56 -> ..."
 ```
@@ -456,7 +457,7 @@ kubectl -n harbor-rl logs -f job/oracle-agentcore   # last line: "[agentcore] or
 이그레스 차단은 학습과 같은 하네스로 세션 하나를 띄워 확인합니다([`bench/egress_check.py`](../../bench/egress_check.py)).
 
 ```bash
-AGENTCORE_RUNTIME_ARN=<runtime ARN> TAG=v12 ./infra/k8s/submit.sh egress-agentcore 0 \
+AGENTCORE_RUNTIME_ARN=<runtime ARN> AGENTCORE_NETWORK_ISOLATED=1 TAG=v12 ./infra/k8s/submit.sh egress-agentcore 0 \
   python3 bench/egress_check.py --sandbox agentcore
 kubectl -n harbor-rl logs -f job/egress-agentcore
 # expect: "network policy: no-network", the https, pypi and s3 checks fail, "egress blocked: True | data readable: True"
@@ -478,7 +479,7 @@ kubectl -n harbor-rl logs -f job/egress-agentcore
 | 런타임 생성/갱신이 `UPDATE_FAILED`, 사유 "internal error" | 세션 보안 그룹에 S3 프리픽스 목록 443 이그레스가 없어 ECR 레이어를 받지 못함 | `network.sh` 재실행(3절) |
 | VPC 모드 런타임 생성 실패 | 서브넷이 AgentCore 미지원 AZ에 있음 | `usw2-az1`, `usw2-az2`, `usw2-az3`의 AZ ID로 서브넷 생성(AZ 이름이 아니라 ID 기준) |
 | 런타임 삭제 후 서브넷, 보안 그룹 삭제가 실패 | VPC 모드 ENI가 최대 8시간 남음 | 시간을 두고 다시 삭제([`06-cleanup.md`](06-cleanup.md)) |
-| 모든 태스크가 `network_mode='no-network' is not supported by agentcore environment` | `AGENTCORE_NETWORK_ISOLATED`가 `1`이 아님 | 격리 VPC 런타임이면 `1`로 설정(`submit.sh` 기본값) |
+| 모든 태스크가 `network_mode='no-network' is not supported by agentcore environment` | `AGENTCORE_NETWORK_ISOLATED`가 `1`이 아님 | 격리 VPC 런타임이면 `1`로 설정(`submit.sh` 기본값은 `0`) |
 | 클라이언트가 죽은 뒤에도 세션 요금이 계속됨 | shim이 `HealthyBusy`를 보고하면 유휴 타임아웃이 적용되지 않아 최대 수명까지 유지. 참고 구현은 `stop(delete=False)`일 때 세션을 중지하지 않음 | shim은 항상 `Healthy`, `stop()`은 항상 `StopRuntimeSession`, 하네스 종료 훅이 살아 있는 세션을 모두 중지 |
 | `create-agent-runtime`이 `--platform-version`을 모름 | 구버전 AWS CLI | AWS CLI 2.36.46 이상 또는 boto3 1.43.95 이상 |
 | 런타임은 READY인데 세션 생성 실패 | V2는 120초 안에 `/ping`이 healthy여야 함. amd64 이미지이거나 ENTRYPOINT가 8080을 열지 않음 | arm64 이미지인지 확인(`finch image inspect`, Docker는 `docker image inspect`), 로그 그룹 `/aws/bedrock-agentcore/runtimes/<RUNTIME_ID>-DEFAULT` 확인 |
