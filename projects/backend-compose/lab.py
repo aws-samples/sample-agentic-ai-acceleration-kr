@@ -5,7 +5,7 @@ A PRIVILEGED container agent runs its own dockerd and starts Kafka, Redis and AW
 runs the Java service's JUnit tests against them. Everything this script creates is recorded in
 .lab_data/<region>/state.json (LAB_DIR overrides the directory) and removed by `cleanup`.
 
-    python lab.py setup  --region ap-northeast-2        # VPC with NAT (or --subnets/--security-group), IAM, ECR, capacity provider
+    python lab.py --region ap-northeast-2 setup        # VPC with NAT (or --subnets/--security-group), IAM, ECR, capacity provider
     python lab.py images                                # agent, AWS Emulator, test runner (amd64 + arm64)
     python lab.py runtimes                              # compose (PRIVILEGED), standard (STANDARD)
     python lab.py scenario compose                      # one session: engine, compose up (emulator built in session), tests x2
@@ -14,7 +14,7 @@ runs the Java service's JUnit tests against them. Everything this script creates
     python lab.py cleanup
 
 Needs boto3 >= 1.44 and docker with buildx. Costs while it exists: one NAT gateway (unless --subnets), ECR storage,
-and one EC2 instance per live session.
+one EC2 instance per running session, and the EBS volume of every session until it is deleted (stopped sessions too).
 """
 from __future__ import annotations
 
@@ -64,6 +64,13 @@ def session_for(st):
     return boto3.Session(region_name=st["region"])
 
 
+def client(st, name, **kw):
+    """boto3.client() creates clients from the shared default session, which is not safe to do from several threads at
+    once (scale runs one thread per session). Created clients are thread-safe."""
+    with LOCK:
+        return boto3.client(name, region_name=st["region"], **kw)
+
+
 def require_boto3():
     shape = boto3.client("bedrock-agentcore-control", region_name="us-east-1").meta.service_model.shape_for("LaunchParameters")
     if "operatingSystem" not in shape.members:
@@ -92,13 +99,18 @@ def create_network(st, ec2):
     ec2.modify_vpc_attribute(VpcId=net["vpc"], EnableDnsHostnames={"Value": True})
     net["igw"] = ec2.create_internet_gateway(TagSpecifications=ts("internet-gateway"))["InternetGateway"]["InternetGatewayId"]; save(st)
     ec2.attach_internet_gateway(VpcId=net["vpc"], InternetGatewayId=net["igw"])
-    pub = ec2.create_subnet(VpcId=net["vpc"], CidrBlock="10.93.0.0/24", AvailabilityZone=azs[0], TagSpecifications=ts("subnet"))["Subnet"]["SubnetId"]
-    privs = [ec2.create_subnet(VpcId=net["vpc"], CidrBlock=f"10.93.{10 + i}.0/24", AvailabilityZone=z, TagSpecifications=ts("subnet"))["Subnet"]["SubnetId"]
-             for i, z in enumerate(azs)]
-    net["public_subnet"], net["subnets"] = pub, privs; save(st)
-    rt_pub = ec2.create_route_table(VpcId=net["vpc"], TagSpecifications=ts("route-table"))["RouteTable"]["RouteTableId"]
-    rt_priv = ec2.create_route_table(VpcId=net["vpc"], TagSpecifications=ts("route-table"))["RouteTable"]["RouteTableId"]
-    net["route_tables"] = [rt_pub, rt_priv]; save(st)
+    # Every resource is recorded as soon as it exists, so cleanup finds it whatever step fails next.
+    net["public_subnet"] = ec2.create_subnet(VpcId=net["vpc"], CidrBlock="10.93.0.0/24", AvailabilityZone=azs[0],
+                                             TagSpecifications=ts("subnet"))["Subnet"]["SubnetId"]; save(st)
+    net["subnets"] = []
+    for i, z in enumerate(azs):
+        net["subnets"].append(ec2.create_subnet(VpcId=net["vpc"], CidrBlock=f"10.93.{10 + i}.0/24", AvailabilityZone=z,
+                                                TagSpecifications=ts("subnet"))["Subnet"]["SubnetId"]); save(st)
+    net["route_tables"] = []
+    for _ in range(2):
+        net["route_tables"].append(ec2.create_route_table(VpcId=net["vpc"], TagSpecifications=ts("route-table"))["RouteTable"]["RouteTableId"]); save(st)
+    rt_pub, rt_priv = net["route_tables"]
+    pub, privs = net["public_subnet"], net["subnets"]
     ec2.create_route(RouteTableId=rt_pub, DestinationCidrBlock="0.0.0.0/0", GatewayId=net["igw"])
     ec2.associate_route_table(RouteTableId=rt_pub, SubnetId=pub)
     for p in privs:
@@ -153,7 +165,9 @@ def create_roles(st, iam):
     # Pull-only role, assumable by whoever runs this script: the agent gets an ECR token minted from it, never the
     # caller's own credentials.
     me = session_for(st).client("sts").get_caller_identity()["Arn"]
-    principal = me if ":assumed-role/" not in me else f"arn:aws:iam::{acct}:role/{me.split(':assumed-role/')[1].split('/')[0]}"
+    # An assumed-role ARN drops the role's path (SSO roles live under /aws-reserved/sso.amazonaws.com/...): look up the
+    # role's real ARN, or the trust policy names a principal that does not exist.
+    principal = me if ":assumed-role/" not in me else iam.get_role(RoleName=me.split(":assumed-role/")[1].split("/")[0])["Role"]["Arn"]
     iam.create_role(RoleName=pull, MaxSessionDuration=3600, AssumeRolePolicyDocument=json.dumps(
         {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": principal}, "Action": "sts:AssumeRole"}]}))
     st["roles"].append(pull); save(st)
@@ -185,17 +199,19 @@ def create_capacity_provider(st, ctl, key, instance_type, throughput=None, iops=
         cps[key] = {"id": cp["capacityProviderId"], "arn": cp["capacityProviderArn"], "instance_type": instance_type,
                     "os": arch_of(instance_type), "volume": vol}
         save(st)
+    deadline = time.monotonic() + 1800
     while (g := ctl.get_capacity_provider(capacityProviderId=cps[key]["id"]))["status"] != "READY":
         if "FAILED" in g["status"]:
             sys.exit(f"capacity provider {key}: {g['status']} {g.get('statusReason', '')}")
+        if time.monotonic() > deadline:
+            sys.exit(f"capacity provider {key}: still {g['status']} after 30 minutes")
         time.sleep(10)
     say("capacity provider", key, "READY", instance_type, arch_of(instance_type), vol)
 
 
 def setup(a):
     require_boto3()
-    st = load()
-    if st.get("capacity_providers"):
+    if STATE.exists():  # even a setup that failed early recorded resources that only cleanup knows about
         sys.exit(f"state exists ({STATE}); run cleanup first")
     if bool(a.subnets) != bool(a.security_group):
         sys.exit("--subnets and --security-group go together")
@@ -261,14 +277,24 @@ def put_runtime(st, ctl, key, image, cp_key, mode):
     rts = st.setdefault("runtimes", {})
     args = runtime_args(st, image, cp_key, mode)
     if key in rts:
-        ctl.update_agent_runtime(agentRuntimeId=rts[key]["id"], **args)
+        r = ctl.update_agent_runtime(agentRuntimeId=rts[key]["id"], **args)
     else:
         r = ctl.create_agent_runtime(agentRuntimeName=f"{st['name'].replace('-', '_')}_{key}"[:48], **args)
         rts[key] = {"id": r["agentRuntimeId"], "arn": r["agentRuntimeArn"], "capacity_provider": cp_key, "mode": mode}
         save(st)
-    while (s := ctl.get_agent_runtime(agentRuntimeId=rts[key]["id"])["status"]) not in ("READY", "CREATE_FAILED", "UPDATE_FAILED"):
+    # Wait for the version this call produced: right after an update, the runtime can still report the previous READY.
+    want, deadline = r.get("agentRuntimeVersion"), time.monotonic() + 900
+    while True:
+        g = ctl.get_agent_runtime(agentRuntimeId=rts[key]["id"])
+        current = want is None or g.get("agentRuntimeVersion") == want
+        if g["status"].endswith("_FAILED") and current:  # not a failure the previous version left behind
+            sys.exit(f"runtime {key}: {g['status']} {g.get('failureReason', '')}")
+        if g["status"] == "READY" and current:
+            break
+        if time.monotonic() > deadline:
+            sys.exit(f"runtime {key}: still {g['status']} (version {g.get('agentRuntimeVersion')}, want {want}) after 15 minutes")
         time.sleep(5)
-    say("runtime", key, s, mode, st["capacity_providers"][cp_key]["instance_type"])
+    say("runtime", key, g["status"], f"v{g.get('agentRuntimeVersion')}", mode, st["capacity_providers"][cp_key]["instance_type"])
 
 
 def runtimes(_a):
@@ -284,6 +310,8 @@ def runtimes(_a):
 def capacity(a):
     st = load()
     ctl = session_for(st).client("bedrock-agentcore-control")
+    if "agent" not in st.get("images", {}):
+        sys.exit("no agent image: run images first")
     key = a.instance_type.replace(".", "_") + (f"_t{a.throughput}" if a.throughput else "")
     create_capacity_provider(st, ctl, key, a.instance_type, a.throughput, a.iops if a.throughput else None)
     put_runtime(st, ctl, f"compose_{key}", st["images"]["agent"], key, "PRIVILEGED")
@@ -298,7 +326,7 @@ def new_session(tag):
 
 def call(st, rt, action, session, **extra):
     """InvokeAgentRuntime with a 120 s read timeout (every action answers in well under a second) and one retry."""
-    c = boto3.client("bedrock-agentcore", region_name=st["region"], config=Config(read_timeout=120, connect_timeout=30, retries={"max_attempts": 1}))
+    c = client(st, "bedrock-agentcore", config=Config(read_timeout=120, connect_timeout=30, retries={"max_attempts": 1}))
     with LOCK:
         sessions = st.setdefault("sessions", {})
         if session not in sessions:
@@ -344,19 +372,22 @@ def steps(job):
 
 
 def end_session(st, session):
-    """Sessions belong to the capacity provider of the runtime that started them."""
+    """Deletes the session, its instance and its volume (a stopped session keeps its volume, and its charges, until
+    then). Sessions belong to the capacity provider of the runtime that started them."""
     cp_key = st.get("sessions", {}).get(session, "main")
-    dp = boto3.client("bedrock-agentcore", region_name=st["region"])
-    try:
-        dp.delete_capacity_provider_session(capacityProviderId=st["capacity_providers"][cp_key]["id"], sessionId=session)
+    cp = st.get("capacity_providers", {}).get(cp_key)
+    if cp:  # a deleted capacity provider took its sessions with it
+        dp = client(st, "bedrock-agentcore")
+        delete(f"session {session}", dp.delete_capacity_provider_session, limit=300, capacityProviderId=cp["id"], sessionId=session)
         say("session ended")
-    except dp.exceptions.ResourceNotFoundException:
-        pass
+    with LOCK:
+        st.get("sessions", {}).pop(session, None)
+        save(st)
 
 
 def exec_command(st, rt, session, command, timeout=120):
     """InvokeAgentRuntimeCommand: one shell command in the session, with the agent's privileges."""
-    c = boto3.client("bedrock-agentcore", region_name=st["region"], config=Config(read_timeout=timeout + 60, retries={"max_attempts": 1}))
+    c = client(st, "bedrock-agentcore", config=Config(read_timeout=timeout + 60, retries={"max_attempts": 1}))
     t = time.monotonic()
     r = c.invoke_agent_runtime_command(agentRuntimeArn=st["runtimes"][rt]["arn"], runtimeSessionId=session, qualifier="DEFAULT",
                                        body={"command": command, "timeout": timeout})
@@ -376,7 +407,7 @@ def exec_command(st, rt, session, command, timeout=120):
 
 def pull_token(st):
     """(registry host, password) for docker login, minted from the pull-only role."""
-    sts = boto3.client("sts", region_name=st["region"])
+    sts = client(st, "sts")
     for attempt in range(6):  # a new role takes a few seconds to become assumable
         try:
             c = sts.assume_role(RoleArn=st["pull_role_arn"], RoleSessionName="lab-pull", DurationSeconds=900)["Credentials"]
@@ -385,8 +416,8 @@ def pull_token(st):
             if attempt == 5:
                 raise
             time.sleep(5)
-    ecr = boto3.client("ecr", region_name=st["region"], aws_access_key_id=c["AccessKeyId"], aws_secret_access_key=c["SecretAccessKey"],
-                       aws_session_token=c["SessionToken"])
+    ecr = client(st, "ecr", aws_access_key_id=c["AccessKeyId"], aws_secret_access_key=c["SecretAccessKey"],
+                 aws_session_token=c["SessionToken"])
     d = ecr.get_authorization_token()["authorizationData"][0]
     return d["proxyEndpoint"].removeprefix("https://"), base64.b64decode(d["authorizationToken"]).decode().split(":", 1)[1]
 
@@ -433,7 +464,10 @@ def flow(st, rt, session, *, prebuilt=False, test_runs=1, every=1, t0=None, keep
         p["error"] = f"{type(ex).__name__}: {str(ex)[:400]}"
     finally:
         if not keep:
-            end_session(st, session)
+            try:
+                end_session(st, session)
+            except (Exception, SystemExit) as ex:  # noqa: BLE001  keep this run's results; cleanup deletes it later
+                p["end_session_error"] = str(ex)[:400]
         p["end"] = at()
     return p
 
@@ -483,6 +517,54 @@ def cmd_invoke(a):
 # ---------------------------------------------------------------- cleanup
 
 
+# Error codes meaning "already deleted": cleanup can be run again after it stopped halfway.
+GONE = {"ResourceNotFoundException", "NoSuchEntity", "RepositoryNotFoundException", "InvalidAllocationID.NotFound",
+        "InvalidInternetGatewayID.NotFound", "Gateway.NotAttached", "InvalidSubnetID.NotFound", "InvalidRouteTableID.NotFound",
+        "InvalidGroup.NotFound", "InvalidVpcID.NotFound", "NatGatewayNotFound", "InvalidNatGatewayID.NotFound"}
+RETRY = {"DependencyViolation", "InvalidIPAddress.InUse", "ConflictException", "RetryableConflictException", "DeleteConflict",
+         "ThrottlingException", "Throttling"}  # ENIs and runtimes take a while to go; a dependent resource is still there
+
+
+def delete(what, fn, limit=900, retry=RETRY, **kw):
+    """Calls a delete API until it succeeds or reports the resource gone, retrying `retry` codes for up to `limit` seconds."""
+    deadline = time.monotonic() + limit
+    while True:
+        try:
+            fn(**kw)
+            return
+        except botocore.exceptions.ClientError as e:
+            code = e.response["Error"]["Code"]
+            if code in GONE:
+                return
+            if code not in retry or time.monotonic() > deadline:
+                sys.exit(f"cleanup stopped at {what}: {code}: {e.response['Error'].get('Message', '')}\n"
+                         f"state kept in {STATE}; fix the cause and run cleanup again")
+            time.sleep(10)
+
+
+def wait_gone(what, get, failed_reason, limit=1200):
+    """Polls `get` until it raises a GONE error. A *_FAILED status or the time limit stops cleanup with the reason."""
+    deadline = time.monotonic() + limit
+    while True:
+        try:
+            r = get()
+        except botocore.exceptions.ClientError as e:
+            if e.response["Error"]["Code"] in GONE:
+                return
+            raise
+        if r.get("status") == "DELETE_FAILED":  # a leftover CREATE_FAILED or UPDATE_FAILED is still deleting
+            sys.exit(f"cleanup stopped: {what} is {r['status']}: {failed_reason(r)}\nstate kept in {STATE}; run cleanup again later")
+        if time.monotonic() > deadline:
+            sys.exit(f"cleanup stopped: {what} still {r.get('status')} after {limit} s\nstate kept in {STATE}; run cleanup again later")
+        time.sleep(10)
+
+
+def forget(st, d, key):
+    """Drops a deleted resource from the state, so a cleanup run that stops later does not try it again."""
+    d.pop(key, None)
+    save(st)
+
+
 def cleanup(_a):
     st = load()
     if not st:
@@ -491,80 +573,73 @@ def cleanup(_a):
     ec2, iam, ctl, ecr, logs = (s.client(n) for n in ("ec2", "iam", "bedrock-agentcore-control", "ecr", "logs"))
     for sess in list(st.get("sessions", {})):
         end_session(st, sess)
-    for rt in st.get("runtimes", {}).values():
-        try:
-            ctl.delete_agent_runtime(agentRuntimeId=rt["id"])
-        except ctl.exceptions.ResourceNotFoundException:
-            pass
-    for rt in st.get("runtimes", {}).values():
-        while True:
-            try:
-                ctl.get_agent_runtime(agentRuntimeId=rt["id"])
-                time.sleep(5)
-            except ctl.exceptions.ResourceNotFoundException:
-                break
-        try:
-            logs.delete_log_group(logGroupName=f"/aws/bedrock-agentcore/runtimes/{rt['id']}-DEFAULT")
-        except logs.exceptions.ResourceNotFoundException:
-            pass
-    for key, cp in st.get("capacity_providers", {}).items():
-        for _ in range(40):  # refused until its runtimes are fully gone
-            try:
-                ctl.delete_capacity_provider(capacityProviderId=cp["id"])
-                break
-            except ctl.exceptions.ResourceNotFoundException:
-                break
-            except ctl.exceptions.ValidationException:
-                time.sleep(15)
-        while True:
-            try:
-                ctl.get_capacity_provider(capacityProviderId=cp["id"])
-                time.sleep(15)
-            except ctl.exceptions.ResourceNotFoundException:
-                say("capacity provider deleted", key)
-                break
+    rts = st.get("runtimes", {})
+    for key, rt in list(rts.items()):
+        delete(f"runtime {key}", ctl.delete_agent_runtime, agentRuntimeId=rt["id"])
+    for key, rt in list(rts.items()):
+        wait_gone(f"runtime {key}", lambda: ctl.get_agent_runtime(agentRuntimeId=rt["id"]), lambda r: r.get("failureReason", ""))
+        delete(f"log group of {key}", logs.delete_log_group, logGroupName=f"/aws/bedrock-agentcore/runtimes/{rt['id']}-DEFAULT")
+        forget(st, rts, key)
+        say("runtime deleted", key)
+    cps = st.get("capacity_providers", {})
+    for key, cp in list(cps.items()):
+        # Refused (ValidationException/Conflict) until its runtimes are fully gone; deleting it also deletes its sessions.
+        delete(f"capacity provider {key}", ctl.delete_capacity_provider, limit=1200, retry=RETRY | {"ValidationException"},
+               capacityProviderId=cp["id"])
+        wait_gone(f"capacity provider {key}", lambda: ctl.get_capacity_provider(capacityProviderId=cp["id"]), lambda r: r.get("statusReason", ""))
+        forget(st, cps, key)
+        say("capacity provider deleted", key)
     if st.get("repo"):
-        try:
-            ecr.delete_repository(repositoryName=st["name"], force=True)
-        except ecr.exceptions.RepositoryNotFoundException:
-            pass
+        delete("ECR repository", ecr.delete_repository, repositoryName=st["name"], force=True)
+        forget(st, st, "repo")
     net = st.get("network", {})
     if net.get("owned"):
         if net.get("nat"):
-            ec2.delete_nat_gateway(NatGatewayId=net["nat"])
+            delete("NAT gateway", ec2.delete_nat_gateway, NatGatewayId=net["nat"])
             ec2.get_waiter("nat_gateway_deleted").wait(NatGatewayIds=[net["nat"]])
+            forget(st, net, "nat")
         if net.get("eip"):
-            ec2.release_address(AllocationId=net["eip"])
+            delete("Elastic IP", ec2.release_address, AllocationId=net["eip"])  # retried while the NAT gateway lets go of it
+            forget(st, net, "eip")
         if net.get("igw"):
-            ec2.detach_internet_gateway(InternetGatewayId=net["igw"], VpcId=net["vpc"])
-            ec2.delete_internet_gateway(InternetGatewayId=net["igw"])
-        for sn in [net.get("public_subnet"), *net.get("subnets", [])]:
-            if sn:
-                ec2.delete_subnet(SubnetId=sn)
-        for rtb in net.get("route_tables", []):
-            ec2.delete_route_table(RouteTableId=rtb)
+            delete("internet gateway attachment", ec2.detach_internet_gateway, InternetGatewayId=net["igw"], VpcId=net["vpc"])
+            delete("internet gateway", ec2.delete_internet_gateway, InternetGatewayId=net["igw"])
+            forget(st, net, "igw")
+        for k in ("public_subnet",):
+            if net.get(k):
+                delete(f"subnet {net[k]}", ec2.delete_subnet, SubnetId=net[k])
+                forget(st, net, k)
+        while net.get("subnets"):
+            delete(f"subnet {net['subnets'][0]}", ec2.delete_subnet, SubnetId=net["subnets"][0])
+            net["subnets"].pop(0)
+            save(st)
+        while net.get("route_tables"):
+            delete(f"route table {net['route_tables'][0]}", ec2.delete_route_table, RouteTableId=net["route_tables"][0])
+            net["route_tables"].pop(0)
+            save(st)
         if net.get("sg"):
-            ec2.delete_security_group(GroupId=net["sg"])
+            delete("security group", ec2.delete_security_group, GroupId=net["sg"])
+            forget(st, net, "sg")
         if net.get("vpc"):
-            ec2.delete_vpc(VpcId=net["vpc"])
+            delete("VPC", ec2.delete_vpc, VpcId=net["vpc"])
+            forget(st, net, "vpc")
     if prof := st.get("instance_profile"):
-        try:
-            iam.remove_role_from_instance_profile(InstanceProfileName=prof, RoleName=prof)
-        except iam.exceptions.NoSuchEntityException:
-            pass
-        try:
-            iam.delete_instance_profile(InstanceProfileName=prof)
-        except iam.exceptions.NoSuchEntityException:
-            pass
-    for role in st.get("roles", []):
+        delete("instance profile role", iam.remove_role_from_instance_profile, InstanceProfileName=prof, RoleName=prof)
+        delete("instance profile", iam.delete_instance_profile, InstanceProfileName=prof)
+        forget(st, st, "instance_profile")
+    while st.get("roles"):
+        role = st["roles"][0]
         try:
             for p in iam.list_attached_role_policies(RoleName=role)["AttachedPolicies"]:
-                iam.detach_role_policy(RoleName=role, PolicyArn=p["PolicyArn"])
+                delete(f"policy on {role}", iam.detach_role_policy, RoleName=role, PolicyArn=p["PolicyArn"])
             for p in iam.list_role_policies(RoleName=role)["PolicyNames"]:
-                iam.delete_role_policy(RoleName=role, PolicyName=p)
-            iam.delete_role(RoleName=role)
-        except iam.exceptions.NoSuchEntityException:
-            pass
+                delete(f"policy on {role}", iam.delete_role_policy, RoleName=role, PolicyName=p)
+        except botocore.exceptions.ClientError as e:
+            if e.response["Error"]["Code"] not in GONE:
+                raise
+        delete(f"role {role}", iam.delete_role, RoleName=role)
+        st["roles"].pop(0)
+        save(st)
     STATE.rename(STATE.with_suffix(f".deleted-{time.strftime('%Y%m%dT%H%M%S')}.json"))
     say("cleanup done")
 
@@ -593,7 +668,7 @@ def main():
     sc.add_argument("--prebuilt", action="store_true", help="pull the prebuilt AWS Emulator and test-runner images instead of building")
     sc.add_argument("--sessions", type=int, default=5, help="scale: simultaneous sessions")
     sc.add_argument("--poll", type=float, default=1.0, help="seconds between job status checks")
-    sc.add_argument("--session", help="compose: reuse this session id (an ended session brings back its volume)")
+    sc.add_argument("--session", help="compose: reuse this session id (a stopped, not deleted, session brings back its volume)")
     sc.add_argument("--keep", action="store_true", help="compose: do not end the session")
     i = sub.add_parser("invoke")
     i.add_argument("runtime")

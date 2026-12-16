@@ -31,13 +31,7 @@ public final class Main implements AutoCloseable {
         aws = new Aws(c);
         redis = new JedisPooled(c.redisHost(), c.redisPort());
         queueUrl = Provisioner.ensure(c, aws);
-        Properties p = new Properties();
-        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, c.kafkaBootstrap());
-        p.put(ProducerConfig.ACKS_CONFIG, "all");
-        p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
-        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-        producer = new KafkaProducer<>(p);
+        producer = producer(c);
         orders = new OrderService(c, aws, redis, producer);
         worker = new FulfillmentWorker(c, aws, redis, queueUrl, "fulfillment-" + UUID.randomUUID()).start();
         http = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
@@ -45,6 +39,16 @@ public final class Main implements AutoCloseable {
         http.createContext("/health", ex -> send(ex, 200, Map.of("status", "ok")));
         http.createContext("/orders", this::ordersRoute);
         http.start();
+    }
+
+    static KafkaProducer<String, String> producer(Config c) {
+        Properties p = new Properties();
+        p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, c.kafkaBootstrap());
+        p.put(ProducerConfig.ACKS_CONFIG, "all");
+        p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
+        p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        return new KafkaProducer<>(p);
     }
 
     public int port() {

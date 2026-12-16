@@ -3,6 +3,7 @@ package com.example.orders;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,12 +39,38 @@ public final class OrderService {
             throw new IllegalArgumentException("customerId, sku and quantity 1..1000 are required");
         }
         String orderId = UUID.randomUUID().toString();
-        if (idempotencyKey != null) {
-            String key = "idem:" + idempotencyKey;
-            if (redis.set(key, orderId, SetParams.setParams().nx().ex(3600)) == null) {
-                return new Placed(redis.get(key), true);
+        String key = idempotencyKey == null ? null : "idem:" + idempotencyKey;
+        while (key != null && redis.set(key, orderId, SetParams.setParams().nx().ex(3600)) == null) {
+            // A request with this key placed (or is still placing) the order: return the same order. If that request
+            // failed and released the key in between, claim it again.
+            String existing = redis.get(key);
+            if (existing != null) {
+                return new Placed(existing, true);
             }
         }
+        try {
+            write(orderId, customerId, sku, quantity);
+        } catch (Exception e) {
+            // Free the key so a retry places the order again, instead of answering duplicate=true for one that never
+            // completed. Only this request's own claim is deleted. Rows written before the failure stay behind as
+            // PLACED. If the Kafka send failed ambiguously (a timeout after the broker stored the event), the event
+            // exists and a retry creates a second order: a real service would publish through an outbox or derive the
+            // order id from the key.
+            if (key != null) {
+                try {
+                    redis.eval(RELEASE, List.of(key), List.of(orderId));
+                } catch (RuntimeException releaseFailed) {
+                    e.addSuppressed(releaseFailed); // the key expires after an hour; report the original failure
+                }
+            }
+            throw e;
+        }
+        return new Placed(orderId, false);
+    }
+
+    private static final String RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
+
+    private void write(String orderId, String customerId, String sku, int quantity) throws Exception {
         String now = Instant.now().toString();
         aws.ddb.putItem(r -> r.tableName(c.table()).conditionExpression("attribute_not_exists(orderId)").item(Map.of(
                 "orderId", s(orderId), "customerId", s(customerId), "sku", s(sku),
@@ -58,7 +85,6 @@ public final class OrderService {
                 RequestBody.fromString(JSON.writeValueAsString(receipt)));
         redis.setex(statusKey(orderId), 3600, "PLACED");
         producer.send(new ProducerRecord<>(c.topic(), orderId, JSON.writeValueAsString(receipt))).get();
-        return new Placed(orderId, false);
     }
 
     /** Status from the Redis cache, falling back to DynamoDB. */

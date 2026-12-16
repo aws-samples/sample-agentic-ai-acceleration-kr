@@ -48,7 +48,7 @@ InvokeAgentRuntime (runtimeSessionId = S)
             └─ compose 프로젝트: kafka, redis, aws-emulator ◄── tests (Gradle, uid 1000)
 ```
 
-**예제 서비스** `order-pipeline`은 `POST /orders`를 받아 Redis로 멱등성(idempotency) 키를 확인하고, DynamoDB에 주문을, S3에 영수증을 쓰고, Kafka에 이벤트를 발행합니다. 같은 프로세스의 워커가 이벤트를 소비해 주문 상태를 바꾸고 SQS로 알림을 보냅니다. 통합 테스트는 전체 흐름, 멱등성, Kafka 재전송 시 중복 알림 방지, 동시 주문 25건, 입력 검증, AWS 오류 형태(`ConditionalCheckFailedException`, `ValidationException`, `NoSuchKey`, `QueueDoesNotExist`)를 확인합니다. 테스트는 STS가 에뮬레이터 계정 `000000000000`을 돌려줄 때만 실행되므로 실제 AWS 계정에 리소스를 만들지 않습니다.
+**예제 서비스** `order-pipeline`은 `POST /orders`를 받아 Redis로 멱등성(idempotency) 키를 확인하고, DynamoDB에 주문을, S3에 영수증을 쓰고, Kafka에 이벤트를 발행합니다. 같은 프로세스의 워커가 이벤트를 소비해 주문 상태를 바꾸고 SQS로 알림을 보냅니다. 처리 중 오류가 나면 워커는 마지막으로 커밋한 오프셋부터 다시 처리하므로 알림은 유실되지 않고, 드물게 두 번 갈 수 있습니다(at-least-once). 통합 테스트는 전체 흐름, 멱등성, 중간에 실패한 요청의 멱등성 키 해제, Kafka 재전송 시 중복 알림 방지, 알림 실패 뒤 재처리, 동시에 처리하는 워커의 중복 알림 방지, 동시 주문 25건, 입력 검증, AWS 오류 형태(`ConditionalCheckFailedException`, `ValidationException`, `NoSuchKey`, `QueueDoesNotExist`)를 확인합니다. 테스트는 STS가 에뮬레이터 계정 `000000000000`을 돌려줄 때만 실행되므로 실제 AWS 계정에 리소스를 만들지 않습니다.
 
 **`agent.py`는 AI 에이전트가 아니라 테스트 하네스입니다.** AgentCore Runtime이 실행하는 컨테이너를 "에이전트"라고 부를 뿐, 모델을 호출하지 않고 정해진 동작(`diag`, `engine`, `registry_login`, `up`, `test`, `job`, `report`, `ps`, `logs`, `engine_log`, `down`)만 받습니다. 페이로드의 명령 문자열은 실행하지 않고, 서비스·작업 이름은 정해진 목록에서, 이미지는 `lab.py`가 지정한 ECR 리포지토리 하나(`LAB_IMAGE_REPO`)에서만 받습니다. AI 코딩 에이전트는 이 동작을 도구로 호출해 자기 QA에 쓸 수 있습니다. 코드를 고친 뒤 `up`, `test`, `report`로 통합 테스트를 돌리고 결과를 읽어 다시 고치는 식입니다. 더 자유롭게 탐색해야 하면 `InvokeAgentRuntimeCommand`로 셸 명령을 실행할 수 있지만, 그 명령은 root로 실행되므로 [보안 참고](#보안-참고)를 먼저 확인하세요.
 
@@ -102,9 +102,9 @@ python lab.py cleanup
 - **dockerd**: `docker:dind`의 `dockerd-entrypoint.sh`가 cgroup v2 중첩을 준비합니다. 인자 없이 실행하면 인증 없는 `tcp://0.0.0.0:2375`를 열기 때문에 `--host=unix:///var/run/docker.sock`을 명시하고, 데이터는 개발자 안내서대로 capacity provider 볼륨(`--data-root=/mnt/work/docker`)에 둡니다.
 - **AWS Emulator 연결**: 에뮬레이터는 `127.0.0.1:9297`에서 듣고 인증서도 루프백 주소용이므로, 테스트 러너를 `network_mode: service:aws-emulator`로 같은 네트워크 네임스페이스에 둡니다. 에뮬레이터가 0600으로 쓰는 키와 `truststore.p12`를 읽도록 같은 uid(1000)로 실행하고, 신뢰 저장소는 테스트 JVM에만 지정합니다(`app/build.gradle.kts`).
 - **AWS SDK**: `Aws.java`는 `AWS_ENDPOINT_URL`이 있을 때만 엔드포인트, S3 경로 방식 주소, 호스트 접두사 주입 끄기를 적용하므로 실제 AWS에서의 동작은 바뀌지 않습니다.
-- **미리 빌드한 이미지(`--prebuilt`)**: 호출하는 쪽이 이미지 받기만 허용한 IAM 역할(`<name>-pull-*`)로 ECR 토큰을 발급해 `registry_login`으로 넘깁니다. 에이전트는 호출자의 자격 증명을 보지 않고, 토큰은 `up`이나 `down`이 끝나면 `docker logout`으로 지웁니다. `up`이 실행 중에는 `registry_login`이 거부되므로 `up` 전에 로그인하세요.
-- **작업 실행**: `up`과 `test`는 한 번에 하나만 실행되고, `up`, `test`, `down` 중 하나가 도는 중이면 거부됩니다. `down`은 실행 중인 `up`이나 `test`와 상관없이 실행할 수 있어 멈춘 `up`도 정리할 수 있고, 다른 `down`이 실행 중이면 거부됩니다.
-- **세션 ID와 볼륨**: 끝난 세션의 `runtimeSessionId`로 다시 호출하면 새 인스턴스에 이전 세션의 `/mnt/work`가 다시 마운트되어 이미지 캐시가 남았습니다. 새 세션 ID는 빈 볼륨으로 시작합니다. 이 동작에 의존하기 전에 개발자 안내서의 볼륨 수명 설명을 확인하고, 신뢰할 수 없는 코드는 실행마다 새 세션 ID로 실행하세요.
+- **미리 빌드한 이미지(`--prebuilt`)**: 호출하는 쪽이 이미지 받기만 허용한 IAM 역할(`<name>-pull-*`)로 ECR 토큰을 발급해 `registry_login`으로 넘깁니다. 에이전트는 호출자의 자격 증명을 보지 않고, 토큰은 `up`이나 `down`이 끝나면 성공 여부와 상관없이 `docker logout`으로 지웁니다. `up`이 실행 중이거나 다른 로그인이 진행 중이면 `registry_login`이 거부되므로 `up` 전에 로그인하세요.
+- **작업 실행**: `up`과 `test`는 한 번에 하나만 실행되고, `up`, `test`, `down` 중 하나가 도는 중이면 거부됩니다. `down`은 다른 `down`이 실행 중일 때만 거부됩니다. 실행 중인 `up`이나 `test`가 있으면 먼저 취소해(진행 중인 명령을 종료하고 다음 단계를 시작하지 않음) 끝나기를 기다린 뒤 스택을 내리므로, 멈춘 `up`도 정리할 수 있습니다. 단계에서 예외가 나도 작업은 실패로 끝나고 다음 작업을 막지 않습니다.
+- **세션 ID와 볼륨**: AgentCore가 세션을 중지하면 인스턴스는 종료되지만 볼륨은 남습니다. 중지된 세션의 `runtimeSessionId`로 다시 호출하면 새 인스턴스에 같은 `/mnt/work`가 다시 붙어 이미지 캐시가 남아 있었습니다. 세션을 삭제하면(`DeleteCapacityProviderSession`) 볼륨도 함께 삭제되고, 새 세션 ID는 빈 볼륨으로 시작합니다([개발자 안내서](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-instances-how-it-works.html#runtime-instances-persistent-volumes)). 신뢰할 수 없는 코드는 실행마다 새 세션 ID로 실행하세요.
 
 ## 보안 참고
 
@@ -144,7 +144,7 @@ python lab.py cleanup
 
 ## 비용과 정리
 
-존재하는 동안 NAT 게이트웨이(`--subnets`를 쓰지 않은 경우), ECR 저장 비용, 살아 있는 세션마다 EC2 인스턴스와 EBS 볼륨이 청구되며, Runtime Instances는 EC2 비용에 AgentCore 관리 수수료를 더합니다. 시나리오는 끝나면 세션을 종료하고, `cleanup`은 이 스크립트가 만든 세션, 런타임, capacity provider, ECR 리포지토리, 로그 그룹, 네트워크, IAM 역할을 삭제합니다. `--subnets`로 지정한 기존 네트워크는 삭제하지 않습니다.
+존재하는 동안 NAT 게이트웨이(`--subnets`를 쓰지 않은 경우)와 ECR 저장 비용이 청구되고, 실행 중인 세션마다 EC2 인스턴스와 EBS 볼륨이 청구되며, Runtime Instances는 EC2 비용에 AgentCore 관리 수수료를 더합니다. 중지된 세션도 삭제하기 전까지 EBS 볼륨 비용이 나옵니다. 시나리오는 끝나면 세션을 삭제하고, `cleanup`은 이 스크립트가 만든 세션, 런타임, capacity provider, ECR 리포지토리, 로그 그룹, 네트워크, IAM 역할을 삭제합니다. `--subnets`로 지정한 기존 네트워크는 삭제하지 않습니다. `cleanup`은 삭제할 때마다 상태 파일을 갱신하므로, 중간에 멈추면 출력된 원인을 해결한 뒤 다시 실행해 이어서 삭제하면 됩니다. `setup`이 중간에 실패해도 만든 리소스는 상태 파일에 남으니, 다시 `setup`하기 전에 `cleanup`을 실행하세요.
 
 ## 라이선스
 

@@ -2,13 +2,16 @@ package com.example.orders;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import redis.clients.jedis.JedisPooled;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -24,7 +27,15 @@ public final class FulfillmentWorker implements Runnable, AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(true);
     private final Thread thread;
 
+    private final String workerId = UUID.randomUUID().toString();
+    private final long claimMs;
+
     public FulfillmentWorker(Config c, Aws aws, JedisPooled redis, String queueUrl, String groupId) {
+        this(c, aws, redis, queueUrl, groupId, 30_000);
+    }
+
+    FulfillmentWorker(Config c, Aws aws, JedisPooled redis, String queueUrl, String groupId, long claimMs) {
+        this.claimMs = claimMs;
         this.c = c;
         this.aws = aws;
         this.redis = redis;
@@ -45,31 +56,73 @@ public final class FulfillmentWorker implements Runnable, AutoCloseable {
         return this;
     }
 
+    /**
+     * Polls, handles the batch, then commits. If anything in the batch fails (an SQS, Redis, DynamoDB or commit error),
+     * the thread does not die: it seeks back to the first offset of the batch on each partition, which needs no broker
+     * call, and retries after a pause, so events are handled at least once.
+     */
     @Override
     public void run() {
         consumer.subscribe(List.of(c.topic()));
         while (running.get()) {
-            for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofMillis(250))) {
-                handle(rec.key());
+            Map<TopicPartition, Long> batchStart = new HashMap<>();
+            try {
+                for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofMillis(250))) {
+                    batchStart.putIfAbsent(new TopicPartition(rec.topic(), rec.partition()), rec.offset());
+                    handle(rec.key());
+                }
+                consumer.commitSync();
+            } catch (RuntimeException e) {
+                System.err.println("fulfillment: " + e + "; retrying the batch");
+                batchStart.forEach(consumer::seek);
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
-            consumer.commitSync();
         }
         consumer.close(Duration.ofSeconds(5));
     }
 
+    /**
+     * Marks the order FULFILLED, sends one notification, then records notifiedAt. A worker claims the notification
+     * (claimedAt) in the same conditional update, so concurrent workers do not both send it: one that finds a fresh
+     * claim by another worker retries later, and stops once notifiedAt is set. If the claiming worker fails before
+     * notifiedAt is written, its claim expires after claimMs (30 s) and a retry sends the notification. So a notification is
+     * never lost; it is sent twice only if a worker fails between sending and recording it, or stalls past claimMs.
+     */
     void handle(String orderId) {
+        long now = System.currentTimeMillis();
+        var key = Map.of("orderId", AttributeValue.fromS(orderId));
         try {
-            aws.ddb.updateItem(r -> r.tableName(c.table()).key(Map.of("orderId", AttributeValue.fromS(orderId)))
-                    .updateExpression("SET #s = :f, fulfilledAt = :t")
-                    .conditionExpression("#s = :p")
+            aws.ddb.updateItem(r -> r.tableName(c.table()).key(key)
+                    .updateExpression("SET #s = :f, fulfilledAt = if_not_exists(fulfilledAt, :t), claimedAt = :now, claimedBy = :me")
+                    .conditionExpression("#s = :p OR (#s = :f AND attribute_not_exists(notifiedAt)"
+                            + " AND (attribute_not_exists(claimedAt) OR claimedAt < :stale OR claimedBy = :me))")
                     .expressionAttributeNames(Map.of("#s", "status"))
                     .expressionAttributeValues(Map.of(":f", AttributeValue.fromS("FULFILLED"), ":p", AttributeValue.fromS("PLACED"),
-                            ":t", AttributeValue.fromS(Instant.now().toString()))));
+                            ":t", AttributeValue.fromS(Instant.ofEpochMilli(now).toString()),
+                            ":now", AttributeValue.fromN(Long.toString(now)), ":stale", AttributeValue.fromN(Long.toString(now - claimMs)),
+                            ":me", AttributeValue.fromS(workerId))));
         } catch (ConditionalCheckFailedException e) {
-            return; // already fulfilled: a redelivered event must not notify twice
+            var item = aws.ddb.getItem(r -> r.tableName(c.table()).key(key).consistentRead(true)).item();
+            if (item == null || item.isEmpty() || item.containsKey("notifiedAt") || !"FULFILLED".equals(item.get("status").s())) {
+                return; // already notified (a redelivered event must not notify twice), or not an order we know
+            }
+            throw new IllegalStateException("notification for " + orderId + " is being sent by another worker");
         }
         aws.sqs.sendMessage(r -> r.queueUrl(queueUrl).messageBody("{\"orderId\":\"" + orderId + "\",\"status\":\"FULFILLED\"}"));
+        aws.ddb.updateItem(r -> r.tableName(c.table()).key(key)
+                .updateExpression("SET notifiedAt = :t")
+                .conditionExpression("attribute_exists(orderId)")
+                .expressionAttributeValues(Map.of(":t", AttributeValue.fromS(Instant.now().toString()))));
         redis.setex(OrderService.statusKey(orderId), 3600, "FULFILLED");
+    }
+
+    boolean alive() {
+        return thread.isAlive();
     }
 
     @Override

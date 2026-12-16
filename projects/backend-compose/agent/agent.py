@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -40,18 +41,76 @@ MAX_BODY = 1 << 20  # every action's payload is a few hundred bytes; the ECR tok
 ISOLATION: dict = {}  # result of the last isolation() call; up and test refuse to run unless it succeeded
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
+LOGIN = threading.Lock()  # held for the whole of registry_login; up refuses to start while it is held
+PROCS: dict[str, subprocess.Popen] = {}  # job name -> the command its current step runs, so down can stop it
+CANCEL: set[str] = set()  # jobs down asked to stop; run_steps starts no further step for them
 DOCKERD: dict = {}
 
 
-def sh(args, timeout=120, cwd=None, env=None, limit=6000):
+def stop(p, grace=10):
+    """SIGTERM to the process group, then SIGKILL to the whole group after `grace` seconds, even when the leader has
+    already exited: a member that outlives it can keep the output pipes open. Skipped once the leader was reaped
+    (returncode set), so a reused PID is never signalled."""
+    if p.returncode is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    try:
+        p.wait(grace)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def drain(p, timeout=10):
+    """Output of a stopped process; gives up on pipes a stray process still holds open."""
+    try:
+        return p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for f in (p.stdout, p.stderr):
+            f.close()
+        return b"", b""
+
+
+def sh(args, timeout=120, cwd=None, env=None, limit=6000, job=None):
+    """Runs a command; output is decoded with errors="replace". With `job`, the process is registered under that job so
+    down can stop it, and it is not started at all if the job was already cancelled."""
     t = time.monotonic()
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
-        return {"rc": p.returncode, "out": p.stdout[-limit:], "err": p.stderr[-3000:], "sec": round(time.monotonic() - t, 2)}
+        if job:
+            with LOCK:
+                if job in CANCEL:
+                    return {"rc": 130, "err": "cancelled by down", "sec": 0}
+                p = PROCS[job] = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
+                                                  start_new_session=True)
+        else:
+            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, start_new_session=True)
     except FileNotFoundError as e:
         return {"rc": 127, "err": str(e), "sec": 0}
-    except subprocess.TimeoutExpired:
-        return {"rc": 124, "err": "timeout", "sec": round(time.monotonic() - t, 2)}
+    try:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop(p, grace=5)
+            drain(p)
+            return {"rc": 124, "err": "timeout", "sec": round(time.monotonic() - t, 2)}
+    finally:
+        if job:
+            with LOCK:
+                PROCS.pop(job, None)
+    cancelled = False
+    if job:  # engine() calls sh() while holding LOCK: take it only for job steps
+        with LOCK:
+            cancelled = job in CANCEL
+    out, err = out.decode(errors="replace"), err.decode(errors="replace")
+    if cancelled:
+        return {"rc": 130, "out": out[-limit:], "err": (err + "\ncancelled by down")[-3000:], "sec": round(time.monotonic() - t, 2)}
+    return {"rc": p.returncode, "out": out[-limit:], "err": err[-3000:], "sec": round(time.monotonic() - t, 2)}
 
 
 def read(path, limit=4000):
@@ -223,13 +282,16 @@ EXCLUSIVE_JOBS = ("up", "test", "down")  # they share the project copy and the c
 def reserve(name):
     """Claims the job slot before the caller touches anything; returns an error message if another job is running.
 
-    down only waits for another down: the cleanup path stays open while an up or test hangs, and it does not touch
-    the project copy."""
+    down only waits for another down: it can always run to clean up, and it first cancels a running up or test
+    (cancel_jobs). up also waits for a registry_login in progress, so the token that login stores is the one up uses
+    and logs out."""
     with LOCK:
         others = (name,) if name == "down" else EXCLUSIVE_JOBS
         busy = [n for n in others if JOBS.get(n, {}).get("state") == "running"]
         if busy:
             return f"job {busy[0]} is already running"
+        if name == "up" and LOGIN.locked():
+            return "registry_login is running"
         JOBS[name] = {"state": "running", "t0": time.monotonic(), "steps": []}
     return None
 
@@ -239,27 +301,69 @@ def release(name, error):
     with LOCK:
         JOBS[name].update(state="exited", rc=-1, sec=round(time.monotonic() - JOBS[name]["t0"], 2),
                           steps=[{"step": "prepare", "rc": -1, "sec": 0, "tail": error[-1500:]}])
+        CANCEL.discard(name)
+
+
+def cancel_jobs(names, wait=60):
+    """Stops running jobs: no further step starts, and the command of the current step is terminated. Waits until they
+    have exited, so nothing they would still do can run after the caller's next step."""
+    with LOCK:
+        running = [n for n in names if JOBS.get(n, {}).get("state") == "running"]
+        CANCEL.update(running)
+        procs = [PROCS[n] for n in running if n in PROCS]
+    for p in procs:
+        threading.Thread(target=stop, args=(p,), daemon=True).start()
+    t = time.monotonic()
+    while time.monotonic() - t < wait:
+        with LOCK:
+            left = [n for n in running if JOBS[n].get("state") == "running"]
+        if not left:
+            return {"rc": 0, "out": f"cancelled: {', '.join(running) or 'nothing running'}", "sec": round(time.monotonic() - t, 2)}
+        time.sleep(0.2)
+    # Removing the stack is still the right next step; the job starts no further step either way.
+    return {"rc": 0, "err": f"still running after {wait} s: {', '.join(left)}", "sec": round(time.monotonic() - t, 2)}
 
 
 def run_steps(name, steps, after=None):
-    """Runs the steps of a reserved job in a thread, stopping at the first failure; `after` runs in any case."""
+    """Runs the steps of a reserved job in a thread, stopping at the first failure or when down cancels the job.
+
+    A step is (label, command or callable returning sh()'s result shape, timeout). An exception in a step is recorded
+    as that step failing; `after` runs in any case, and the job always ends in state "exited"."""
+    def record(label, r):
+        with LOCK:
+            JOBS[name]["steps"].append({"step": label, **{k: r.get(k) for k in ("rc", "sec")},
+                                        "tail": (r.get("out", "") + r.get("err", ""))[-1500:]})
+
     def go():
-        env = compose_env()
         try:
+            env = compose_env()
             for label, args, timeout in steps:
-                r = sh(args, timeout=timeout, env=env) if args else {"rc": 0, "sec": 0}
                 with LOCK:
-                    JOBS[name]["steps"].append({"step": label, **{k: r.get(k) for k in ("rc", "sec")},
-                                                "tail": (r.get("out", "") + r.get("err", ""))[-1500:]})
+                    cancelled = name in CANCEL
+                if cancelled:
+                    record(label, {"rc": 130, "sec": 0, "err": "cancelled by down"})
+                    break
+                try:
+                    r = args() if callable(args) else sh(args, timeout=timeout, env=env, job=name)
+                except Exception as e:  # noqa: BLE001
+                    r = {"rc": -1, "sec": 0, "err": f"{type(e).__name__}: {e}"}
+                record(label, r)
                 if r["rc"] != 0:
                     break
+        except Exception as e:  # noqa: BLE001
+            record("internal", {"rc": -1, "sec": 0, "err": f"{type(e).__name__}: {e}"})
         finally:
-            if after:
-                after()
-        with LOCK:
-            JOBS[name]["state"] = "exited"
-            JOBS[name]["rc"] = JOBS[name]["steps"][-1]["rc"] if JOBS[name]["steps"] else 0
-            JOBS[name]["sec"] = round(time.monotonic() - JOBS[name]["t0"], 2)
+            try:
+                if after:
+                    after()
+            except Exception as e:  # noqa: BLE001
+                record("after", {"rc": -1, "sec": 0, "err": f"{type(e).__name__}: {e}"})
+            with LOCK:
+                j = JOBS[name]
+                j["state"] = "exited"
+                j["rc"] = next((s["rc"] for s in reversed(j["steps"]) if s["rc"] != 0), 0)
+                j["sec"] = round(time.monotonic() - j["t0"], 2)
+                CANCEL.discard(name)
 
     threading.Thread(target=go, daemon=True).start()
     return {"started": name}
@@ -275,7 +379,8 @@ def registry_login(req):
     """docker login to the lab's own ECR registry with a short-lived token the caller minted from a pull-only role.
 
     The token is never logged or returned. docker keeps it in the agent's /root/.docker/config.json until the next
-    `up` or `down` finishes, or the next registry_login, which all log out."""
+    `up` or `down` ends (whether it succeeds or fails), or the next registry_login, which all log out. One login at a
+    time, and none while up runs."""
     repo = image_repo()
     if not repo:
         return {"error": "LAB_IMAGE_REPO is not set on this runtime; prebuilt images are disabled"}
@@ -284,16 +389,26 @@ def registry_login(req):
         return {"error": f"registry must be {repo[0]} and token an ECR authorization token"}
     if not engine_ready():
         return {"error": "engine not running; call engine first"}
-    with LOCK:
-        if JOBS.get("up", {}).get("state") == "running":
-            return {"error": "job up is running; log in before up, not during it"}
-    logout()  # never keep two tokens; down and the end of up also log out
-    t = time.monotonic()
-    p = subprocess.run(["docker", "login", "-u", "AWS", "--password-stdin", reg], input=token, capture_output=True, text=True, timeout=60)
-    with LOCK:
-        if p.returncode == 0:
-            IMAGES["_registry"] = reg
-    return {"rc": p.returncode, "sec": round(time.monotonic() - t, 2), "err": p.stderr[-300:] if p.returncode else ""}
+    if not LOGIN.acquire(blocking=False):
+        return {"error": "registry_login is already running"}
+    try:
+        with LOCK:
+            if JOBS.get("up", {}).get("state") == "running":
+                return {"error": "job up is running; log in before up, not during it"}
+        logout()  # never keep two tokens; down and the end of up also log out
+        t = time.monotonic()
+        try:
+            p = subprocess.run(["docker", "login", "-u", "AWS", "--password-stdin", reg], input=token, capture_output=True,
+                               text=True, errors="replace", timeout=60)
+        except subprocess.TimeoutExpired:
+            sh(["docker", "logout", reg], timeout=30)  # a late success must not leave the token behind
+            return {"rc": 124, "sec": round(time.monotonic() - t, 2), "err": "timeout"}
+        with LOCK:
+            if p.returncode == 0:
+                IMAGES["_registry"] = reg
+        return {"rc": p.returncode, "sec": round(time.monotonic() - t, 2), "err": p.stderr[-300:] if p.returncode else ""}
+    finally:
+        LOGIN.release()
 
 
 def prebuilt_images(req):
@@ -316,7 +431,8 @@ def prebuilt_images(req):
 
 
 def logout():
-    reg = IMAGES.pop("_registry", None)
+    with LOCK:
+        reg = IMAGES.pop("_registry", None)
     if reg:
         sh(["docker", "logout", reg], timeout=30)
 
@@ -339,6 +455,7 @@ def up(req):
             IMAGES.update({k: v for k, v in chosen.items()})
         stage()
     except Exception as e:  # noqa: BLE001
+        logout()
         release("up", f"{type(e).__name__}: {e}")
         return {"error": f"stage failed: {type(e).__name__}: {e}"}
     if chosen:
@@ -353,7 +470,7 @@ def up(req):
         ("build_emulator", compose("build", "aws-emulator"), 900),
         ("up_wait", compose("up", "-d", "--wait", "kafka", "redis", "aws-emulator"), 600),
         ("emulator_version", compose("exec", "-T", "aws-emulator", "aws-emulator", "-v"), 60),
-    ])
+    ], after=logout)
 
 
 def test(_req):
@@ -368,9 +485,11 @@ def test(_req):
 
 
 def down(_req):
+    """Cancels a running up or test (waits for it to stop), then removes the stack."""
     if err := reserve("down"):
         return {"error": err}
-    return run_steps("down", [("down", compose("--profile", "test", "down", "-v", "--remove-orphans"), 300)], after=logout)
+    return run_steps("down", [("cancel", lambda: cancel_jobs(("up", "test")), 0),
+                              ("down", compose("--profile", "test", "down", "-v", "--remove-orphans"), 300)], after=logout)
 
 
 def job(req):
@@ -386,32 +505,40 @@ def job(req):
 
 
 def report(_req):
-    """JUnit results the Gradle test task wrote."""
+    """JUnit results the Gradle test task wrote. A file that cannot be read or parsed (a run cut short can leave one
+    truncated) is listed in `unreadable` and does not hide the others."""
     tests, totals = [], {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "time": 0.0}
-    stdout = []
+    stdout, unreadable = [], []
     for f in sorted(glob.glob(os.path.join(RUN, "app", "build", "test-results", "test", "*.xml"))):
-        # The test container writes this directory: read only regular files, never through a link or a FIFO.
+        name = os.path.basename(f)
         try:
+            # The test container writes this directory: read only regular files, never through a link or a FIFO.
             fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
+            with os.fdopen(fd, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 10 << 20:
+                    unreadable.append({"file": name, "reason": "not a regular file or larger than 10 MB"})
+                    continue
+                s = ET.fromstring(fh.read())
+            suite_totals = {k: int(s.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")}
+            suite_time = float(s.get("time", 0))
+            suite_tests = []
+            for tc in s.findall("testcase"):
+                fail = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
+                suite_tests.append({"class": tc.get("classname", "").rsplit(".", 1)[-1], "name": tc.get("name"), "sec": float(tc.get("time", 0)),
+                                    "result": "skipped" if tc.find("skipped") is not None else ("failed" if fail is not None else "passed"),
+                                    **({"message": (fail.get("message") or "")[:500]} if fail is not None else {})})
+        except (OSError, ET.ParseError, ValueError) as e:
+            unreadable.append({"file": name, "reason": f"{type(e).__name__}: {str(e)[:200]}"})
             continue
-        with os.fdopen(fd, "rb") as fh:
-            st = os.fstat(fh.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 10 << 20:
-                continue
-            s = ET.fromstring(fh.read())
-        for k in ("tests", "failures", "errors", "skipped"):
-            totals[k] += int(s.get(k, 0))
-        totals["time"] = round(totals["time"] + float(s.get("time", 0)), 3)
-        for tc in s.findall("testcase"):
-            fail = tc.find("failure") if tc.find("failure") is not None else tc.find("error")
-            tests.append({"class": tc.get("classname", "").rsplit(".", 1)[-1], "name": tc.get("name"), "sec": float(tc.get("time", 0)),
-                          "result": "skipped" if tc.find("skipped") is not None else ("failed" if fail is not None else "passed"),
-                          **({"message": (fail.get("message") or "")[:500]} if fail is not None else {})})
+        for k, v in suite_totals.items():
+            totals[k] += v
+        totals["time"] = round(totals["time"] + suite_time, 3)
+        tests += suite_tests
         out = s.find("system-out")
         if out is not None and out.text:
             stdout += [ln for ln in out.text.splitlines() if ln.startswith("concurrent:")]
-    return {"totals": totals, "tests": tests, "stdout": stdout}
+    return {"totals": totals, "tests": tests, "stdout": stdout, "unreadable": unreadable}
 
 
 def ps(_req):

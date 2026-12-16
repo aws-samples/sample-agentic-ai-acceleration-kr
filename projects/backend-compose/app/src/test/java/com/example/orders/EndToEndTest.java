@@ -2,6 +2,7 @@ package com.example.orders;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -24,6 +25,7 @@ import java.util.concurrent.Future;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
@@ -119,9 +122,13 @@ class EndToEndTest {
 
     /** Waits until consumer group `group` has committed the end offset of every partition of the topic. */
     static void awaitCaughtUp(String group, Duration limit) throws Exception {
+        awaitCaughtUp(app.config.topic(), group, limit);
+    }
+
+    static void awaitCaughtUp(String topic, String group, Duration limit) throws Exception {
         try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, app.config.kafkaBootstrap()))) {
-            var parts = admin.describeTopics(List.of(app.config.topic())).allTopicNames().get().get(app.config.topic()).partitions().stream()
-                    .map(pi -> new TopicPartition(app.config.topic(), pi.partition())).toList();
+            var parts = admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic).partitions().stream()
+                    .map(pi -> new TopicPartition(topic, pi.partition())).toList();
             Map<TopicPartition, OffsetSpec> latest = new HashMap<>();
             parts.forEach(tp -> latest.put(tp, OffsetSpec.latest()));
             var ends = admin.listOffsets(latest).all().get();
@@ -133,7 +140,7 @@ class EndToEndTest {
                 }
                 Thread.sleep(100);
             }
-            throw new AssertionError("consumer group " + group + " did not catch up within " + limit);
+            throw new AssertionError("consumer group " + group + " did not catch up on " + topic + " within " + limit);
         }
     }
 
@@ -239,5 +246,83 @@ class EndToEndTest {
         assertEquals("ValidationException", e.awsErrorDetails().errorCode());
         assertThrows(NoSuchKeyException.class, () -> app.aws.s3.getObjectAsBytes(r -> r.bucket(app.config.bucket()).key("missing")));
         assertThrows(QueueDoesNotExistException.class, () -> app.aws.sqs.getQueueUrl(r -> r.queueName("no-such-queue-" + id)));
+    }
+
+    static Config with(String bucket, String topic) {
+        Config c = app.config;
+        return new Config(c.kafkaBootstrap(), c.redisHost(), c.redisPort(), c.table(), bucket, c.queue(), topic, c.awsEndpoint(), c.region());
+    }
+
+    /** A request that fails halfway frees its idempotency key, so the client's retry places the order. */
+    @Test
+    @Order(7)
+    void failedOrderFreesItsIdempotencyKey() throws Exception {
+        String key = UUID.randomUUID().toString();
+        try (var producer = Main.producer(app.config)) {
+            var broken = new OrderService(with("missing-" + UUID.randomUUID(), app.config.topic()), app.aws, app.redis, producer);
+            assertThrows(NoSuchBucketException.class, () -> broken.place("cust-retry", "SKU-3", 1, key));
+            assertNull(app.redis.get("idem:" + key), "the failed attempt must not keep the key");
+            var retried = app.orders.place("cust-retry", "SKU-3", 1, key);
+            assertFalse(retried.duplicate());
+            assertEquals("FULFILLED", awaitStatus(retried.orderId(), "FULFILLED", Duration.ofSeconds(60)));
+        }
+    }
+
+    /**
+     * SQS fails after the order is marked FULFILLED: the worker thread keeps running, does not commit, and the next
+     * attempt still sends the notification exactly once. Uses its own topic so the app's worker stays out of it.
+     */
+    @Test
+    @Order(8)
+    void workerSurvivesAFailingNotificationAndSendsItLater() throws Exception {
+        drainNotifications(Duration.ofSeconds(2));
+        Config cfg = with(app.config.bucket(), "orders-retry-" + UUID.randomUUID());
+        String id = UUID.randomUUID().toString(), group = "retry-" + UUID.randomUUID();
+        app.aws.ddb.putItem(r -> r.tableName(cfg.table()).item(Map.of("orderId", AttributeValue.fromS(id), "status", AttributeValue.fromS("PLACED"))));
+        try (var producer = Main.producer(cfg)) {
+            producer.send(new ProducerRecord<>(cfg.topic(), id, "{}")).get();
+        }
+        String missingQueue = app.queueUrl.substring(0, app.queueUrl.lastIndexOf('/') + 1) + "missing-" + UUID.randomUUID();
+        try (var failing = new FulfillmentWorker(cfg, app.aws, app.redis, missingQueue, group, 2_000).start()) {
+            long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (!"FULFILLED".equals(statusInTable(id)) && System.nanoTime() < end) {
+                Thread.sleep(100);
+            }
+            assertEquals("FULFILLED", statusInTable(id));
+            Thread.sleep(2500); // at least one retry after the failure
+            assertTrue(failing.alive(), "the worker thread must survive the SQS error");
+        }
+        assertTrue(drainNotifications(Duration.ofSeconds(2)).stream().noneMatch(m -> m.body().contains(id)));
+        try (var healthy = new FulfillmentWorker(cfg, app.aws, app.redis, app.queueUrl, group, 2_000).start()) {
+            awaitCaughtUp(cfg.topic(), group, Duration.ofSeconds(30));
+        }
+        long notified = drainNotifications(Duration.ofSeconds(5)).stream().filter(m -> m.body().contains(id)).count();
+        assertEquals(1, notified, "the notification that failed is sent once, later");
+    }
+
+    /** A fresh claim by another worker is not overridden; a stale one is, and the notification is then sent once. */
+    @Test
+    @Order(9)
+    void notificationClaimKeepsConcurrentWorkersFromBothSending() throws Exception {
+        drainNotifications(Duration.ofSeconds(2));
+        Config cfg = with(app.config.bucket(), "orders-claim-" + UUID.randomUUID());
+        var w = new FulfillmentWorker(cfg, app.aws, app.redis, app.queueUrl, "claim-" + UUID.randomUUID(), 2_000);
+        String id = UUID.randomUUID().toString();
+        long now = System.currentTimeMillis();
+        app.aws.ddb.putItem(r -> r.tableName(cfg.table()).item(Map.of("orderId", AttributeValue.fromS(id), "status", AttributeValue.fromS("FULFILLED"),
+                "claimedAt", AttributeValue.fromN(Long.toString(now)), "claimedBy", AttributeValue.fromS("other-worker"))));
+        assertThrows(IllegalStateException.class, () -> w.handle(id), "a fresh claim by another worker must be retried, not overridden");
+        assertTrue(drainNotifications(Duration.ofSeconds(2)).stream().noneMatch(m -> m.body().contains(id)));
+        Thread.sleep(2_500); // the other worker's claim is now stale
+        w.handle(id);
+        w.handle(id); // notifiedAt is set: a redelivery does nothing
+        long notified = drainNotifications(Duration.ofSeconds(3)).stream().filter(m -> m.body().contains(id)).count();
+        assertEquals(1, notified);
+        w.close();
+    }
+
+    static String statusInTable(String id) {
+        var item = app.aws.ddb.getItem(r -> r.tableName(app.config.table()).key(Map.of("orderId", AttributeValue.fromS(id))).consistentRead(true)).item();
+        return item == null || item.isEmpty() ? null : item.get("status").s();
     }
 }

@@ -285,18 +285,139 @@ def test_down_logs_out(monkeypatch):
     assert ["docker", "logout", REG] in calls and "_registry" not in agent.IMAGES
 
 
-@pytest.mark.parametrize("running", ["up", "test"])
-def test_down_is_not_blocked_by_up_or_test(monkeypatch, running):
-    monkeypatch.setattr(agent, "sh", lambda args, timeout=0, **k: {"rc": 0, "out": "", "err": ""})
+def wait_exited(name, sec=15):
+    t = time.monotonic()
+    while time.monotonic() - t < sec:
+        if agent.JOBS.get(name, {}).get("state") == "exited":
+            return agent.JOBS[name]
+        time.sleep(0.05)
+    raise AssertionError(f"job {name} still {agent.JOBS.get(name)}")
+
+
+@pytest.fixture
+def no_jobs(monkeypatch):
     for n in agent.EXCLUSIVE_JOBS:
         monkeypatch.delitem(agent.JOBS, n, raising=False)
-    monkeypatch.setitem(agent.JOBS, running, {"state": "running", "t0": 0, "steps": []})
+    agent.CANCEL.clear()
+    agent.PROCS.clear()
+    yield
+    agent.CANCEL.clear()
+
+
+@pytest.mark.parametrize("running", ["up", "test"])
+def test_down_cancels_a_running_job_and_nothing_of_it_runs_afterwards(tmp_path, monkeypatch, no_jobs, running):
+    """Reviewer's case: down while up is pulling. The current command is stopped and the next step never starts."""
+    monkeypatch.setattr(agent, "compose", lambda *a: ["true"])
+    later = tmp_path / "up_wait-ran"
+    assert agent.reserve(running) is None
+    agent.run_steps(running, [("pull", ["sleep", "30"], 60), ("up_wait", ["touch", str(later)], 60)])
+    t = time.monotonic()
+    while running not in agent.PROCS:  # the sleep has started
+        assert time.monotonic() - t < 5
+        time.sleep(0.02)
     assert agent.down({}) == {"started": "down"}
-    for _ in range(50):
-        if agent.JOBS["down"]["state"] == "exited":
-            break
-        time.sleep(0.05)
+    d, j = wait_exited("down"), wait_exited(running)
+    assert time.monotonic() - t < 15  # the sleep was killed, not waited out
+    assert d["rc"] == 0 and [s["step"] for s in d["steps"]] == ["cancel", "down"]
+    assert j["rc"] == 130 and [s["step"] for s in j["steps"]] == ["pull"]
+    time.sleep(0.3)
+    assert not later.exists()
+    assert agent.reserve("up") is None  # the cancel flag does not outlive the job
+
+
+def test_down_with_nothing_running(monkeypatch, no_jobs):
+    monkeypatch.setattr(agent, "compose", lambda *a: ["true"])
+    assert agent.down({}) == {"started": "down"}
+    d = wait_exited("down")
+    assert d["rc"] == 0 and "nothing running" in d["steps"][0]["tail"]
     assert agent.reserve("down") is None  # a finished down does not block the next one
+
+
+def test_a_step_that_raises_still_ends_the_job(monkeypatch, no_jobs):
+    """Reviewer's case: an exception in a step used to leave the job "running" forever, which blocks up and test."""
+    def boom(*a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    monkeypatch.setattr(agent, "sh", boom)
+    after = []
+    assert agent.reserve("test") is None
+    agent.run_steps("test", [("gradle_test", ["x"], 1)], after=lambda: after.append(1))
+    j = wait_exited("test")
+    assert j["rc"] == -1 and "UnicodeDecodeError" in j["steps"][0]["tail"] and after == [1]
+    assert agent.reserve("up") is None
+
+
+def test_a_failing_after_hook_still_ends_the_job(monkeypatch, no_jobs):
+    monkeypatch.setattr(agent, "compose_env", lambda: {})
+    assert agent.reserve("test") is None
+    agent.run_steps("test", [("ok", ["true"], 5)], after=lambda: 1 / 0)
+    j = wait_exited("test")
+    assert j["rc"] == -1 and j["steps"][-1]["step"] == "after"
+
+
+def test_sh_replaces_bytes_that_are_not_utf8():
+    r = agent.sh(["printf", "ok \\377\\376 done"])
+    assert r["rc"] == 0 and r["out"].startswith("ok ") and r["out"].endswith(" done") and "\ufffd" in r["out"]
+
+
+def test_sh_timeout_kills_the_process_group():
+    t = time.monotonic()
+    r = agent.sh(["sh", "-c", "sleep 30 & sleep 30"], timeout=1)
+    assert r["rc"] == 124 and time.monotonic() - t < 10
+
+
+@pytest.mark.parametrize("prebuilt", [False, True])
+def test_every_up_logs_out_when_it_ends(tmp_path, server, monkeypatch, no_jobs, prebuilt):
+    """Reviewer's case: up without prebuilt images left the registry token until down."""
+    calls = []
+    monkeypatch.setattr(agent, "IMAGE_REPO", REPO)
+    monkeypatch.setitem(agent.IMAGES, "_registry", REG)
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.ISOLATION, "ok", True)
+    monkeypatch.setattr(agent, "stage", lambda: None)
+    monkeypatch.setattr(agent, "sh", lambda args, timeout=0, **k: calls.append(args) or {"rc": 0, "out": "", "err": "", "sec": 0})
+    req = {"prebuilt": {"emulator": f"{REPO}:emu", "runner": f"{REPO}:run"}} if prebuilt else {}
+    assert agent.up(req) == {"started": "up"}
+    wait_exited("up")
+    assert ["docker", "logout", REG] in calls and "_registry" not in agent.IMAGES
+
+
+def test_failed_stage_logs_out(server, monkeypatch, no_jobs):
+    calls = []
+    monkeypatch.setitem(agent.IMAGES, "_registry", REG)
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.ISOLATION, "ok", True)
+    monkeypatch.setattr(agent, "stage", lambda: 1 / 0)
+    monkeypatch.setattr(agent, "sh", lambda args, timeout=0, **k: calls.append(args) or {"rc": 0, "out": "", "err": ""})
+    assert "stage failed" in agent.up({})["error"]
+    assert ["docker", "logout", REG] in calls and agent.JOBS["up"]["state"] == "exited"
+
+
+def test_up_refused_while_registry_login_runs(server, monkeypatch, no_jobs):
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    monkeypatch.setitem(agent.ISOLATION, "ok", True)
+    with agent.LOGIN:
+        assert agent.up({}) == {"error": "registry_login is running"}
+    assert "up" not in agent.JOBS
+
+
+def test_second_registry_login_is_refused(server, monkeypatch):
+    monkeypatch.setattr(agent, "IMAGE_REPO", REPO)
+    monkeypatch.setattr(agent, "engine_ready", lambda: True)
+    with agent.LOGIN:
+        assert agent.registry_login({"registry": REG, "token": "t"}) == {"error": "registry_login is already running"}
+
+
+def test_report_lists_a_truncated_file_and_keeps_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "RUN", str(tmp_path))
+    d = tmp_path / "app" / "build" / "test-results" / "test"
+    d.mkdir(parents=True)
+    (d / "TEST-a.xml").write_text('<testsuite tests="1" failures="0" errors="0" skipped="0" time="1.5">'
+                                  '<testcase classname="x.A" name="ok" time="1.5"/></testsuite>')
+    (d / "TEST-b.xml").write_text('<testsuite tests="2" failures="0" errors="0" skipped="0" time="1"><testcase classname="x.B" na')
+    (d / "TEST-c.xml").write_text('<testsuite tests="x"></testsuite>')
+    r = agent.report({})
+    assert r["totals"]["tests"] == 1 and [t["name"] for t in r["tests"]] == ["ok"]
+    assert sorted(u["file"] for u in r["unreadable"]) == ["TEST-b.xml", "TEST-c.xml"]
 
 
 def test_second_down_waits_for_the_first(monkeypatch):
@@ -331,3 +452,27 @@ def test_registry_login_refused_while_up_runs(server, monkeypatch):
     monkeypatch.setitem(agent.JOBS, "up", {"state": "running", "t0": 0, "steps": []})
     _, body = call(server, json.dumps({"action": "registry_login", "registry": REG, "token": "t"}).encode())
     assert "job up is running" in body["result"]["error"]
+
+
+def test_cancel_kills_a_child_that_outlives_the_step_and_ignores_sigterm(monkeypatch, no_jobs):
+    """Independent review: the step's leader exits, a child that ignores SIGTERM keeps the output pipes open. down must
+    still end the job (SIGKILL to the whole group) instead of leaving it "running"."""
+    monkeypatch.setattr(agent, "compose", lambda *a: ["true"])
+    assert agent.reserve("up") is None
+    agent.run_steps("up", [("pull", ["sh", "-c", "(trap '' TERM; sleep 60) & sleep 0.2; exit 0"], 120)])
+    t = time.monotonic()
+    while "up" not in agent.PROCS:
+        assert time.monotonic() - t < 5
+        time.sleep(0.02)
+    time.sleep(0.5)  # the leader has exited; the child holds the pipes
+    assert agent.down({}) == {"started": "down"}
+    j = wait_exited("up", sec=20)
+    assert j["rc"] == 130 and time.monotonic() - t < 20
+    assert wait_exited("down")["rc"] == 0
+
+
+def test_stop_does_not_signal_a_reaped_process(monkeypatch):
+    p = agent.subprocess.Popen(["true"], start_new_session=True)
+    p.wait()
+    monkeypatch.setattr(agent.os, "killpg", lambda *a: pytest.fail("signalled a reaped process"))
+    agent.stop(p)
