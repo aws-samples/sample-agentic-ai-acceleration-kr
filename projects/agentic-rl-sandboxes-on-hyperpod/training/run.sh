@@ -17,6 +17,10 @@ if curl -sf http://localhost:8000/health >/dev/null; then
   echo "a vLLM server is already listening on :8000; stop it first"; exit 1
 fi
 
+# AGENTCORE_NETWORK_ISOLATED is only a declaration, so check in a real sandbox that egress is blocked before any
+# model-generated code runs.
+python3 -m bench.egress_check --sandbox "$SANDBOX" || { echo "egress check failed for $SANDBOX; not training"; exit 1; }
+
 # --host 127.0.0.1: the dev-mode server exposes weight-update and RPC routes without auth; only the trainer
 # processes in this pod (localhost) need it.
 # setsid: vLLM spawns EngineCore/worker processes; killing the whole process group on exit frees GPUs 0-1.

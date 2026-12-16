@@ -27,6 +27,9 @@ CHECKS = [
 async def main(sandbox: str) -> int:
     env = TimedBashEnv(environment_type=SANDBOXES[sandbox])
     await env._start(sorted(glob.glob("tasks/train/*"))[0])
+    if env._broken:
+        print("sandbox did not start:", env._broken)
+        return 1
     try:
         print("network policy:", env._env.network_policy.network_mode.value)
         out = {}
