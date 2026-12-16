@@ -37,6 +37,14 @@ HARNESS = "training.harness:TimedBashEnv"
 FROZEN_SUBSTRINGS = ("audio", "vision", "per_layer")
 
 
+def outcome_reward(environments, log_metric=None, **kwargs):
+    """Grader reward per rollout (NaN = the sandbox did not start, which TRL masks) and the share of failures."""
+    rewards = [float(env.reward) for env in environments]
+    if log_metric is not None:
+        log_metric("rollout_failure_rate", sum(env._failed for env in environments) / len(environments))
+    return rewards
+
+
 class StepLogger(TrainerCallback):
     def __init__(self, path: Path):
         self.path = path
@@ -140,7 +148,7 @@ def main():
         train_dataset=train_spec.train_dataset,
         eval_dataset=eval_spec.train_dataset,
         environment_factory=train_spec.environment_factory,
-        reward_funcs=train_spec.reward_funcs,
+        reward_funcs=outcome_reward,
         callbacks=[StepLogger(out / "steps.jsonl")],
     )
     frozen = 0

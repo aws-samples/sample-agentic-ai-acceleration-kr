@@ -6,10 +6,14 @@
 2. per-call timing of every sandbox operation, written as JSON lines (one file per process) to
    $SANDBOX_TIMING_DIR, independent of TRL's own logging.
 3. failure capture: if the sandbox cannot be started, the rollout continues with a tool that reports the
-   error and a reward of 0.0, and the cause is logged, instead of crashing the training step.
+   error, and the cause is logged, instead of crashing the training step. Its reward is NaN, which TRL leaves
+   out of the GRPO baseline, the loss and the reward means, so it does not count as a failed solve.
 4. clean exit: TRL's HarborEnv.__del__ blocks forever at interpreter shutdown (it waits on an event loop
    whose thread is already gone), and sandboxes still open at exit keep billing (Harbor creates E2B
    sandboxes with a 24 h timeout). An atexit hook stops every live sandbox first, and __del__ never blocks.
+5. grading outside the sandbox: the policy runs as root in the sandbox, so anything computed there can be forged.
+   Only the text of /workdir/answer.txt is read from it; the task's grader.py runs in the trainer pod, and the
+   expected answer never enters the sandbox.
 
 Select it with HarborSpec(agent="training.harness:TimedBashEnv", environment_type=...).
 """
@@ -18,6 +22,7 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -34,6 +39,8 @@ _LOG_LOCK = threading.Lock()
 # TRL's bash harness keeps 8000 characters of tool output. With max_completion_length=4096 tokens a couple of
 # large outputs (for example `cat` of a CSV) exhausted the budget in 46% of rollouts, so this harness keeps less.
 TOOL_OUTPUT_MAX_CHARS = int(os.environ.get("TOOL_OUTPUT_MAX_CHARS", "2000"))
+ANSWER_PATH = "/workdir/answer.txt"
+ANSWER_MAX_BYTES = 4096  # answers are single numbers; anything longer is graded as wrong
 _LIVE_ENVS: "weakref.WeakSet[TimedBashEnv]" = weakref.WeakSet()
 
 
@@ -62,7 +69,8 @@ class TimedBashEnv(HarborBashEnv):
     def __init__(self, environment_type: str = "docker"):
         super().__init__(environment_type=environment_type)
         self._rollout_id = None
-        self._broken: str | None = None
+        self._broken: str | None = None  # the sandbox did not start
+        self._failed = False  # the sandbox did not start, or grading raised
         _LIVE_ENVS.add(self)
 
     def _close(self, timeout: float = 60.0) -> None:
@@ -104,6 +112,7 @@ class TimedBashEnv(HarborBashEnv):
         await self._stop()
         self._rollout_id = uuid.uuid4().hex[:12]
         self._broken = None
+        self._failed = False
         self._task = Task(task_dir=Path(task_dir))
         self._paths = TrialPaths(trial_dir=Path(tempfile.mkdtemp(prefix="harbor_trl_")))
         et = self._environment_type
@@ -135,6 +144,7 @@ class TimedBashEnv(HarborBashEnv):
                     await self._setup()
         except Exception as e:  # noqa: BLE001
             self._broken = f"{type(e).__name__}: {e}"[:500]
+            self._failed = True
             log_event(sandbox=et, rollout=self._rollout_id, task=self._task.short_name, op="rollout_failed",
                       cause="provision", err=self._broken, tb=traceback.format_exc()[-2000:])
             try:
@@ -162,13 +172,32 @@ class TimedBashEnv(HarborBashEnv):
             out = out[:TOOL_OUTPUT_MAX_CHARS] + "\n... [truncated]"
         return out or f"(empty output, rc={result.return_code})"
 
-    async def _verify(self) -> float:
-        if self._broken:
+    @property
+    def reward(self) -> float:
+        # HarborEnv.reward returns 0.0 when there is no sandbox, which is the case after a failed start.
+        return float("nan") if self._broken else super().reward
+
+    async def _grade(self) -> float:
+        """Read the answer from the sandbox and run the task's grader here, with the same inputs as tests/test.sh."""
+        result = await self._env.exec(f"head -c {ANSWER_MAX_BYTES + 1} {ANSWER_PATH} 2>/dev/null", timeout_sec=60)
+        answer = (result.stdout or "").encode("utf-8", "replace")
+        if not answer.strip() or len(answer) > ANSWER_MAX_BYTES:
             return 0.0
+        # Only the task's own settings: the trainer's environment (credentials, OPENAI_API_KEY) is not passed on.
+        env = {"PATH": os.environ.get("PATH", ""), **self._task.config.verifier.env}
+        proc = await asyncio.to_thread(
+            subprocess.run, [sys.executable, "-I", "-X", "utf8", str(self._task.paths.tests_dir / "grader.py")],
+            input=answer, env=env, capture_output=True, timeout=self._task.config.verifier.timeout_sec, check=True)
+        return float(proc.stdout)
+
+    async def _verify(self) -> float:
         try:
             async with self._timed("verify"):
-                reward = await super()._verify()
+                reward = await self._grade()
         except Exception as e:  # noqa: BLE001
+            # Stays 0.0, unlike a failed start: by now the policy has had root in the sandbox and could break it on
+            # purpose, so a masked reward would let it drop the rollouts it expects to lose.
+            self._failed = True
             log_event(sandbox=self._environment_type, rollout=self._rollout_id, task=self._task.short_name,
                       op="rollout_failed", cause="verify", err=f"{type(e).__name__}: {e}"[:500])
             return 0.0
