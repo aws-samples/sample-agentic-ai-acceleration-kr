@@ -1,0 +1,6 @@
+.lab_data/
+__pycache__/
+.pytest_cache/
+.venv/
+app/build/
+app/.gradle/
