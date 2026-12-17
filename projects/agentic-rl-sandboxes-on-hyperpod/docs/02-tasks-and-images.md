@@ -112,7 +112,7 @@ TRL's Harbor integration does not pass the network policy to Harbor, so the trai
 
 All 56 tasks share one image, `harbor-rl/tasks-base` ([`tasks/image/Dockerfile`](../tasks/image/Dockerfile)).
 
-- Base: `python:3.12-slim-trixie@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f` (pinned by digest) + `ca-certificates`, `curl`, `git`
+- Base: `public.ecr.aws/docker/library/python:3.12-slim-trixie@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f` (pinned by digest) + `ca-certificates`, `curl`, `git`
 - Packages: [`requirements.txt`](../tasks/image/requirements.txt) (pinned versions of pandas, numpy, scipy, scikit-learn, statsmodels, matplotlib, seaborn, plotly, tabulate from `requirements.in`)
 - Data: `/data/<owner>__<dataset>/`
 - Directories: `/home/user/input`, `/workdir`, `/logs/verifier`
