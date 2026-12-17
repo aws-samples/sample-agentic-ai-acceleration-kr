@@ -15,10 +15,11 @@ import { callAdminTool, mcpResponse } from '@/lib/mcp-client';
 export const dynamic = 'force-dynamic';
 
 interface RouteContext {
-  params: { type: string; id: string };
+  params: Promise<{ type: string; id: string }>;
 }
 
-export async function GET(request: Request, { params }: RouteContext) {
+export async function GET(request: Request, { params: paramsPromise }: RouteContext) {
+  const params = await paramsPromise;
   return handle(async () => {
     const principal = await requireManager(request);
     const result = await callAdminTool(principal.accessToken, 'get_entity', {
@@ -29,7 +30,8 @@ export async function GET(request: Request, { params }: RouteContext) {
   });
 }
 
-export async function PUT(request: Request, { params }: RouteContext) {
+export async function PUT(request: Request, { params: paramsPromise }: RouteContext) {
+  const params = await paramsPromise;
   return handle(async () => {
     const principal = await requireManager(request);
     const body = await readJson(request);

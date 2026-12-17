@@ -14,7 +14,11 @@ import { callAdminTool, mcpResponse } from '@/lib/mcp-client';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request, { params }: { params: { type: string; id: string } }) {
+export async function POST(
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ type: string; id: string }> }
+) {
+  const params = await paramsPromise;
   return handle(async () => {
     const principal = await requireManager(request);
     const body = await readJson(request);

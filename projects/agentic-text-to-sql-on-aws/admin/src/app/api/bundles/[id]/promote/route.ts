@@ -20,7 +20,11 @@ import { upstreamError } from '@/lib/eval';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request, { params }: { params: { id: string } }) {
+export async function POST(
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ id: string }> }
+) {
+  const params = await paramsPromise;
   return handle(async () => {
     const principal = await requireManager(request);
     const bundleId = decodeURIComponent(params.id);
