@@ -187,10 +187,10 @@ def create_readonly_user(
     exists = bool(result.get("Records"))
     if exists:
         client.execute(f"ALTER USER {username} PASSWORD '{escaped_pw}'")
-        print(f"[user] '{username}' 존재 - 비밀번호 동기화(ALTER USER)")
+        print("[user] read-only 사용자 존재 - 비밀번호 동기화(ALTER USER)")
     else:
         client.execute(f"CREATE USER {username} PASSWORD '{escaped_pw}'")
-        print(f"[user] '{username}' 생성(CREATE USER)")
+        print("[user] read-only 사용자 생성(CREATE USER)")
 
     grants = [
         f"GRANT USAGE ON SCHEMA public TO {username}",
@@ -199,7 +199,7 @@ def create_readonly_user(
         f"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {username}",
     ]
     client.batch(grants)
-    print(f"[user] read-only 사용자 '{username}' SELECT-only grant 완료")
+    print("[user] read-only 사용자 SELECT-only grant 완료")
 
 
 def resolve_admin_secret_arn(workgroup: str, region: str, serverless_client=None) -> str:
@@ -246,7 +246,7 @@ def seed(
     )
     if admin_secret_arn is None:
         admin_secret_arn = resolve_admin_secret_arn(workgroup, region, serverless_client)
-        print(f"[secret] namespace 관리자 시크릿 사용: {admin_secret_arn}")
+        print("[secret] namespace 관리자 시크릿 사용")
 
     print("[gen] 결정적 샘플 데이터 생성 중...")
     dataset = generator.generate(
@@ -263,7 +263,7 @@ def seed(
     load_data(client, dataset)
 
     username, password = read_agent_ro_password(secrets_client, ro_secret_arn)
-    print(f"[secret] agent_ro 시크릿 사용: {ro_secret_arn}")
+    print("[secret] agent_ro 시크릿 사용")
     create_readonly_user(client, username, password)
 
     print("[done] Redshift seed 완료")

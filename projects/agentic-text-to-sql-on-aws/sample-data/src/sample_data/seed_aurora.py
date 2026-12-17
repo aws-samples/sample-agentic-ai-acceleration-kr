@@ -125,7 +125,7 @@ def ensure_agent_ro_secret(
         import json
 
         existing = json.loads(resp["SecretString"])
-        print(f"[secret] '{AGENT_RO_SECRET_NAME}' 재사용")
+        print("[secret] 기존 agent_ro 시크릿 재사용")
         return existing["password"]
     except secrets_client.exceptions.ResourceNotFoundException:
         pass
@@ -153,7 +153,7 @@ def ensure_agent_ro_secret(
         Description="agentic-t2sql read-only DB user (agent_ro) credentials",
         SecretString=json.dumps(secret_value),
     )
-    print(f"[secret] '{AGENT_RO_SECRET_NAME}' 생성 완료")
+    print("[secret] agent_ro 시크릿 생성 완료")
     return password
 
 
@@ -233,7 +233,7 @@ def seed(
     if agent_ro_secret_arn:
         # CDK 관리 시크릿(= SQL MCP 의 AURORA_SECRET_ARN)에서 비밀번호를 읽어 역할을 동기화.
         _, password = read_agent_ro_password(secrets_client, agent_ro_secret_arn)
-        print(f"[secret] CDK 관리 agent_ro 시크릿 사용: {agent_ro_secret_arn}")
+        print("[secret] CDK 관리 agent_ro 시크릿 사용")
     else:
         password = ensure_agent_ro_secret(
             secrets_client, region, cluster_arn, db_name, host
