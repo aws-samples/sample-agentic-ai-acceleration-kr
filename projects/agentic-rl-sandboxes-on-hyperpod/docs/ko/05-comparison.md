@@ -244,7 +244,7 @@ E2B Cloud를 쓰면 인프라 행이 "API 키 하나"로 줄어드는 대신, �
 | 비밀 | 팀 API 키는 Secrets Manager. Kubernetes Secret은 server-side apply로 써서 `last-applied` 사본 없음. 템플릿 사전 빌드는 저장소 하나만 pull할 수 있는 12시간 ECR 토큰만 E2B에 전달 | 팀 API 키 | 샌드박스용 비밀 없음. Kubernetes Secret에는 `HF_TOKEN`만(server-side apply) |
 | 네트워크 노출 | 내부 ALB, 두 VPC의 HTTPS만 허용(`peer.sh`가 0.0.0.0/0, `::/0` 규칙이 남지 않았는지 검증). 배스천 SSH 없음(SSM, 개인 키는 생성 직후 폐기) | 인터넷 | 학습 Pod는 HyperPod VPC 안의 `bedrock-agentcore` 인터페이스 엔드포인트(PrivateLink, 프라이빗 DNS)로 호출, IAM 인증 |
 | 샌드박스 이그레스 | 차단(태스크 정책, E2B가 강제) | 샌드박스 단위 설정 | 차단(인터넷 경로 없는 격리 서브넷, VPC 엔드포인트만) |
-| VPC 엔드포인트 정책 | 해당 없음 | 해당 없음 | 격리 라우트 테이블 전용 S3 게이트웨이 엔드포인트는 ECR 레이어 버킷(`prod-<region>-starport-layer-bucket`)의 `s3:GetObject`만 허용. ECR(api, dkr), Logs, `bedrock-agentcore` 인터페이스 엔드포인트는 이 계정 주체(`aws:PrincipalAccount`)만 허용해, 다른 계정 자격 증명으로 데이터를 내보내는 경로를 막음([`03b-sandbox-agentcore.md`](03b-sandbox-agentcore.md) 3.1절에서 검증) |
+| VPC 엔드포인트 정책 | 해당 없음 | 해당 없음 | 격리 라우트 테이블 전용 S3 게이트웨이 엔드포인트는 ECR 레이어 버킷(`prod-<region>-starport-layer-bucket`)의 `s3:GetObject`만 허용. ECR(api, dkr), Logs, `bedrock-agentcore` 인터페이스 엔드포인트는 이 계정 주체(`aws:PrincipalAccount`)의 이미지 pull, 로그 쓰기, 이 런타임 호출만 허용해, 이미지 push와 다른 계정 자격 증명으로 데이터를 내보내는 경로를 막음([`03b-sandbox-agentcore.md`](03b-sandbox-agentcore.md) 3.1절) |
 | 남은 이그레스 경로 | 샌드박스에서 외부 DNS 해석도 실패(`03a-sandbox-e2b.md` 3.7절) | 확인 안 함 | VPC 리졸버가 격리 서브넷에서도 공개 DNS 이름에 응답하므로 DNS 터널링은 가능. 민감 데이터라면 Route 53 Resolver DNS Firewall 필요(VPC 전체에 적용되므로 클러스터가 쓰는 이름의 허용 목록 필요). 이 가이드에서는 구성하지 않음 |
 | 학습 쪽으로 돌아오는 경로 | E2B 쪽은 ALB 서브넷만 HyperPod VPC 경로를 가지며, HyperPod 노드 보안 그룹이 자기 구성원만 받으므로 E2B 호스트에서 HyperPod 노드나 Pod로 연결 불가 | 해당 없음 | 격리 라우트 테이블에는 피어링 경로가 없음 |
 | 격리 | Firecracker microVM | Firecracker microVM | 세션별 microVM |
