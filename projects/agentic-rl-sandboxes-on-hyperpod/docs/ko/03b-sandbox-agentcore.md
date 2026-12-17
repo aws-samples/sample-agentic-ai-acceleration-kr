@@ -49,7 +49,7 @@ flowchart LR
     end
     subgraph ISO["isolated subnets usw2-az1, usw2-az2<br/>route table: local only (no NAT, no IGW)"]
       ENI["session ENIs<br/>SG: no inbound, 443 to endpoints + S3 prefix list"]
-      VPCE["interface endpoints<br/>ecr.api, ecr.dkr, logs, bedrock-agentcore<br/>private DNS, policy: this account only"]
+      VPCE["interface endpoints<br/>ecr.api, ecr.dkr, logs, bedrock-agentcore<br/>private DNS, policy: this account, listed actions only"]
     end
     S3GW["S3 gateway endpoint harbor-rl-agentcore-s3<br/>policy: ECR layer bucket GetObject only"]
     ENI --> VPCE
@@ -87,9 +87,9 @@ export AWS_REGION=us-west-2
 | 서브넷 2개 (`:34-47`) | AZ ID `usw2-az1`, `usw2-az2`, CIDR `10.192.96.0/24`, `10.192.112.0/24` | VPC 모드 서브넷은 AgentCore가 지원하는 AZ ID에 있어야 함(us-west-2: `usw2-az1`, `usw2-az2`, `usw2-az3`) [documented]. CIDR은 HyperPod VPC 기본 CIDR의 빈 범위. `AZ_IDS`, `CIDRS`로 변경 가능 |
 | 세션 보안 그룹 `harbor-rl-agentcore-sessions` (`:60-70`) | 인바운드 없음. 기본 all-allow 이그레스를 지우고 HTTPS 443을 엔드포인트 보안 그룹과 S3 관리형 프리픽스 목록(`com.amazonaws.us-west-2.s3`)으로만 허용 | ECR 이미지 레이어는 S3에서 오므로 S3 게이트웨이 엔드포인트로 가는 443이 필요. 게이트웨이 엔드포인트는 IP가 아니라 프리픽스 목록으로 지정됨 |
 | 엔드포인트 보안 그룹 `harbor-rl-agentcore-endpoints` (`:71-79`) | HTTPS 443을 세션 보안 그룹과 VPC의 모든 CIDR에서 허용 | 인터페이스 엔드포인트의 프라이빗 DNS는 VPC 전체에 적용되므로 HyperPod 노드와 Pod의 ECR pull, 로그 전송도 이 엔드포인트로 감 |
-| 인터페이스 엔드포인트 (`:108-122`) | `ecr.api`, `ecr.dkr`, `logs`, 프라이빗 DNS 활성. 엔드포인트 정책은 이 계정의 주체(`aws:PrincipalAccount`)만 허용 | 인터넷 없는 VPC 모드에서 필요 [documented]. 정책은 세션 코드가 다른 계정의 자격 증명으로 이 엔드포인트를 통해 데이터를 내보내지 못하게 함 |
-| AgentCore 데이터 플레인 인터페이스 엔드포인트 (`:123-125`) | `bedrock-agentcore`(서비스 이름 `com.amazonaws.us-west-2.bedrock-agentcore`), 프라이빗 DNS 활성, 같은 이 계정 전용 정책 | 세션이 아니라 학습 Pod용. 프라이빗 DNS가 VPC 전체에 적용되므로 HyperPod 노드의 Pod가 `InvokeAgentRuntime`, `InvokeAgentRuntimeCommand`, `StopRuntimeSession`을 PrivateLink로 호출(엔드포인트 보안 그룹이 VPC CIDR의 443을 허용) |
-| S3 게이트웨이 엔드포인트 `harbor-rl-agentcore-s3` (`:91-106`) | 격리 라우트 테이블 전용. 정책은 `arn:aws:s3:::prod-<region>-starport-layer-bucket/*`의 `s3:GetObject`만 허용 | 인터넷 없는 VPC 모드에서 필요 [documented]. ECR 이미지 레이어 버킷만 열어 두는 최소 권한은 AgentCore 개발자 가이드의 "Minimum S3 bucket permissions for container agents"를 따름 |
+| 인터페이스 엔드포인트 (`:128-142`) | `ecr.api`, `ecr.dkr`, `logs`, 프라이빗 DNS 활성. 엔드포인트 정책은 이 계정의 주체(`aws:PrincipalAccount`)에게 ECR은 이미지 pull만, Logs는 이 런타임과 HyperPod 클러스터의 로그 그룹 쓰기만 허용(3.1절) | 인터넷 없는 VPC 모드에서 필요 [documented]. 정책은 세션 코드가 다른 계정의 자격 증명으로 이 엔드포인트를 통해 데이터를 내보내지 못하게 함 |
+| AgentCore 데이터 플레인 인터페이스 엔드포인트 (`:143-145`) | `bedrock-agentcore`(서비스 이름 `com.amazonaws.us-west-2.bedrock-agentcore`), 프라이빗 DNS 활성, 같은 이 계정 전용 정책 | 세션이 아니라 학습 Pod용. 프라이빗 DNS가 VPC 전체에 적용되므로 HyperPod 노드의 Pod가 `InvokeAgentRuntime`, `InvokeAgentRuntimeCommand`, `StopRuntimeSession`을 PrivateLink로 호출(엔드포인트 보안 그룹이 VPC CIDR의 443을 허용) |
+| S3 게이트웨이 엔드포인트 `harbor-rl-agentcore-s3` (`:111-126`) | 격리 라우트 테이블 전용. 정책은 `arn:aws:s3:::prod-<region>-starport-layer-bucket/*`의 `s3:GetObject`만 허용 | 인터넷 없는 VPC 모드에서 필요 [documented]. ECR 이미지 레이어 버킷만 열어 두는 최소 권한은 AgentCore 개발자 가이드의 "Minimum S3 bucket permissions for container agents"를 따름 |
 
 세션 보안 그룹에 S3 프리픽스 목록 이그레스가 없으면 이미지 레이어를 받을 수 없어 런타임 생성이나 갱신이 `UPDATE_FAILED`(사유 "internal error")로 끝납니다.
 
@@ -100,9 +100,11 @@ export AWS_REGION=us-west-2
 | 엔드포인트 | 정책 | 범위 |
 |---|---|---|
 | S3 게이트웨이 `harbor-rl-agentcore-s3` | `s3:GetObject` on `arn:aws:s3:::prod-<region>-starport-layer-bucket/*`만 | 격리 라우트 테이블에만 연결. `network.sh`는 VPC 안의 다른 S3 게이트웨이 엔드포인트에서 격리 라우트 테이블을 떼어 냅니다. 다른 라우트 테이블(HyperPod 노드 서브넷 등)은 VPC에 원래 있던 S3 엔드포인트를 그대로 씁니다 |
-| `ecr.api`, `ecr.dkr`, `logs`, `bedrock-agentcore` 인터페이스 | `aws:PrincipalAccount`가 이 계정인 주체만 | 프라이빗 DNS가 VPC 전체에 적용되므로 HyperPod 노드와 Pod도 이 엔드포인트를 씁니다. 이들은 이 계정의 역할로 호출하므로 영향이 없습니다 |
+| `ecr.api`, `ecr.dkr`, `logs`, `bedrock-agentcore` 인터페이스 | `aws:PrincipalAccount`가 이 계정인 주체의 다음 작업만. ECR: `GetAuthorizationToken`, `BatchCheckLayerAvailability`, `BatchGetImage`, `GetDownloadUrlForLayer`(push 불가). Logs: `/aws/bedrock-agentcore/runtimes/<RUNTIME_NAME>-*`와 `/aws/sagemaker/Clusters/*`의 생성, 조회, 쓰기와 `DescribeLogGroups`. AgentCore: `runtime/<RUNTIME_NAME>-*`의 `InvokeAgentRuntime`, `InvokeAgentRuntimeCommand`, `StopRuntimeSession` | 프라이빗 DNS가 VPC 전체에 적용되므로 HyperPod 노드와 Pod도 이 엔드포인트를 씁니다. 노드가 EKS와 HyperPod 애드온 이미지를 AWS 소유 레지스트리에서 받으므로 ECR은 저장소 하나로 제한하지 않습니다. VPC 안의 다른 워크로드가 이미지를 push하거나 다른 로그 그룹에 쓴다면 정책에 추가해야 합니다 |
 
-검증(2026-10-07): AgentCore 세션에서 엔드포인트를 통해 다른 S3 버킷의 객체를 읽으면 HTTP 403으로 거부되고, oracle 검증(9.1절)은 그대로 통과하며, 이미지 pull도 정상입니다.
+검증(2026-10-07, 위 S3 정책과 주체 계정만 제한한 인터페이스 엔드포인트 정책 기준): AgentCore 세션에서 엔드포인트를 통해 다른 S3 버킷의 객체를 읽으면 HTTP 403으로 거부되고, oracle 검증(9.1절)은 그대로 통과하며, 이미지 pull도 정상입니다.
+
+검증(2026-12-17, 위 인터페이스 엔드포인트 정책 기준): 런타임을 갱신하면 ECR 엔드포인트를 통해 이미지를 받고, oracle 검증은 56/56 통과합니다. 세션 안에서 실행 역할로 이미지 업로드(`ecr:InitiateLayerUpload`)나 다른 로그 그룹의 로그 스트림 조회를 시도하면 `no VPC endpoint policy allows` 오류로 거부됩니다. 학습 Pod가 `bedrock-agentcore` 엔드포인트로 호출하는 경로는 이 정책으로 다시 실행하지 않았습니다.
 
 **남은 위험: DNS.** 격리 서브넷에서도 VPC 리졸버(Route 53 Resolver)는 공개 DNS 이름에 응답합니다. 9.1절의 이그레스 확인에서 `curl`이 DNS 해석이 아니라 연결 단계에서 실패하는 것도 이 때문입니다. 따라서 DNS 질의에 데이터를 실어 내보내는 DNS 터널링은 막혀 있지 않습니다. 태스크가 민감한 데이터를 다룬다면 VPC에 Route 53 Resolver DNS Firewall을 붙여 막으세요. DNS Firewall은 VPC 전체에 적용되므로, 클러스터가 쓰는 이름(ECR, S3, STS, EKS, Hugging Face, E2B 도메인 등)의 허용 목록이 필요합니다. 이 가이드에서는 구성하지 않습니다.
 
@@ -133,7 +135,7 @@ shim([`agentcore/shim/main.go`](../../agentcore/shim/main.go))의 계약:
 ```dockerfile
 # agentcore/image/Dockerfile:3-14
 ARG BASE_IMAGE
-FROM --platform=linux/arm64 golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS shim
+FROM --platform=linux/arm64 public.ecr.aws/docker/library/golang:1.25-bookworm@sha256:3b4a11519ad929d1e1d261a12cff056f0c85b735253d7d861346b9c6f8b36437 AS shim
 WORKDIR /src
 COPY shim/main.go .
 RUN go mod init agentcore-shim && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /agentcore-shim .
@@ -484,7 +486,7 @@ kubectl -n harbor-rl logs -f job/egress-agentcore
 | `create-agent-runtime`이 `--platform-version`을 모름 | 구버전 AWS CLI | AWS CLI 2.36.46 이상 또는 boto3 1.43.95 이상 |
 | 런타임은 READY인데 세션 생성 실패 | V2는 120초 안에 `/ping`이 healthy여야 함. amd64 이미지이거나 ENTRYPOINT가 8080을 열지 않음 | arm64 이미지인지 확인(`finch image inspect`, Docker는 `docker image inspect`), 로그 그룹 `/aws/bedrock-agentcore/runtimes/<RUNTIME_ID>-DEFAULT` 확인 |
 | 세션에서 다른 S3 버킷 접근이 403 | 의도된 동작. 격리 라우트 테이블의 S3 게이트웨이 엔드포인트 정책이 ECR 레이어 버킷의 `s3:GetObject`만 허용 | 태스크 데이터는 이미지에 넣거나 shim으로 업로드. S3가 꼭 필요하면 엔드포인트 정책에 해당 버킷을 명시적으로 추가 |
-| 다른 계정 자격 증명으로 ECR, Logs, AgentCore 데이터 플레인 호출이 VPC 안에서 `AccessDenied` | 인터페이스 엔드포인트 정책이 이 계정 주체만 허용하고, 프라이빗 DNS가 VPC 전체에 적용됨 | 의도된 동작. 교차 계정 접근이 필요하면 엔드포인트 정책에 그 계정을 추가 |
+| ECR, Logs, AgentCore 데이터 플레인 호출이 VPC 안에서 `AccessDenied` | 인터페이스 엔드포인트 정책이 이 계정 주체와 3.1절의 작업, 리소스만 허용하고, 프라이빗 DNS가 VPC 전체에 적용됨 | 의도된 동작. VPC 안의 다른 워크로드에 더 필요한 것(이미지 push, 다른 로그 그룹, 다른 런타임, 다른 계정)이 있으면 `network.sh`의 정책에 추가하고 다시 실행 |
 | `download_dir`가 `... exceeds limits`로 실패 | 세션 쪽 디렉터리가 항목 100,000개 또는 1 GiB를 넘음 | 필요한 파일만 내려받거나 결과를 줄임. 한도는 `environment.py`의 `MAX_DOWNLOAD_*` |
 | 파일 하나의 전송이 413(`file larger than the response limit`)이나 API 오류로 실패 | 96 MiB(`maxUploadBytes`)를 넘는 파일은 shim이 413으로 거부. 약 75 MB와 96 MiB 사이의 파일은 base64 인코딩 후 `InvokeAgentRuntime` 페이로드 한도(100,000,000바이트)를 넘어 API에서 실패 | 세션 안에서 압축하거나 나눠서 전송(파일 하나당 원본 약 75 MB 이하) |
 | 런타임 이름을 바꾼 뒤 세션 로그가 CloudWatch에 안 남음 | 실행 역할의 로그 권한이 `/aws/bedrock-agentcore/runtimes/${RUNTIME_NAME}-*`로 범위 제한됨 | 같은 `RUNTIME_NAME`으로 `deploy_runtime.sh`를 다시 실행해 정책을 갱신 |

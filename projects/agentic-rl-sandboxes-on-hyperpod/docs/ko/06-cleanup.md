@@ -218,7 +218,7 @@ aws iam delete-role --role-name harbor-rl-agentcore-exec
 
 ### 3.2 격리 네트워크 (`agentcore/network.sh`가 만든 리소스)
 
-`network.sh`는 HyperPod VPC 안에 서브넷 2개, 로컬 경로만 있는 라우팅 테이블, 보안 그룹 2개, 인터페이스 엔드포인트 4개(ecr.api, ecr.dkr, logs, 그리고 학습 Pod가 AgentCore 데이터 플레인을 PrivateLink로 호출하는 bedrock-agentcore. 모두 프라이빗 DNS, 정책: 이 계정 주체만)와 격리 라우팅 테이블 전용 S3 게이트웨이 엔드포인트 `harbor-rl-agentcore-s3`(정책: ECR 레이어 버킷의 `s3:GetObject`만)를 만듭니다. `bedrock-agentcore` 엔드포인트를 지우면 VPC 안의 AgentCore 호출은 다시 퍼블릭 엔드포인트로 가므로, 1절에서 AgentCore Job을 모두 멈춘 뒤에 지웁니다. HyperPod 스택의 S3 게이트웨이 엔드포인트는 HyperPod 스택 소유이며 격리 라우팅 테이블이 연결되지 않으므로 그대로 둡니다. 인터페이스 엔드포인트가 `network.sh` 실행 전부터 VPC에 있었다면 `network.sh`가 그 정책을 이 계정 전용으로 바꿉니다. 그런 엔드포인트는 삭제 대상(이름 태그 `harbor-rl-agentcore-*`)이 아니므로, 원래 정책으로 되돌리려면 `aws ec2 modify-vpc-endpoint --vpc-endpoint-id <id> --reset-policy --region $AWS_REGION`을 실행합니다.
+`network.sh`는 HyperPod VPC 안에 서브넷 2개, 로컬 경로만 있는 라우팅 테이블, 보안 그룹 2개, 인터페이스 엔드포인트 4개(ecr.api, ecr.dkr, logs, 그리고 학습 Pod가 AgentCore 데이터 플레인을 PrivateLink로 호출하는 bedrock-agentcore. 모두 프라이빗 DNS, 정책: 이 계정 주체의 `03b-sandbox-agentcore.md` 3.1절 작업만)와 격리 라우팅 테이블 전용 S3 게이트웨이 엔드포인트 `harbor-rl-agentcore-s3`(정책: ECR 레이어 버킷의 `s3:GetObject`만)를 만듭니다. `bedrock-agentcore` 엔드포인트를 지우면 VPC 안의 AgentCore 호출은 다시 퍼블릭 엔드포인트로 가므로, 1절에서 AgentCore Job을 모두 멈춘 뒤에 지웁니다. HyperPod 스택의 S3 게이트웨이 엔드포인트는 HyperPod 스택 소유이며 격리 라우팅 테이블이 연결되지 않으므로 그대로 둡니다. 인터페이스 엔드포인트가 `network.sh` 실행 전부터 VPC에 있었다면 `network.sh`가 그 정책을 이 계정 전용으로 바꿉니다. 그런 엔드포인트는 삭제 대상(이름 태그 `harbor-rl-agentcore-*`)이 아니므로, 원래 정책으로 되돌리려면 `aws ec2 modify-vpc-endpoint --vpc-endpoint-id <id> --reset-policy --region $AWS_REGION`을 실행합니다.
 
 ```bash
 NAME=harbor-rl-agentcore

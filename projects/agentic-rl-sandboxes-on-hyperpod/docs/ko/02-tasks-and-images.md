@@ -112,7 +112,7 @@ TRL의 Harbor 통합은 네트워크 정책을 Harbor에 넘기지 않으므로,
 
 56개 태스크가 이미지 하나 `harbor-rl/tasks-base`를 공유합니다([`tasks/image/Dockerfile`](../../tasks/image/Dockerfile)).
 
-- 베이스: `python:3.12-slim-trixie@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f`(다이제스트 고정, 멀티 아키텍처 인덱스) + `ca-certificates`, `curl`, `git`
+- 베이스: `public.ecr.aws/docker/library/python:3.12-slim-trixie@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f`(다이제스트 고정, 멀티 아키텍처 인덱스) + `ca-certificates`, `curl`, `git`
 - 패키지: [`requirements.txt`](../../tasks/image/requirements.txt)(`requirements.in`의 pandas, numpy, scipy, scikit-learn, statsmodels, matplotlib, seaborn, plotly, tabulate를 버전 고정)
 - 데이터: `/data/<owner>__<dataset>/`
 - 디렉터리: `/home/user/input`, `/workdir`, `/logs/verifier`

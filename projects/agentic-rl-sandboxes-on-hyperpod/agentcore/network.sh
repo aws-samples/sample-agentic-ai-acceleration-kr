@@ -82,11 +82,31 @@ done
 #   * S3: a gateway endpoint of its own on the isolated route table, allowing only the regional ECR layer bucket
 #     (AgentCore devguide, "Minimum S3 bucket permissions for container agents"). The VPC's other S3 endpoint stays
 #     on the other route tables.
-#   * ECR and Logs: only principals of this account (blocks pushing data out with someone else's credentials).
-#     Their private DNS covers the whole VPC, so nodes and pods use them too; they use this account's roles.
+#   * Interface endpoints: only principals of this account (blocks pushing data out with someone else's credentials),
+#     and only the actions below. Their private DNS covers the whole VPC, so nodes and pods use them too, and the
+#     policies must also allow what those need:
+#       - ECR: pull only, no push. The resource stays "*" because GetAuthorizationToken has no resource level and the
+#         nodes pull EKS and HyperPod add-on images from AWS-owned registries whose account ids differ by Region.
+#       - Logs: write and describe, only the log groups of this runtime and of the HyperPod clusters. Add your own
+#         log groups here if other workloads in the VPC (for example Container Insights) write logs.
+#       - AgentCore data plane: the three calls the harness makes, only on this runtime.
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 S3_POLICY="{\"Statement\":[{\"Sid\":\"EcrLayersOnly\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::prod-${AWS_REGION}-starport-layer-bucket/*\"}]}"
-OWN_ACCOUNT_POLICY="{\"Statement\":[{\"Sid\":\"OwnAccountOnly\",\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"*\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":\"${ACCOUNT_ID}\"}}}]}"
+RUNTIME_NAME="${RUNTIME_NAME:-harbor_rl_tasks}"  # same default as deploy_runtime.sh
+allow() {  # actions resources (JSON arrays); principals of this account only
+  echo "{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":$1,\"Resource\":$2,\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":\"${ACCOUNT_ID}\"}}}"
+}
+LOGS_ARN="arn:aws:logs:${AWS_REGION}:${ACCOUNT_ID}:log-group"
+RUNTIME_LOGS="${LOGS_ARN}:/aws/bedrock-agentcore/runtimes/${RUNTIME_NAME}-*"
+CLUSTER_LOGS="${LOGS_ARN}:/aws/sagemaker/Clusters/*"
+ECR_POLICY="{\"Statement\":[$(allow \
+  '["ecr:GetAuthorizationToken","ecr:BatchCheckLayerAvailability","ecr:BatchGetImage","ecr:GetDownloadUrlForLayer"]' '["*"]')]}"
+LOGS_POLICY="{\"Statement\":[$(allow \
+  '["logs:CreateLogGroup","logs:CreateLogStream","logs:DescribeLogStreams","logs:PutLogEvents"]' \
+  "[\"${RUNTIME_LOGS}\",\"${CLUSTER_LOGS}\"]"),$(allow '["logs:DescribeLogGroups"]' "[\"${LOGS_ARN}:*\"]")]}"
+AGENTCORE_POLICY="{\"Statement\":[$(allow \
+  '["bedrock-agentcore:InvokeAgentRuntime","bedrock-agentcore:InvokeAgentRuntimeCommand","bedrock-agentcore:StopRuntimeSession"]' \
+  "[\"arn:aws:bedrock-agentcore:${AWS_REGION}:${ACCOUNT_ID}:runtime/${RUNTIME_NAME}-*\"]")]}"
 
 # S3: detach the isolated route table from any other S3 gateway endpoint, then attach the restricted one.
 S3_SVC="com.amazonaws.${AWS_REGION}.s3"
@@ -105,24 +125,24 @@ else
   ec2 modify-vpc-endpoint --vpc-endpoint-id "$S3_EP" --policy-document "$S3_POLICY" >/dev/null
 fi
 
-interface_endpoint() {  # service
+interface_endpoint() {  # service policy
   local svc="com.amazonaws.${AWS_REGION}.$1" id
   id="$(ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=$VPC" "Name=service-name,Values=$svc" \
     --query 'VpcEndpoints[0].VpcEndpointId' --output text)"
   if [ "$id" = "None" ]; then
     ec2 create-vpc-endpoint --vpc-id "$VPC" --vpc-endpoint-type Interface --service-name "$svc" \
       --subnet-ids "${SUBNETS[@]}" --security-group-ids "$ENDPOINT_SG" --private-dns-enabled \
-      --policy-document "$OWN_ACCOUNT_POLICY" --tag-specifications "$(TAG_SPEC vpc-endpoint "${NAME}-$1")" >/dev/null
+      --policy-document "$2" --tag-specifications "$(TAG_SPEC vpc-endpoint "${NAME}-$1")" >/dev/null
   else
-    ec2 modify-vpc-endpoint --vpc-endpoint-id "$id" --policy-document "$OWN_ACCOUNT_POLICY" >/dev/null
+    ec2 modify-vpc-endpoint --vpc-endpoint-id "$id" --policy-document "$2" >/dev/null
   fi
 }
-interface_endpoint ecr.api
-interface_endpoint ecr.dkr
-interface_endpoint logs
+interface_endpoint ecr.api "$ECR_POLICY"
+interface_endpoint ecr.dkr "$ECR_POLICY"
+interface_endpoint logs "$LOGS_POLICY"
 # AgentCore data plane (InvokeAgentRuntime, InvokeAgentRuntimeCommand, StopRuntimeSession): with private DNS, the
 # trainer pods reach AgentCore over PrivateLink instead of the public endpoint, like they reach the internal E2B ALB.
-interface_endpoint bedrock-agentcore
+interface_endpoint bedrock-agentcore "$AGENTCORE_POLICY"
 
 # Residual path: the VPC resolver still answers public DNS names from these subnets (DNS tunneling). Close it with
 # Route 53 Resolver DNS Firewall on the VPC if the tasks handle sensitive data (see docs/03b-sandbox-agentcore.md).
