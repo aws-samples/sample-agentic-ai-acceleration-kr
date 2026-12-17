@@ -104,6 +104,8 @@ Code inside a session can reach these endpoints, so the endpoint policies limit 
 
 Verification (2026-10-07, with the S3 policy above and interface endpoint policies that limited only the principal account): reading an object from another S3 bucket inside an AgentCore session through the endpoint fails with HTTP 403, image pulls work, and the oracle validation (section 9.1) still passes 56/56.
 
+Verification (2026-12-17, with the interface endpoint policies above): a runtime update pulls the image through the ECR endpoints, and the oracle validation passes 56/56. Inside a session, with the execution role, an image upload (`ecr:InitiateLayerUpload`) and reading the log streams of another log group fail with `no VPC endpoint policy allows`. Calls from trainer Pods through the `bedrock-agentcore` endpoint were not rerun with this policy.
+
 **Residual risk: DNS.** The isolated route table has no internet route, but the VPC resolver (`AmazonProvidedDNS`) still answers queries for public names from these subnets. This is also why, in the egress check of section 9.1, `curl` fails at the connection stage rather than at DNS resolution. Session code can therefore encode data into DNS queries (DNS tunneling). If tasks handle sensitive data, add Route 53 Resolver DNS Firewall to the VPC. It applies to the whole VPC, so it needs an allow list for the names the cluster uses (ECR, S3, STS, EKS, Hugging Face, the E2B domain, and so on). This guide does not configure it.
 
 ## 4. Service contract and shim

@@ -104,6 +104,8 @@ export AWS_REGION=us-west-2
 
 검증(2026-10-07, 위 S3 정책과 주체 계정만 제한한 인터페이스 엔드포인트 정책 기준): AgentCore 세션에서 엔드포인트를 통해 다른 S3 버킷의 객체를 읽으면 HTTP 403으로 거부되고, oracle 검증(9.1절)은 그대로 통과하며, 이미지 pull도 정상입니다.
 
+검증(2026-12-17, 위 인터페이스 엔드포인트 정책 기준): 런타임을 갱신하면 ECR 엔드포인트를 통해 이미지를 받고, oracle 검증은 56/56 통과합니다. 세션 안에서 실행 역할로 이미지 업로드(`ecr:InitiateLayerUpload`)나 다른 로그 그룹의 로그 스트림 조회를 시도하면 `no VPC endpoint policy allows` 오류로 거부됩니다. 학습 Pod가 `bedrock-agentcore` 엔드포인트로 호출하는 경로는 이 정책으로 다시 실행하지 않았습니다.
+
 **남은 위험: DNS.** 격리 서브넷에서도 VPC 리졸버(Route 53 Resolver)는 공개 DNS 이름에 응답합니다. 9.1절의 이그레스 확인에서 `curl`이 DNS 해석이 아니라 연결 단계에서 실패하는 것도 이 때문입니다. 따라서 DNS 질의에 데이터를 실어 내보내는 DNS 터널링은 막혀 있지 않습니다. 태스크가 민감한 데이터를 다룬다면 VPC에 Route 53 Resolver DNS Firewall을 붙여 막으세요. DNS Firewall은 VPC 전체에 적용되므로, 클러스터가 쓰는 이름(ECR, S3, STS, EKS, Hugging Face, E2B 도메인 등)의 허용 목록이 필요합니다. 이 가이드에서는 구성하지 않습니다.
 
 ## 4. 서비스 계약과 shim
