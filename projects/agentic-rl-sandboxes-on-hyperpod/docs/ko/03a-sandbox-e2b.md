@@ -200,7 +200,7 @@ kubectl -n harbor-rl logs -f job/egress-e2b
 # expect: "network policy: no-network", the https, pypi and s3 checks fail, "egress blocked: True | data readable: True"
 ```
 
-스크립트는 네트워크 확인 세 가지(`https`, `pypi`, `s3`)와 데이터 읽기 확인을 실행합니다. E2B에서는 세 확인 모두 DNS 해석 단계에서 실패합니다(`curl`은 `Resolving timed out`). 하네스가 태스크의 `network_mode = "no-network"`를 Harbor에 넘기고, Harbor E2B 환경이 이를 `allow_internet_access=False`로 바꿔 샌드박스를 만들기 때문입니다(6절).
+[`bench/egress_check.py`](../bench/egress_check.py)는 curl로 example.com, PyPI, 다른 계정 S3 버킷의 공개 객체에 연결을 시도하고 태스크 데이터도 확인합니다. 네트워크 검사 결과가 불확실하면 학습을 중단합니다. E2B 실측에서는 세 요청 모두 DNS 해석 단계에서 시간 초과가 발생했습니다(curl의 `Resolving timed out`). 하네스가 태스크의 `network_mode = "no-network"`를 Harbor에 넘기면 Harbor는 E2B 샌드박스를 생성할 때 `allow_internet_access=False`를 설정합니다(6절).
 
 ### 3.8 템플릿 사전 빌드
 

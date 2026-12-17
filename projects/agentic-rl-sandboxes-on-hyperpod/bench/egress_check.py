@@ -8,20 +8,25 @@ data is readable. Uses training.harness.TimedBashEnv, so the sandbox is created 
 import argparse
 import asyncio
 import glob
+import re
 
 from training.harness import TimedBashEnv
 
 SANDBOXES = {"e2b": "e2b", "agentcore": "harbor_agentcore.environment:AgentCoreEnvironment"}
-CHECKS = [
-    ("https", "curl -sS -m 8 -o /dev/null -w '%{http_code}' https://example.com; echo \" rc=$?\""),
-    ("pypi", "python3 -c \"import urllib.request as u; print(u.urlopen('https://pypi.org', timeout=8).status)\" "
-             "2>&1 | tail -1"),
-    # A public object in another account's bucket: reachable through an S3 gateway endpoint with a permissive policy,
-    # blocked by the restricted endpoint policy on the AgentCore isolated subnets (expect 403 or a failure).
-    ("s3", "curl -sS -m 8 -o /dev/null -w '%{http_code}' -r 0-10 "
-           "https://s3.us-west-2.amazonaws.com/aws-codedeploy-us-west-2/latest/install; echo \" rc=$?\""),
-    ("data", "ls /home/user/input | head -2"),
+NETWORK_TARGETS = [
+    ("https", "https://example.com"),
+    ("pypi", "https://pypi.org"),
+    ("s3", "https://s3.us-west-2.amazonaws.com/aws-codedeploy-us-west-2/latest/install"),
 ]
+
+
+def egress_blocked(target: str, return_code: int, output: str) -> bool:
+    # curl reports 000 with zero connect time on DNS failure, connect failure or a pre-connect timeout.
+    # A timeout after TCP connected, a missing curl result, or a sandbox command failure is inconclusive.
+    if return_code in (6, 7, 28):
+        return output == "000 0.000000"
+    # The isolated AgentCore subnet can reach S3 through an endpoint that denies this public object.
+    return target == "s3" and return_code == 0 and re.fullmatch(r"403 \d+\.\d{6}", output) is not None
 
 
 async def main(sandbox: str) -> int:
@@ -32,17 +37,24 @@ async def main(sandbox: str) -> int:
         return 1
     try:
         print("network policy:", env._env.network_policy.network_mode.value)
-        out = {}
-        for name, cmd in CHECKS:
-            r = await env._env.exec(cmd, timeout_sec=30)
-            out[name] = ((r.stdout or "") + (r.stderr or "")).strip()
-            print(f"{name:6s} -> {out[name][:160]}")
+        blocked = True
+        for name, url in NETWORK_TARGETS:
+            cmd = f"curl -q -sS -m 8 -r 0-10 -o /dev/null -w '%{{http_code}} %{{time_connect}}' {url}"
+            result = await env._env.exec(cmd, timeout_sec=30)
+            output = (result.stdout or "").strip()
+            print(f"{name:6s} -> rc={result.return_code} {output} {(result.stderr or '')[:160]}")
+            if not egress_blocked(name, result.return_code, output):
+                blocked = False
+
+        result = await env._env.exec(
+            "find -L /home/user/input -maxdepth 1 -type f -readable -print -quit", timeout_sec=30
+        )
+        data_readable = result.return_code == 0 and bool((result.stdout or "").strip())
+        print(f"data   -> rc={result.return_code} {(result.stdout or result.stderr or '')[:160]}")
     finally:
         await env._stop()
-    s3_open = out["s3"].startswith(("200", "206"))
-    blocked = " rc=0" not in out["https"] and not out["pypi"].strip().isdigit() and not s3_open
-    print("egress blocked:", blocked, "| data readable:", bool(out["data"]))
-    return 0 if blocked and out["data"] else 1
+    print("egress blocked:", blocked, "| data readable:", data_readable)
+    return 0 if blocked and data_readable else 1
 
 
 if __name__ == "__main__":

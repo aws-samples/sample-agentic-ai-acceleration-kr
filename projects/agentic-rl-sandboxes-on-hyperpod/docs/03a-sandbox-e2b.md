@@ -199,7 +199,7 @@ kubectl -n harbor-rl logs -f job/egress-e2b
 # expect: "network policy: no-network", the https, pypi and s3 checks fail, "egress blocked: True | data readable: True"
 ```
 
-[`bench/egress_check.py`](../bench/egress_check.py) runs three network checks (`https`: `curl https://example.com`, `pypi`: Python `urlopen('https://pypi.org')`, `s3`: a public object in another account's S3 bucket) and one data check. On E2B, all three network checks fail at the DNS resolution stage (`curl` reports `Resolving timed out`). This is because the harness passes the task's `network_mode = "no-network"` to Harbor, and the Harbor E2B environment translates it into `allow_internet_access=False` when creating the sandbox (section 6).
+[`bench/egress_check.py`](../bench/egress_check.py) uses curl to check example.com, PyPI, and a public object in another account's S3 bucket. It also checks the task data. An inconclusive network probe stops training. In the measured E2B run, all three network checks failed during DNS resolution (curl reported `Resolving timed out`). The harness passes the task's `network_mode = "no-network"` to Harbor, which sets `allow_internet_access=False` when creating the E2B sandbox (section 6).
 
 ### 3.8 Template prebuild
 
