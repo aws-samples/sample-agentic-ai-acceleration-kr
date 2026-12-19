@@ -185,6 +185,28 @@ def _check_tools(tools: List[str]) -> None:
             f"{', '.join(conditioned)} 은 인자 조건이 붙은 정책으로만 허용되는 툴이라 팀 정책에 넣을 수 없습니다."))
 
 
+MIN_TOOL_REASON = 10
+
+
+def _check_tool_reasons(allowed_tools: List[str], reasons: Dict[str, str], already: List[str]) -> None:
+    """A write tool joining the list needs a reason of at least MIN_TOOL_REASON
+    characters; any reason sent for a tool that stays on the list must be that long.
+    A write tool already on the list without one is not refused here."""
+    write = _tool_attributes().write_tools()
+    for tool in allowed_tools:
+        text = (reasons.get(tool) or "").strip()
+        new_write = tool in write and tool not in already
+        if (new_write or tool in reasons) and len(text) < MIN_TOOL_REASON:
+            raise HTTPException(status_code=400, detail=f"쓰기 툴 {tool} 에는 사유({MIN_TOOL_REASON}자 이상)가 필요합니다")
+
+
+def _audit_tool_reasons(user: AuthUser, team: str, before: Dict[str, Any], after: Dict[str, Any]) -> None:
+    for tool, reason in after.items():
+        if tool not in before or before[tool].reason != reason.reason:
+            _audit().record(user, "team.tool_reason", team, before={tool: before[tool].reason} if tool in before else None,
+                            after={tool: reason.reason})
+
+
 def _check_limit(usd: Optional[float]) -> None:
     """A cost limit that is set is a positive amount; None means "no limit".
 
@@ -308,6 +330,7 @@ def create_team(body: TeamCreate, user: AuthUser = Depends(require_admin)) -> Te
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _check_tools(body.allowed_tools)
+    _check_tool_reasons(body.allowed_tools, body.tool_reasons, [])
     _check_limit(body.daily_cost_limit_usd)
     try:
         team = _teams().create(body, by=_actor(user))
@@ -316,6 +339,7 @@ def create_team(body: TeamCreate, user: AuthUser = Depends(require_admin)) -> Te
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     _audit().record(user, "team.create", team.name, after=body.model_dump())
+    _audit_tool_reasons(user, team.name, {}, team.tool_reasons)
     _run_in_background(lambda: _provision_now(team.name, user))
     return _teams().get(team.name) or team
 
@@ -363,11 +387,16 @@ def update_team(name: str, body: TeamConfigUpdate, user: AuthUser = Depends(requ
         raise HTTPException(status_code=409, detail="프로비저닝 중인 팀은 끝난 뒤 수정할 수 있습니다.")
     if body.allowed_tools is not None:
         _check_tools(body.allowed_tools)
+    if body.allowed_tools is not None or body.tool_reasons:
+        _check_tool_reasons(before.allowed_tools if body.allowed_tools is None else body.allowed_tools,
+                            body.tool_reasons or {}, before.allowed_tools)
     _check_limit(body.daily_cost_limit_usd)
     try:
         merged = svc.put(name, body, by=_actor(user))
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    # Before the policy is re-applied: a failed apply still leaves the reasons stored.
+    _audit_tool_reasons(user, name, before.tool_reasons, merged.tool_reasons)
     # An "error" team is re-applied too: skipping it answered 200 and wrote an
     # audit entry while the Cedar policy still granted what the edit removed.
     if merged.managed_by == "platform" and merged.status in ("ready", "error") and _provisioner().enabled:

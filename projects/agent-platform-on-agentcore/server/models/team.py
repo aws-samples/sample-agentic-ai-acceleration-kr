@@ -4,7 +4,7 @@ A platform team's execution role is what services/team_provisioner.py created
 for it; a row written from outside the server carries its own.
 """
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from pydantic import BaseModel
 
@@ -55,6 +55,12 @@ def cedar_actions(allowed_tools: List[str]) -> List[str]:
     return [t for t in allowed_tools if t and not is_tool_pattern(t)]
 
 
+def reasoned_tools(team: "TeamConfig", write_tools: Set[str]) -> List[str]:
+    """The gateway tools the team may use: every read tool in its list, and a
+    write tool only once the team has recorded why it needs it."""
+    return [t for t in cedar_actions(team.allowed_tools) if t not in write_tools or t in team.tool_reasons]
+
+
 def harness_allowed_tools(allowed_tools: List[str]) -> List[str]:
     """The list as harness `allowedTools` patterns: patterns pass through, a
     gateway name `<target>___<tool>` becomes `@*/<target>___<tool>`. Order kept,
@@ -68,6 +74,13 @@ def harness_allowed_tools(allowed_tools: List[str]) -> List[str]:
         if entry not in out:
             out.append(entry)
     return out
+
+
+class ToolReason(BaseModel):
+    """Why a team needs a write tool; `by` and `at` are filled by the server."""
+    reason: str
+    by: str = ""
+    at: str = ""
 
 
 class TeamConfig(BaseModel):
@@ -84,6 +97,8 @@ class TeamConfig(BaseModel):
     # names (`<target>___<tool>`) reach the Cedar policy and, rewritten to
     # `@*/<target>___<tool>`, the harness.
     allowed_tools: List[str] = []
+    # Tool name -> why the team has it. Required for a write tool when it is added.
+    tool_reasons: Dict[str, ToolReason] = {}
     # The line an admin watches. Display only; nothing is refused at it.
     daily_cost_alert_usd: Optional[float] = None
     # The line nobody crosses: a turn attributed to this team is refused once
@@ -109,6 +124,7 @@ class TeamConfigUpdate(BaseModel):
     description: Optional[str] = None
     allowed_models: Optional[List[str]] = None
     allowed_tools: Optional[List[str]] = None
+    tool_reasons: Optional[Dict[str, str]] = None
     daily_cost_alert_usd: Optional[float] = None
     daily_cost_limit_usd: Optional[float] = None
     entra_group_ids: Optional[List[str]] = None
@@ -120,6 +136,7 @@ class TeamCreate(BaseModel):
     description: str = ""
     allowed_models: List[str] = []
     allowed_tools: List[str] = []
+    tool_reasons: Dict[str, str] = {}
     daily_cost_alert_usd: Optional[float] = None
     daily_cost_limit_usd: Optional[float] = None
     entra_group_ids: List[str] = []

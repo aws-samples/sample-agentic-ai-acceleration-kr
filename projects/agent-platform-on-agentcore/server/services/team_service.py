@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from core.auth import AuthUser
 from models.knowledge import now_iso
-from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, validate_team_name
+from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, ToolReason, validate_team_name
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,26 @@ def _strings(value: Any) -> List[str]:
     return [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
 
 
+def _tool_reasons(value: Any) -> Dict[str, ToolReason]:
+    if not isinstance(value, dict):
+        return {}
+    return {tool: ToolReason(reason=str(r.get("reason") or ""), by=str(r.get("by") or ""), at=str(r.get("at") or ""))
+            for tool, r in value.items() if isinstance(tool, str) and isinstance(r, dict) and r.get("reason")}
+
+
+def merge_tool_reasons(current: Dict[str, ToolReason], sent: Dict[str, str], allowed_tools: List[str],
+                       *, by: str, at: str) -> Dict[str, ToolReason]:
+    """Stored reasons plus the ones just sent, for the tools the team still has.
+    A reason whose text is unchanged keeps its original `by`/`at`."""
+    merged = dict(current)
+    for tool, text in sent.items():
+        text = text.strip()
+        if tool in merged and merged[tool].reason == text:
+            continue
+        merged[tool] = ToolReason(reason=text, by=by, at=at)
+    return {tool: r for tool, r in merged.items() if tool in allowed_tools}
+
+
 def _from_row(row: Dict[str, Any]) -> Optional[TeamConfig]:
     name = row.get("name")
     if not isinstance(name, str) or not name:
@@ -71,6 +91,7 @@ def _from_row(row: Dict[str, Any]) -> Optional[TeamConfig]:
         execution_role_arn=str(row.get("execution_role_arn") or ""),
         allowed_models=_strings(row.get("allowed_models")),
         allowed_tools=_strings(row.get("allowed_tools")),
+        tool_reasons=_tool_reasons(row.get("tool_reasons")),
         daily_cost_alert_usd=usd("daily_cost_alert_usd"),
         daily_cost_limit_usd=usd("daily_cost_limit_usd"),
         managed_by=str(row.get("managed_by") or "platform"),
@@ -211,7 +232,12 @@ class TeamService:
         # there still means "no change".
         sent = update.model_dump(include=update.model_fields_set)
         changes = {k: v for k, v in sent.items() if v is not None or k in ("daily_cost_alert_usd", "daily_cost_limit_usd")}
-        merged = teams[name].model_copy(update={**changes, "updated_by": by, "updated_at": now_iso()})
+        sent_reasons = changes.pop("tool_reasons", None) or {}
+        now = now_iso()
+        current = teams[name]
+        merged = current.model_copy(update={**changes, "updated_by": by, "updated_at": now})
+        # A tool taken off the list loses its reason, so adding it back asks again.
+        merged.tool_reasons = merge_tool_reasons(current.tool_reasons, sent_reasons, merged.allowed_tools, by=by, at=now)
         self._write(merged)
         return merged
 
@@ -226,6 +252,7 @@ class TeamService:
         team = TeamConfig(
             name=req.name, label=req.label or req.name, description=req.description,
             allowed_models=list(req.allowed_models), allowed_tools=list(req.allowed_tools),
+            tool_reasons=merge_tool_reasons({}, req.tool_reasons, req.allowed_tools, by=by, at=now),
             daily_cost_alert_usd=req.daily_cost_alert_usd, daily_cost_limit_usd=req.daily_cost_limit_usd,
             entra_group_ids=list(req.entra_group_ids),
             managed_by="platform", status="provisioning",
