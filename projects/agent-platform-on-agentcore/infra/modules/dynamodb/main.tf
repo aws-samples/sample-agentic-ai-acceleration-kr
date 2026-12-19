@@ -249,7 +249,7 @@ resource "aws_dynamodb_table" "teams" {
     type = "S"
   }
 
-  # Personal tool grant rows (pk = "TOOLGRANT#...") carry `purge_at`, 30 days
+  # Personal tool grant rows (pk = "GRANT", sk = "<sub>#<tool>") carry `purge_at`, 30 days
   # after they expire or are decided. Every other row here lacks it and is kept.
   # Deliberately not `expires_at`: a grant's own expiry must stay readable.
   ttl {

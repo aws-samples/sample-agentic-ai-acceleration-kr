@@ -459,7 +459,7 @@ variable "demo_tools" {
 
 variable "demo_expense_teams" {
   type        = list(string)
-  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy, and approve_expense stays unreachable."
+  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy. After a fresh install with demo_tools on, an admin marks approve_expense and lookup_salary team-only on the Organization page (조직 → 도구); until then those two mock tools are open to platform agents."
   default     = []
 }
 

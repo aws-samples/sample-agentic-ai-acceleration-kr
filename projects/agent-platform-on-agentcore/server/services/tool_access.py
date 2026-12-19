@@ -69,8 +69,9 @@ def decide(user: AuthUser, principal_role: str, tools: Iterable[str], inputs: Ac
         elif tool in inputs.conditioned:
             # Conditioned tools keep their own team assignment: neither a team
             # list, the shared list nor a personal grant replaces it.
-            if set(mine).intersection(inputs.conditioned[tool] or []):
-                out[tool] = Decision(tool, True, basis="conditioned", write=write)
+            matching = sorted(set(mine).intersection(inputs.conditioned[tool] or []))
+            if matching:
+                out[tool] = Decision(tool, True, basis="conditioned", team=matching[0], write=write)
             else:
                 out[tool] = Decision(tool, False, reason="team", write=write)
         elif tool in inputs.shared:

@@ -564,8 +564,8 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
 ### 쓰기 툴과 팀 전용 표시
 
 어떤 툴이 쓰기인지, 플랫폼 역할이 못 부르는 팀 전용인지는 Terraform 이 아니라 admin 이 `/org` 의
-툴 목록에서 표시합니다(툴 이름은 코드에 적지 않습니다). 표시가 없는 툴은 읽기이고 모두에게 열려
-있어서, 업그레이드만으로는 동작이 바뀌지 않습니다. 권장 분류:
+툴 목록에서 표시합니다(툴 이름은 코드에 적지 않습니다). 표시가 없는 툴은 읽기로 취급되어 지금과
+같은 규칙(팀 목록·공유)으로 열리므로, 업그레이드만으로는 동작이 바뀌지 않습니다. 권장 분류:
 
 | 툴 | 쓰기 | 팀 전용 |
 | --- | --- | --- |
@@ -582,8 +582,8 @@ artifact 툴은 본인 대화 안에만 영향을 주므로 읽기로 둡니다.
 2. 일반 사용자의 채팅 "도구" 칩에서 `create_ticket` 이 "권한 필요"로 바뀌고, 사유와 기간으로 요청합니다.
 3. admin 이 `/org` 권한 요청에서 승인하면 칩이 "개인 권한 · N일 남음"이 되고, 회수하면 다시 "권한 필요"가 됩니다.
 
-새 배포에서 `demo_tools` 를 켰다면 `approve_expense`·`lookup_salary` 도 `/org` 에서 팀 전용으로
-표시해야 플랫폼 역할(기본 에이전트)에 닫힙니다. 예전에는 Terraform 이 이 forbid 를 만들었지만
+새 배포에서 `demo_tools` 를 켰다면 설치 뒤 admin 이 조직 페이지(조직 → 도구)에서 `approve_expense`·`lookup_salary` 를
+팀 전용으로 표시합니다. 표시하기 전까지 이 두 모의 툴은 플랫폼 에이전트에 열려 있습니다. 예전에는 Terraform 이 이 forbid 를 만들었지만
 이제는 서버가 `<project>_platform_restricted` 로 씁니다. 서버 태스크에는 같은 Terraform 값에서
 `PLATFORM_ROLE_NAMES`, `REGISTRY_GATEWAY_TARGET`, `TOOL_GRANT_MAX_DAYS`(변수 `tool_grant_max_days`,
 기본 90)가 전달됩니다. 앞의 둘이 없으면 정책 엔진이 켜진 배포에서 개인 권한이 플랫폼 에이전트에서
@@ -592,14 +592,22 @@ artifact 툴은 본인 대화 안에만 영향을 주므로 읽기로 둡니다.
 #### 기존 배포의 이관 (Terraform forbid 를 서버로)
 
 Terraform 의 `<project>_platform_team_only_forbid` 가 이미 있는 배포(bap)는 **apply 를 두 번** 나눠서,
-아래 순서대로 합니다. 순서가 바뀌어 서버가 쓴 forbid 가 ACTIVE 가 되기 전에 Terraform forbid 를
+아래 순서대로 합니다. 이 순서는 두 커밋이 따로 남아 있어야 가능하므로 이 브랜치는 **squash 없이**
+(merge commit 또는 fast-forward) 병합합니다. 앞 커밋은
+`add the demo write tool, grant settings and the team-only migration`, forbid 를 지우는 뒤 커밋은
+`drop the Terraform team-only forbid now that the server writes it` 입니다(해시는 rebase 로 바뀌므로 제목으로 찾습니다).
+순서가 바뀌어 서버가 쓴 forbid 가 ACTIVE 가 되기 전에 Terraform forbid 를
 먼저 지우면 팀 전용 툴(`approve_expense`, `lookup_salary`)이 그 사이 플랫폼 역할에 열립니다.
 
 1. **첫 apply — 서버와 테이블.** `gateway_policies` 의 forbid 제거를 뺀 변경(teams 테이블 TTL, 서버 환경 변수, `create_ticket`)만
    apply 하고 새 서버 이미지를 배포합니다. 이 상태에서 Terraform forbid 는 그대로입니다. `-target`
-   없이 하려면 forbid 제거를 별도 커밋으로 두고 그 앞 커밋까지만 체크아웃합니다.
+   없이 하려면 앞 커밋(`add the demo write tool, grant settings and the team-only migration`)을 체크아웃합니다.
 2. 서버 태스크의 환경으로 이관 스크립트를 실행합니다. 이 스택의 서비스는 ECS Exec 이 꺼져
    있으므로, 일시적으로 켜거나 서버와 같은 환경 변수·권한을 가진 곳(`server/.env`)에서 실행합니다.
+   서버 태스크 밖에서 돌릴 때는 태스크 정의의 `TEAMS_TABLE`, `POLICY_ENGINE_ID`, `MCP_GATEWAY_ARN`,
+   `TEAM_ROLE_BOUNDARY_ARN`, `PLATFORM_ROLE_NAMES` 값을 넣습니다. 기존 `server/.env` 에는
+   `PLATFORM_ROLE_NAMES` 가 없으니 추가합니다. 빠진 값이 있으면 스크립트는 그 이름을 한 줄로 알리고
+   아무것도 쓰지 않은 채 끝납니다.
 
    ```bash
    cd server && python -m scripts.migrate_team_only_tools --dry-run \
@@ -609,7 +617,7 @@ Terraform 의 `<project>_platform_team_only_forbid` 가 이미 있는 배포(bap
 
    두 툴이 팀 전용으로 표시되고(이미 쓰기 표시가 있으면 유지), 서버가 forbid 를 만듭니다.
    종료 코드 0 은 정책이 요청한 툴을 모두 금지할 때뿐입니다.
-3. 출력의 금지 목록과 AgentCore 콘솔의 `<project>_platform_restricted` 정책 상태(ACTIVE)를 확인합니다.
+3. 스크립트가 종료 코드 0 으로 끝났는지 확인합니다. 스크립트는 `<project>_platform_restricted` 정책이 ACTIVE 가 될 때까지 기다리고(30초 안팎), 정책 엔진이 거절하면 아무것도 표시하지 않고 종료 코드 1 로 끝납니다.
 4. **둘째 apply — forbid 제거.** forbid 제거 커밋(`drop the Terraform team-only forbid now that the server writes it`)을
    체크아웃해서 apply 합니다. `team_only_actions` 변수와 Terraform 의 forbid 정책이 사라집니다.
 5. 기본 에이전트로 일반 사용자가 `lookup_salary` 를 부르면 Cedar 로 막히는지 확인합니다.

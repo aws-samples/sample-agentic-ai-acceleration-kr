@@ -1035,8 +1035,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 <div className="flex min-w-0 items-center gap-2">{controls}</div>
 
                 <div className="flex flex-shrink-0 items-center gap-1.5">
-                  {/* Harness agents only; renders nothing for a runtime. */}
                   <ToolAccessChip />
+                  {/* Harness agents only; renders nothing for a runtime. */}
                   <ThreadOverrides />
                   <AgentSwitcher />
                   <input

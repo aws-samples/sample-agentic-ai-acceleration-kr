@@ -58,7 +58,7 @@ export function ToolAttributes({ teams, onChanged }: { teams: OrgTeam[]; onChang
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <p className="text-xxs text-muted-foreground">쓰기 도구는 팀 사유와 개인 권한이 있어야 쓸 수 있고, 팀 전용 도구는 허용한 팀만 씁니다.</p>
+        <p className="text-xxs text-muted-foreground">쓰기 도구는 팀 사유나 개인 권한이 있어야 쓸 수 있고, 팀 전용 도구는 허용한 팀만 씁니다.</p>
         <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void load()}><RefreshCw className="mr-1 size-3" />새로고침</Button>
       </div>
       {error && <p className="text-xs text-destructive">{error}</p>}

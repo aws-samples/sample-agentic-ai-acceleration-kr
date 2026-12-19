@@ -99,3 +99,11 @@ def test_list_items_without_a_prefix_queries_the_whole_partition_and_with_one_na
     assert whole["operator"] == "=" and narrowed["operator"] == "AND"
     assert narrowed["values"][1].get_expression()["operator"] == "begins_with"
     assert narrowed["values"][1].get_expression()["values"][1] == "u1#"
+
+
+def test_list_items_reads_consistently_only_when_asked():
+    t = FakeTable(pages=[{"Items": []}, {"Items": []}])
+    r = repo(t)
+    r.list_items("TOOL")
+    r.list_items("TOOL", consistent=True)
+    assert "ConsistentRead" not in t.queries[0] and t.queries[1]["ConsistentRead"] is True

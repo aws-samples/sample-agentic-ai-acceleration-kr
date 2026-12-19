@@ -34,6 +34,14 @@ def test_put_invalidates_the_cache():
     assert svc.write_tools() == {"t___a"} and svc.team_only_tools() == {"t___a"}
 
 
+def test_a_fresh_read_is_a_consistent_read():
+    table = Table()
+    svc = ToolAttributeService(table, clock=lambda: 0)
+    svc.all()
+    svc.all(fresh=True)
+    assert table.list_reads == [False, True]
+
+
 def test_cache_holds_until_ttl_then_rereads():
     table, now = Table(), [0]
     svc = ToolAttributeService(table, clock=lambda: now[0], ttl_seconds=60)

@@ -12,7 +12,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -130,6 +130,13 @@ def known_gateway_tools() -> List[str]:
     if _known_tools_override is not None:
         return _known_tools_override()
     return gateway_tool_catalog.names(fresh=True)
+
+
+def cached_gateway_tools() -> List[str]:
+    """The shared catalog's last read (up to its TTL old), for decorative flags."""
+    if _known_tools_override is not None:
+        return _known_tools_override()
+    return gateway_tool_catalog.names()
 
 
 def fetch_gateway_tools() -> List[str]:
@@ -965,7 +972,8 @@ def _forbid_probe() -> Optional[Dict[str, List[str]]]:
         return None
     try:
         live = prov.platform_forbid_actions()
-        attrs = _tool_attributes().all()
+        # Fresh: another task's 60 s cache would show a false band right after a save.
+        attrs = _tool_attributes().all(fresh=True)
         names = set(known_gateway_tools())
     except Exception:
         logger.warning("Platform forbid drift check skipped", exc_info=True)
@@ -1090,11 +1098,13 @@ def list_grants(status: str = Query(""), user: AuthUser = Depends(require_admin)
     """Everyone's grants with the person joined in. `pending` counts every
     request awaiting a decision, whatever `status` filters the list to."""
     rows = tool_grants.run(lambda: tool_grants.service().list_all())
+    live: Optional[Set[str]]
     try:
-        live = set(known_gateway_tools())
-    except Exception as exc:
-        logger.warning("Gateway tool listing failed", exc_info=True)
-        raise HTTPException(status_code=502, detail=f"게이트웨이 툴 목록을 읽지 못했습니다: {exc}")
+        live = set(cached_gateway_tools())
+    except Exception:
+        # `stale` only decorates a row: without the listing no row is called stale.
+        logger.warning("Gateway tool listing failed; grants listed without the stale flag", exc_info=True)
+        live = None
     try:
         people = {p.sub: p for p in _directory().list_users()}
     except Exception:
@@ -1106,7 +1116,7 @@ def list_grants(status: str = Query(""), user: AuthUser = Depends(require_admin)
             continue
         person = people.get(g.sub)
         out.append({**g.model_dump(), "name": person.name if person else "",
-                    "email": person.email if person else "", "stale": g.tool not in live})
+                    "email": person.email if person else "", "stale": live is not None and g.tool not in live})
     return {"grants": out, "pending": sum(1 for g in rows if g.status == "requested")}
 
 

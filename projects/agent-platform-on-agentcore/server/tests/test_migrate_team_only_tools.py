@@ -98,3 +98,36 @@ def test_a_tool_the_gateway_does_not_have_is_refused_before_any_write():
     attrs, prov = FakeAttrs(), FakeProv()
     code, _ = run(["a", "zzz"], attrs, prov)
     assert code == 1 and attrs.puts == [] and prov.synced == []
+
+
+def test_missing_configuration_is_one_line_and_touches_nothing(monkeypatch, capsys):
+    import core.config as config
+    import scripts.migrate_team_only_tools as script
+
+    for name in ("PLATFORM_ROLE_NAMES", "POLICY_ENGINE_ID"):
+        monkeypatch.setattr(config, name, [] if name == "PLATFORM_ROLE_NAMES" else "")
+    monkeypatch.setattr(config, "TEAMS_TABLE", "teams")
+    monkeypatch.setattr(config, "MCP_GATEWAY_ARN", "arn:aws:bedrock-agentcore:us-west-2:1:gateway/gw")
+    monkeypatch.setattr(config, "TEAM_ROLE_BOUNDARY_ARN", "arn:aws:iam::1:policy/b")
+    # Building the AWS clients would be the first write-capable step: it must not happen.
+    monkeypatch.setitem(sys.modules, "core.dependencies", None)
+    monkeypatch.setattr(sys, "argv", ["migrate", "--tools", "a"])
+    assert script.main() == 2
+    out = capsys.readouterr()
+    lines = (out.out + out.err).strip().splitlines()
+    assert len(lines) == 1 and "PLATFORM_ROLE_NAMES" in lines[0] and "POLICY_ENGINE_ID" in lines[0]
+    assert "TEAMS_TABLE" not in lines[0]
+
+
+def test_a_policy_the_engine_refuses_marks_nothing_and_fails_in_one_line():
+    # Seen on a live engine: the create returned, then validation ended in CREATE_FAILED.
+    from services.team_provisioner import STEP_POLICY, ProvisionError
+
+    class Refusing(FakeProv):
+        def sync_platform_forbid(self, actions):
+            raise ProvisionError(STEP_POLICY, "CREATE_FAILED: Overly Restrictive")
+
+    attrs = FakeAttrs()
+    code, lines = run(["a"], attrs, Refusing())
+    assert code == 1 and attrs.puts == []
+    assert "CREATE_FAILED" in lines[-1] and "do not remove the Terraform forbid" in lines[-1]

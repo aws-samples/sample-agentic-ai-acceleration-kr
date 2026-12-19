@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 
 from core.auth import AuthUser
 from models.team import TeamConfig, cedar_actions
-from services.tool_access import AccessInputs, decide
+from services.tool_access import AccessInputs, decide, role_may
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,9 @@ class TurnPassService:
         self.policy_engine = policy_engine
         self.platform_roles = {role_name(r) for r in platform_roles if r}
         self.registry_target = registry_target
+        if policy_engine and not self.platform_roles:
+            logger.warning("PLATFORM_ROLE_NAMES is empty with a policy engine on: personal grants cannot open "
+                           "tools on platform agents until it is set, and the chat's tool list is unavailable.")
 
     @property
     def configured(self) -> bool:
@@ -186,7 +189,9 @@ class TurnPassService:
                           | set(inputs.personal) | inputs.write_tools)
             decisions = decide(user, principal_role, candidates, inputs).values()
             grants[self.managed_gateway] = sorted(d.tool for d in decisions if d.allowed)
-            grant_required = sorted(d.tool for d in decisions if d.reason == "grant_required")
+            # Only where a grant could open it for this role; otherwise a plain denial.
+            grant_required = sorted(d.tool for d in decisions
+                                    if d.reason == "grant_required" and role_may(inputs, principal_role, d.tool))
         return Rights(gateways, denied, grants, grant_required)
 
     # --- one turn ---------------------------------------------------------------

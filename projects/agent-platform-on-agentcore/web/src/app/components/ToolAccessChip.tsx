@@ -52,6 +52,11 @@ export function ToolAccessChip({ className }: { className?: string }) {
     { shouldRetryOnError: false, revalidateOnFocus: false }
   );
 
+  // Re-read on every open, so an admin's decision shows without a reload.
+  useEffect(() => {
+    if (open) void mutate();
+  }, [open, mutate]);
+
   // A denied tool call in the transcript opens this same list.
   useEffect(() => {
     const onOpen = () => setOpen(true);

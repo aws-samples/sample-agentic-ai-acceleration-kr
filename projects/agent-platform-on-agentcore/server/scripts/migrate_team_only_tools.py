@@ -6,7 +6,9 @@ admin marks team-only on the Organization page. Until the tools you name here
 are marked and the server-written policy covers them, removing the Terraform
 forbid would leave them open to every platform agent.
 
-Run it from a server task, before the apply that drops the Terraform forbid:
+Run it from a server task (or anywhere with its TEAMS_TABLE, POLICY_ENGINE_ID,
+MCP_GATEWAY_ARN, TEAM_ROLE_BOUNDARY_ARN and PLATFORM_ROLE_NAMES), before the
+apply that drops the Terraform forbid:
 
     python -m scripts.migrate_team_only_tools --tools <gateway tool>... [--dry-run]
 
@@ -22,6 +24,8 @@ import sys
 from typing import Any, Callable, Iterable, List, Set
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from services.team_provisioner import ProvisionError  # noqa: E402
 
 AUTHOR = "migration"
 
@@ -54,7 +58,12 @@ def migrate(tools: Iterable[str], *, attrs: Any, provisioner: Any, known: Set[st
 
     # Policy first, then the rows — the same order as PUT /api/org/tools — so a
     # failed policy write never leaves a mark that nothing enforces.
-    provisioner.sync_platform_forbid(forbidden)
+    try:
+        provisioner.sync_platform_forbid(forbidden)
+    except ProvisionError as exc:
+        out(f"The policy engine refused the forbid ({exc.message}). Nothing was marked; "
+            "do not remove the Terraform forbid.")
+        return 1
     for tool in to_mark:
         prior = current.get(tool)
         attrs.put(tool, write=bool(prior and prior.write), team_only=True, by=AUTHOR)
@@ -65,8 +74,18 @@ def migrate(tools: Iterable[str], *, attrs: Any, provisioner: Any, known: Set[st
     if missing:
         out(f"The live policy does not forbid {missing}. Do not remove the Terraform forbid.")
         return 1
-    out("Check the policy shows ACTIVE in the AgentCore console before removing the Terraform forbid.")
+    out("The server-written forbid is ACTIVE and covers every requested tool.")
     return 0
+
+
+# What the wiring below needs: the marks live in the teams table, and the
+# policy names the gateway, the account (from the boundary ARN) and the roles.
+REQUIRED_CONFIG = ("TEAMS_TABLE", "POLICY_ENGINE_ID", "MCP_GATEWAY_ARN", "TEAM_ROLE_BOUNDARY_ARN",
+                   "PLATFORM_ROLE_NAMES")
+
+
+def missing_config(config: Any) -> List[str]:
+    return [name for name in REQUIRED_CONFIG if not getattr(config, name, None)]
 
 
 def main() -> int:
@@ -74,6 +93,12 @@ def main() -> int:
     p.add_argument("--tools", nargs="+", required=True, help="Fully qualified gateway tools, <target>___<tool>.")
     p.add_argument("--dry-run", action="store_true", help="Print what would change; write nothing.")
     args = p.parse_args()
+
+    from core import config
+    missing = missing_config(config)
+    if missing:
+        print(f"Set {', '.join(missing)} (the server task's values) and run again; nothing was changed.")
+        return 2
 
     # Imported here: it builds the AWS clients from the server's environment.
     from core.config import TEAM_SHARED_ACTIONS

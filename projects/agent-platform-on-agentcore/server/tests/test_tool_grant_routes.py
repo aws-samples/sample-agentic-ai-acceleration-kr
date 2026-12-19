@@ -224,8 +224,29 @@ def test_grant_for_a_tool_gone_from_the_gateway_is_listed_as_stale(admin_client,
     assert rows[TOOL]["stale"] is False and rows["ticket___close"]["stale"] is True
 
 
-def test_the_list_is_502_when_the_gateway_cannot_be_read(admin_client):
+def test_the_list_survives_a_gateway_read_failure_without_marking_rows_stale(user_client, admin_client, h):
+    _request(user_client)
+    h.service.grant(ADMIN, "u2", "ticket___close", REASON, 3)
+
     def boom():
         raise RuntimeError("gateway down")
     org._known_tools_override = boom
-    assert admin_client.get("/api/org/grants").status_code == 502
+    resp = admin_client.get("/api/org/grants")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["grants"]) == 2 and all(g["stale"] is False for g in body["grants"])
+    assert body["pending"] == 1
+
+
+def test_the_list_reads_the_cached_gateway_catalog(admin_client, h, monkeypatch):
+    calls = []
+
+    class Catalog:
+        def names(self, fresh=False):
+            calls.append(fresh)
+            return [TOOL]
+    monkeypatch.setattr(org, "_known_tools_override", None)
+    monkeypatch.setattr(org, "gateway_tool_catalog", Catalog())
+    h.service.grant(ADMIN, "u1", "ticket___close", REASON, 3)
+    rows = admin_client.get("/api/org/grants").json()["grants"]
+    assert calls == [False] and rows[0]["stale"] is True
