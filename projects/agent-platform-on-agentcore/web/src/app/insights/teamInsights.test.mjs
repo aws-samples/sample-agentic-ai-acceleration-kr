@@ -105,6 +105,7 @@ test("a Cedar denial reads as 정책", () => {
 
 test("an identity gate refusal names what the person lacked", () => {
   assert.equal(denialReasonLabel("identity", "tool_not_allowed"), "팀 전용 도구");
+  assert.equal(denialReasonLabel("identity", "grant_required"), "쓰기 권한 없음");
   assert.equal(denialReasonLabel("identity", "gateway_not_allowed"), "권한 없는 지식 베이스·게이트웨이");
 });
 

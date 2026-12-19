@@ -202,6 +202,7 @@ GATED_ELSEWHERE = [
     Route("DELETE", "/api/org/users/{sub}", True),
     # Personal tool grants: a person asks (session only), an admin decides.
     Route("GET", "/api/tool-grants/mine", False),
+    Route("GET", "/api/tool-grants/access", False),
     Route("POST", "/api/tool-grants/requests", False, body={}),
     Route("DELETE", "/api/tool-grants/requests/{tool}", False),
     Route("GET", "/api/org/grants", True),

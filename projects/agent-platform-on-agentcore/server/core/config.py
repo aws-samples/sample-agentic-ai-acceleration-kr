@@ -306,6 +306,10 @@ TOOL_GRANT_MAX_DAYS = int(os.getenv("TOOL_GRANT_MAX_DAYS", "90") or "90")
 # recognises — the same list Terraform's gateway_policies module gets. The
 # platform forbid policy the server writes is conditioned on them.
 PLATFORM_ROLE_NAMES = _csv("PLATFORM_ROLE_NAMES")
+# The gateway target that carries the Agent Registry's tools, when it is on the
+# gateway (infra: registry_target_name). Terraform forbids its tools to the
+# platform roles, so a personal grant cannot open them on a platform agent.
+REGISTRY_GATEWAY_TARGET = os.getenv("REGISTRY_GATEWAY_TARGET", "").strip()
 DEMO_EXPENSE_TEAMS = _csv("DEMO_EXPENSE_TEAMS")
 
 # AgentCore Agent Registry (created by infra/modules/agent_registry)

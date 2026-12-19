@@ -403,6 +403,12 @@ turn_pass_service = TurnPassService(
         action: _config.DEMO_EXPENSE_TEAMS if action == f"{_config.PLATFORM}-platform-tools___approve_expense" else []
         for action in _config.TEAM_CONDITIONED_ACTIONS
     },
+    # Write / team-only marks and personal grants (decided in services/tool_access.py).
+    tool_attributes=tool_attribute_service,
+    tool_grants=tool_grant_service,
+    policy_engine=bool(POLICY_ENGINE_ID),
+    platform_roles=PLATFORM_ROLE_NAMES,
+    registry_target=_config.REGISTRY_GATEWAY_TARGET,
 )
 streaming_service.turn_pass_service = turn_pass_service
 # A gateway call this server signs (MCP app button, admin tool tester) gets a

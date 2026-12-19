@@ -8,21 +8,36 @@ Needs only a session: asking for access is not administration. 501 without the
 teams table, like the Organization page, since a request could not be stored.
 """
 import logging
-from typing import Any, Callable, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from core.auth import AuthUser, current_user
-from core.dependencies import audit_service, team_service, tool_grant_service
+from core.dependencies import (
+    audit_service, gateway_tool_catalog, streaming_service, team_service, tool_grant_service, turn_pass_service,
+)
 from models.tool_grant import ToolGrant
+from services.agent_access import AgentTargetMismatch, bind_execution
 from services.gateway_tool_catalog import CatalogUnavailable
+from services.streaming_service import turn_principal
+from services.tool_access import decide, role_may
+from services.tool_attribute_service import ToolAttributesUnavailable
 from services.tool_grant_service import GrantConflict, GrantInvalid, GrantNotFound
+from services.turn_pass_service import role_name
 
 logger = logging.getLogger(__name__)
 
 # Tests replace these.
-_service_override = _audit_override = _configured_override = None
+_service_override = _audit_override = _configured_override = _access_override = None
+# The clock for the agent cache below; tests advance it.
+_clock: Callable[[], float] = time.monotonic
+AGENT_CACHE_SECONDS = 60
+# (record id, harness arn, runtime arn, qualifier) -> (cached at, role name, attached gateway ids).
+# Holds only which agent a record is, never a person's decisions: reading a
+# harness is a control-plane call, but a grant must show the moment it is made.
+_agents: Dict[Tuple[str, str, str, str], Tuple[float, str, List[str]]] = {}
 
 
 def service():
@@ -87,3 +102,86 @@ def request_grant(body: GrantRequest, user: AuthUser = Depends(current_user)) ->
 @router.delete("/requests/{tool}", status_code=204)
 def cancel_request(tool: str, user: AuthUser = Depends(current_user)) -> None:
     run(lambda: service().cancel(user, tool))
+
+
+class _LiveAccess:
+    """What the endpoint needs from the running platform; tests replace it."""
+
+    passes = turn_pass_service
+    catalog = gateway_tool_catalog
+
+    def bind(self, config: Dict[str, Any], user: AuthUser) -> Dict[str, Any]:
+        """The same record resolution and visibility check a chat turn on this record gets."""
+        bound, _ = bind_execution(
+            config, registry_service=streaming_service.registry_service,
+            default_client=streaming_service.agentcore_client, caller=user,
+            team_service=getattr(streaming_service, "team_service", None),
+        )
+        return bound
+
+    def principal(self, config: Dict[str, Any]) -> Tuple[Dict[str, str], str, List[str]]:
+        return turn_principal(streaming_service._get_agent_client(config), config)
+
+
+def _agent_of(access: Any, config: Dict[str, Any]) -> Tuple[str, List[str]]:
+    key = (config["registry_record_id"], config.get("harness_arn") or "", config.get("agent_runtime_arn") or "",
+           config.get("qualifier") or "")
+    now = _clock()
+    hit = _agents.get(key)
+    if hit and now - hit[0] < AGENT_CACHE_SECONDS:
+        return hit[1], list(hit[2])
+    _, role, attached = access.principal(config)
+    _agents[key] = (now, role_name(role), list(attached))
+    return _agents[key][1], list(attached)
+
+
+@router.get("/access")
+def access(record_id: str = Query(..., min_length=1), user: AuthUser = Depends(current_user)) -> dict:
+    """Which managed-gateway tools this person may use on an agent, and why.
+
+    Computed by the same functions that fill the turn pass, then capped by what
+    the agent's role may call at all. Display only: the pass and the gate decide.
+    """
+    live = _access_override or _LiveAccess()
+    try:
+        config = live.bind({"registry_record_id": record_id}, user)
+    except AgentTargetMismatch:
+        raise HTTPException(status_code=404, detail="에이전트를 찾을 수 없습니다.")
+    passes = live.passes
+    unavailable = {"available": False}
+    if passes.mode == "off" or not passes.managed_gateway:
+        return unavailable
+    try:
+        role, attached = _agent_of(live, config)
+        inputs = passes.access_inputs(user)
+        rights = passes.rights(user, attached, principal_role=role)
+        if passes.managed_gateway not in rights.gateways:
+            return unavailable
+        tools = live.catalog.names()
+    except (ToolAttributesUnavailable, CatalogUnavailable):
+        return unavailable
+    except Exception as exc:  # noqa: BLE001 - a view, not a gate
+        logger.warning("Could not work out the tool access on %s: %s", record_id, exc)
+        return unavailable
+
+    pending: Dict[str, str] = {}
+    try:
+        pending = {g.tool: g.requested_at for g in service().list_for(user.sub) if g.status == "requested"}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read the tool requests of %s: %s", user.sub, exc)
+
+    out: List[Dict[str, Any]] = []
+    for tool, d in sorted(decide(user, role, tools, inputs).items()):
+        allowed, basis, reason = d.allowed, d.basis, d.reason
+        if not role_may(inputs, role, tool):
+            allowed, basis, reason = False, "", "agent_role"
+        requestable = (not allowed and reason != "agent_role" and not user.is_admin
+                       and tool not in inputs.conditioned and tool not in inputs.shared)
+        out.append({
+            "tool": tool, "write": d.write, "allowed": allowed, "basis": basis, "reason": reason,
+            "team": d.team if allowed else "", "expires_at": d.expires_at if allowed else None,
+            "requestable": requestable,
+            "request": {"status": "requested", "requested_at": pending[tool]} if tool in pending else None,
+        })
+    return {"available": True, "mode": passes.mode, "allowed": sum(1 for t in out if t["allowed"]),
+            "total": len(out), "tools": out}

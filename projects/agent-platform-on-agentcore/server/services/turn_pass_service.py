@@ -18,10 +18,11 @@ import secrets
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from core.auth import AuthUser
 from models.team import TeamConfig, cedar_actions
+from services.tool_access import AccessInputs, decide
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,15 @@ MODES = ("off", "log_only", "enforce")
 
 class PassUnavailable(Exception):
     """The pass for a turn could not be written."""
+
+
+class Rights(NamedTuple):
+    gateways: List[str]
+    denied: List[str]
+    grants: Dict[str, List[str]]
+    # Managed-gateway tools left out only because they are write tools the
+    # person has no basis for; the gate uses it to say so.
+    grant_required: List[str]
 
 
 def role_name(arn_or_name: str) -> str:
@@ -79,7 +89,9 @@ class TurnPassService:
                  platform_gateway_ids: Iterable[str], revocations: Any,
                  clock: Callable[[], float] = time.time, server_role: str = "", *,
                  managed_gateway: str = "", shared_actions: Iterable[str] = (),
-                 conditioned_teams: Optional[Dict[str, List[str]]] = None):
+                 conditioned_teams: Optional[Dict[str, List[str]]] = None,
+                 tool_attributes: Any = None, tool_grants: Any = None, policy_engine: bool = False,
+                 platform_roles: Iterable[str] = (), registry_target: str = ""):
         self.repository = repository
         if mode not in MODES:
             raise ValueError(f"Invalid identity gate mode {mode!r}")
@@ -90,12 +102,17 @@ class TurnPassService:
         self.revocations = revocations
         self._clock = clock
         # Inputs needed to recompute current rights while a turn runs.
-        self._live: Dict[Tuple[str, str], Tuple[AuthUser, Tuple[str, ...]]] = {}
+        self._live: Dict[Tuple[str, str], Tuple[AuthUser, Tuple[str, ...], str]] = {}
         # The role a call made by this server itself arrives under (its task role).
         self.server_role = server_role
         self.managed_gateway = gateway_id_of(managed_gateway)
         self.shared_actions = set(shared_actions)
         self.conditioned_teams = conditioned_teams or {}
+        self.tool_attributes = tool_attributes
+        self.tool_grants = tool_grants
+        self.policy_engine = policy_engine
+        self.platform_roles = {role_name(r) for r in platform_roles if r}
+        self.registry_target = registry_target
 
     @property
     def configured(self) -> bool:
@@ -114,10 +131,37 @@ class TurnPassService:
 
     # --- what the person may reach ---------------------------------------------
 
+    def access_inputs(self, user: AuthUser) -> AccessInputs:
+        """Everything `tool_access.decide` needs for this person. Raises
+        `ToolAttributesUnavailable` when the tool marks were never read: without
+        them a write tool would look like a read tool."""
+        teams = self.teams.list_for_authorization() if self.teams is not None else []
+        marks = self.tool_attributes.all() if self.tool_attributes is not None else {}
+        personal: Dict[str, int] = {}
+        if self.tool_grants is not None and user.sub:
+            try:
+                now = int(self._clock())
+                personal = {g.tool: g.expires_at for g in self.tool_grants.list_for(user.sub) if g.is_active(now)}
+            except Exception as exc:  # noqa: BLE001
+                # A failed read must never widen rights: carry on with team rights only.
+                logger.warning("Could not read the personal tool grants of %s: %s", user.sub, exc)
+        return AccessInputs(
+            teams=list(teams),
+            write_tools={tool for tool, mark in marks.items() if mark.write},
+            team_only_tools={tool for tool, mark in marks.items() if mark.team_only},
+            shared=set(self.shared_actions),
+            conditioned=dict(self.conditioned_teams),
+            personal=personal,
+            policy_engine=self.policy_engine,
+            platform_roles=set(self.platform_roles),
+            registry_target=self.registry_target,
+        )
+
     def rights(self, user: AuthUser, attached_gateway_ids: Iterable[str], *,
-               include_platform: bool = True) -> Tuple[List[str], List[str], Dict[str, List[str]]]:
-        """`(gateways, denied_tools, tool_grants)` for this person on an agent with these
-        gateways attached. Always narrows what the agent's role may do."""
+               include_platform: bool = True, principal_role: str = "") -> Rights:
+        """What this person may reach on an agent with these gateways attached,
+        running under `principal_role` (a role name). Always narrows what the
+        agent's role may do."""
         attached = {gateway_id_of(g) for g in attached_gateway_ids if g}
         if include_platform:
             attached.update(self.platform_gateway_ids)
@@ -127,21 +171,23 @@ class TurnPassService:
         gateways = sorted(attached)
 
         if user.is_admin:
-            return gateways, [], {}
+            return Rights(gateways, [], {}, [])
 
-        teams = self.teams.list_for_authorization() if self.teams is not None else []
-        owners = team_only_tools(teams)
-        mine = set(user.teams).intersection(team.name for team in teams if team.status == "ready")
+        inputs = self.access_inputs(user)
+        owners = team_only_tools(inputs.teams)
+        mine = set(user.teams).intersection(team.name for team in inputs.teams if team.status == "ready")
         denied = sorted(tool for tool, names in owners.items() if not mine & names)
         grants: Dict[str, List[str]] = {}
+        grant_required: List[str] = []
         if self.managed_gateway in attached:
-            allowed = self.shared_actions.union(tool for tool, names in owners.items() if mine & names)
-            # Conditioned grants have their own team assignments. A stale team
-            # row cannot replace them; Cedar still checks the role and arguments.
-            allowed.difference_update(self.conditioned_teams)
-            allowed.update(tool for tool, names in self.conditioned_teams.items() if mine.intersection(names))
-            grants[self.managed_gateway] = sorted(allowed)
-        return gateways, denied, grants
+            # Conditioned grants have their own team assignments (decide's rule 2).
+            # A stale team row cannot replace them; Cedar still checks the role and arguments.
+            candidates = (inputs.shared | set(owners) | set(inputs.conditioned)
+                          | set(inputs.personal) | inputs.write_tools)
+            decisions = decide(user, principal_role, candidates, inputs).values()
+            grants[self.managed_gateway] = sorted(d.tool for d in decisions if d.allowed)
+            grant_required = sorted(d.tool for d in decisions if d.reason == "grant_required")
+        return Rights(gateways, denied, grants, grant_required)
 
     # --- one turn ---------------------------------------------------------------
 
@@ -164,7 +210,9 @@ class TurnPassService:
             attached_gateway_ids = tuple(attached_gateway_ids)
             key = pass_key or (self.pass_key(session_id) if agent.get("kind") == "runtime"
                                else secrets.token_urlsafe(32))
-            gateways, denied, grants = self.rights(user, attached_gateway_ids, include_platform=agent.get("kind") != "server")
+            role = role_name(principal_role)
+            rights = self.rights(user, attached_gateway_ids, include_platform=agent.get("kind") != "server",
+                                 principal_role=role)
             now = int(self._clock())
             expires_at = self._expires_at(user, now)
             if expires_at <= now:
@@ -174,16 +222,17 @@ class TurnPassService:
                 "sub": user.sub, "idp": user.provider or "cognito",
                 "teams": list(user.teams), "admin": bool(user.is_admin),
                 "key_hash": hashlib.sha256(key.encode("utf-8")).hexdigest(),
-                "principal_role": role_name(principal_role),
+                "principal_role": role,
                 "agent": dict(agent),
-                "gateways": gateways, "denied_tools": denied, "tool_grants": grants,
+                "gateways": rights.gateways, "denied_tools": rights.denied, "tool_grants": rights.grants,
+                "grant_required": rights.grant_required,
                 "thread_id": thread_id, "turn_id": turn_id,
                 "issued_at": now, "expires_at": expires_at,
             }
             if not self.repository.issue_if_idle(item):
                 raise PassUnavailable("The session already has a live turn pass")
             if agent.get("kind") != "server":
-                self._live[(session_id, turn_id)] = (user, attached_gateway_ids)
+                self._live[(session_id, turn_id)] = (user, attached_gateway_ids, role)
             return key
         except PassUnavailable:
             raise
@@ -199,7 +248,7 @@ class TurnPassService:
         live = self._live.get((session_id, turn_id))
         if live is None:
             return False
-        user, attached = live
+        user, attached, role = live
         if user.token_expires_at is not None and user.token_expires_at <= self._clock():
             self.revoke(session_id, turn_id)
             return False
@@ -207,10 +256,10 @@ class TurnPassService:
             if self.revocations and self.revocations.revoked(user.sub, user.token_issued_at, fail_closed=True):
                 self.revoke(session_id, turn_id)
                 return False
-            gateways, denied, grants = self.rights(user, attached)
+            rights = self.rights(user, attached, principal_role=role)
             now = int(self._clock())
             return self.repository.renew_if(session_id, turn_id, now, self._expires_at(user, now),
-                                           gateways, denied, grants)
+                                           rights.gateways, rights.denied, rights.grants, rights.grant_required)
         except Exception as exc:
             logger.warning("Could not renew the pass of session %s: %s", session_id, exc)
             return True

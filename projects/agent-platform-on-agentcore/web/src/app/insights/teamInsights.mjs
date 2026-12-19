@@ -181,6 +181,7 @@ export function toolLabel(name) {
 export function denialReasonLabel(kind, reason) {
   if (kind !== "identity") return "정책";
   if (reason === "tool_not_allowed") return "팀 전용 도구";
+  if (reason === "grant_required") return "쓰기 권한 없음";
   if (reason === "gateway_not_allowed") return "권한 없는 지식 베이스·게이트웨이";
   return "신원 확인 실패";
 }

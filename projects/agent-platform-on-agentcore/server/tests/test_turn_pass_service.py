@@ -65,12 +65,13 @@ class FakePassRepository:
         del self.rows[(pk, sk)]
         return True
 
-    def renew_if(self, session_id, turn_id, now, expires_at, gateways, denied_tools, tool_grants):
+    def renew_if(self, session_id, turn_id, now, expires_at, gateways, denied_tools, tool_grants, grant_required):
         self._maybe_fail("renew_if")
         row = self.rows.get((f"PASS#{session_id}", "PASS"))
         if not row or row["turn_id"] != turn_id or row["expires_at"] <= now:
             return False
-        row.update(expires_at=expires_at, gateways=gateways, denied_tools=denied_tools, tool_grants=tool_grants)
+        row.update(expires_at=expires_at, gateways=gateways, denied_tools=denied_tools, tool_grants=tool_grants,
+                   grant_required=grant_required)
         return True
 
 
@@ -408,3 +409,159 @@ def test_unready_team_cannot_grant_its_tools(status):
     pending = TeamConfig(name="dx", status=status, allowed_tools=["t___edit"])
     svc = service(teams=[pending], conditioned_teams={"t___cap": ["dx"]})
     assert svc.rights(DX_USER, [])[2] == {"gw-main": []}
+
+
+# --- write tools and personal grants (services/tool_access.py) -------------------
+
+from models.team import ToolReason  # noqa: E402
+from models.tool_grant import ToolGrant  # noqa: E402
+from services.tool_attribute_service import ToolAttributes, ToolAttributesUnavailable  # noqa: E402
+from services.turn_pass_service import Rights  # noqa: E402
+
+
+class Attributes:
+    def __init__(self, marks=None, error=None):
+        self.marks, self.error = dict(marks or {}), error
+
+    def all(self, fresh=False):
+        if self.error:
+            raise self.error
+        return {t: ToolAttributes(write=w, team_only=o) for t, (w, o) in self.marks.items()}
+
+
+class Grants:
+    def __init__(self, rows=(), error=None):
+        self.rows, self.error = list(rows), error
+
+    def list_for(self, sub):
+        if self.error:
+            raise self.error
+        return [g for g in self.rows if g.sub == sub]
+
+
+def grant(tool, expires_at, sub="u1", status="active"):
+    return ToolGrant(sub=sub, tool=tool, status=status, reason="needed for the weekly close", expires_at=expires_at)
+
+
+def _old_rights(svc, user, attached):
+    """What `rights()` returned before write tools and personal grants existed."""
+    gateways, denied, grants, _ = svc.rights(user, attached)
+    return gateways, denied, grants
+
+
+def test_rights_unchanged_when_no_attributes_and_no_grants():
+    hr = AuthUser(sub="hr", username="member", groups=["team:hr"])
+    teams = (team("dx", ["t___a", "t___cap", "*"]), team("hr", ["t___b"]),
+             TeamConfig(name="ops", status="error", allowed_tools=["t___c"]))
+    options = dict(teams=teams, shared_actions=["t___public"], conditioned_teams={"t___cap": ["hr"]})
+    for svc in (service(**options), service(**options, tool_attributes=Attributes(), tool_grants=Grants())):
+        assert _old_rights(svc, DX_USER, []) == (["gw-main"], ["t___b", "t___c"], {"gw-main": ["t___a", "t___public"]})
+        assert _old_rights(svc, hr, []) == (["gw-main"], ["t___a", "t___c", "t___cap"],
+                                            {"gw-main": ["t___b", "t___cap", "t___public"]})
+        assert _old_rights(svc, NOBODY, ["gw-x"]) == (["gw-main", "gw-x"], ["t___a", "t___b", "t___c", "t___cap"],
+                                                      {"gw-main": ["t___public"]})
+        assert _old_rights(svc, ADMIN, []) == (["gw-main"], [], {})
+        assert svc.rights(DX_USER, []).grant_required == [] and svc.rights(ADMIN, []).grant_required == []
+        assert service(**options, platform=()).rights(DX_USER, []) == Rights([], ["t___b", "t___c"], {}, [])
+    assert isinstance(service().rights(DX_USER, []), Rights)
+
+
+def test_pass_row_carries_grant_required():
+    svc = service(teams=(team("dx", ["t___w", "t___r"]),), tool_attributes=Attributes({"t___w": (True, False)}))
+    repo = svc.repository
+    issue(svc)
+    row = repo.rows[(f"PASS#{SID}", "PASS")]
+    assert row["tool_grants"] == {"gw-main": ["t___r"]}
+    assert row["grant_required"] == ["t___w"]
+
+
+def test_a_reasoned_team_write_tool_is_in_the_pass():
+    dx = team("dx", ["t___w"]).model_copy(update={"tool_reasons": {"t___w": ToolReason(reason="weekly close runs")}})
+    svc = service(teams=(dx,), tool_attributes=Attributes({"t___w": (True, False)}))
+    assert svc.rights(DX_USER, []).grants == {"gw-main": ["t___w"]}
+    assert svc.rights(DX_USER, []).grant_required == []
+
+
+def test_grant_expiring_mid_turn_leaves_the_pass_on_renew():
+    repo, clock = FakePassRepository(), Clock()
+    svc = service(repo, clock=clock, tool_attributes=Attributes({"t___w": (True, False)}),
+                  tool_grants=Grants([grant("t___w", 1010), grant("t___w", 99999, sub="u2")]))
+    issue(svc, role="bap-agent-runtime")
+    row = repo.rows[(f"PASS#{SID}", "PASS")]
+    assert row["tool_grants"] == {"gw-main": ["t___w"]} and row["grant_required"] == []
+    clock.now = 1010   # invalid at the expiry instant itself
+    assert svc.renew(SID, "t1") is True
+    assert row["tool_grants"] == {"gw-main": []} and row["grant_required"] == ["t___w"]
+
+
+def test_a_personal_grant_is_capped_by_the_agent_role():
+    svc = service(teams=(team("dx", ["t___a"]).model_copy(update={"execution_role_arn": "arn:aws:iam::1:role/bap/teams/bap-harness-dx"}),),
+                  tool_attributes=Attributes({"t___salary": (False, True)}),
+                  tool_grants=Grants([grant("t___salary", 99999, sub="u2"), grant("t___x", 99999, sub="u2")]),
+                  policy_engine=True, platform_roles=["bap-agent-runtime"])
+    assert svc.rights(NOBODY, [], principal_role="bap-agent-runtime").grants == {"gw-main": ["t___x"]}
+    assert svc.rights(NOBODY, [], principal_role="bap-harness-dx").grants == {"gw-main": []}
+    repo = svc.repository
+    issue(svc, user=NOBODY, role="arn:aws:iam::1:role/bap-agent-runtime")
+    assert repo.rows[(f"PASS#{SID}", "PASS")]["tool_grants"] == {"gw-main": ["t___x"]}
+
+
+def test_inactive_grants_open_nothing():
+    rows = [grant("t___a", 99999, sub="u2", status="requested"), grant("t___b", 99999, sub="u2", status="revoked"),
+            grant("t___c", 1000, sub="u2")]
+    svc = service(tool_grants=Grants(rows))
+    assert svc.access_inputs(NOBODY).personal == {}
+    assert svc.rights(NOBODY, []).grants == {"gw-main": []}
+
+
+def test_grant_store_down_issues_with_team_rights_only(caplog):
+    svc = service(teams=TEAMS, tool_grants=Grants([grant("t___b", 99999)], error=RuntimeError("dynamodb down")))
+    repo = svc.repository
+    with caplog.at_level("WARNING"):
+        issue(svc)
+    assert repo.rows[(f"PASS#{SID}", "PASS")]["tool_grants"] == {"gw-main": ["t___a"]}
+    assert "personal tool grants" in caplog.text
+
+
+def test_attributes_never_read_refuses_the_turn():
+    svc = service(teams=TEAMS, tool_attributes=Attributes(error=ToolAttributesUnavailable("never read")))
+    with pytest.raises(ToolAttributesUnavailable):
+        svc.rights(DX_USER, [])
+    with pytest.raises(PassUnavailable):
+        issue(svc)
+    assert (f"PASS#{SID}", "PASS") not in svc.repository.rows
+
+
+def test_renew_keeps_the_pass_when_attributes_fail():
+    repo, clock = FakePassRepository(), Clock()
+    attributes = Attributes()
+    svc = service(repo, clock=clock, teams=TEAMS, tool_attributes=attributes)
+    issue(svc)
+    row = dict(repo.rows[(f"PASS#{SID}", "PASS")])
+    attributes.error = ToolAttributesUnavailable("gone")
+    clock.now = 1_020
+    assert svc.renew(SID, "t1") is True
+    assert repo.rows[(f"PASS#{SID}", "PASS")] == row
+
+
+def test_renew_recomputes_with_the_role_the_turn_started_with():
+    repo, clock = FakePassRepository(), Clock()
+    grants = Grants()
+    svc = service(repo, clock=clock, tool_grants=grants, policy_engine=True, platform_roles=["bap-agent-runtime"])
+    issue(svc, user=NOBODY, role="arn:aws:iam::1:role/bap-agent-runtime")
+    grants.rows.append(grant("t___x", 99999, sub="u2"))
+    clock.now = 1_020
+    assert svc.renew(SID, "t1") is True
+    assert repo.rows[(f"PASS#{SID}", "PASS")]["tool_grants"] == {"gw-main": ["t___x"]}
+
+
+def test_the_pass_repository_renews_grant_required():
+    from unittest.mock import Mock
+    from repositories.pass_repository import PassRepository
+
+    repo = object.__new__(PassRepository)
+    repo.table = Mock()
+    assert repo.renew_if(SID, "t1", 100, 160, ["gw"], [], {"gw": []}, ["t___w"]) is True
+    call = repo.table.update_item.call_args.kwargs
+    assert "grant_required = :r" in call["UpdateExpression"]
+    assert call["ExpressionAttributeValues"][":r"] == ["t___w"]

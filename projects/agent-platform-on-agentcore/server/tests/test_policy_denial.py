@@ -104,6 +104,11 @@ def test_a_gate_refusal_is_recognised_by_its_tag():
     assert identity_denial([{"text": "Tool execution failed: " + GATE_TEXT}]) == "tool_not_allowed"
 
 
+def test_a_missing_write_grant_is_recognised():
+    text = "[identity-gate:grant_required] 권한 확인: 상태를 바꾸는 도구라 승인된 권한이 필요합니다."
+    assert identity_denial(text) == "grant_required"
+
+
 def test_a_cedar_refusal_and_an_ordinary_error_are_not_gate_refusals():
     assert identity_denial(DENIAL) is None
     assert identity_denial({"error": "Cannot divide by zero."}) is None
