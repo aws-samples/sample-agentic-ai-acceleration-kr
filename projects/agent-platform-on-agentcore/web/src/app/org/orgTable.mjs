@@ -188,10 +188,13 @@ const DRIFT = {
   provisioning_error: "프로비저닝 오류",
   stale_provisioning: "프로비저닝 멈춤",
   stale_deleting: "삭제 멈춤",
+  platform_forbid: "팀 전용 도구 정책 불일치",
 };
 
+/** Platform-wide items (no team) read as the title alone. */
 export function driftTitle(item) {
-  return `${DRIFT[item.kind] || item.kind} · ${item.team}`;
+  const title = DRIFT[item.kind] || item.kind;
+  return item.team ? `${title} · ${item.team}` : title;
 }
 
 export function parseEmails(text) {
@@ -205,11 +208,11 @@ export function parseEmails(text) {
 
 /**
  * The Organization directory's pick, as the address holds it: `?team=<name>`,
- * `?view=users|noteam|limits|audit`, or nothing for 모든 팀. The page tabs the
+ * `?view=users|noteam|limits|audit|tools|grants`, or nothing for 모든 팀. The page tabs the
  * directory replaced still land: `?tab=users` on 모든 사용자, `?tab=audit` on
- * 감사 로그.
+ * 감사 로그; `?tab=tools` and `?tab=grants` open 도구 and 권한 요청.
  *
- * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "limits"} | {kind: "audit"} | {kind: "team", name: string}} OrgView
+ * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "limits"} | {kind: "audit"} | {kind: "tools"} | {kind: "grants"} | {kind: "team", name: string}} OrgView
  * @param {URLSearchParams} params
  * @returns {OrgView}
  */
@@ -217,11 +220,11 @@ export function viewFromParams(params) {
   const team = params.get("team");
   if (team) return { kind: "team", name: team };
   const tab = params.get("tab");
-  const view = params.get("view") ?? (tab === "users" || tab === "audit" ? tab : null);
+  const view = params.get("view") ?? (tab === "users" || tab === "audit" || tab === "tools" || tab === "grants" ? tab : null);
   return ORG_VIEWS.has(view) ? { kind: view } : { kind: "teams" };
 }
 
-const ORG_VIEWS = new Set(["users", "noteam", "limits", "audit"]);
+const ORG_VIEWS = new Set(["users", "noteam", "limits", "audit", "tools", "grants"]);
 
 /** @param {OrgView} view @returns {string} the `/org` query for it, `""` for 모든 팀. */
 export function viewQuery(view) {

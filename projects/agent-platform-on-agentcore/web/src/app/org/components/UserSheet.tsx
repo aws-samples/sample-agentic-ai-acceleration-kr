@@ -6,10 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { deleteOrgUser, resetUserPassword, updateOrgUser, type OrgUser } from "@/lib/org";
+import { deleteOrgUser, fetchOrgUser, resetUserPassword, updateOrgUser, type OrgUser, type ToolGrant } from "@/lib/org";
 import { providerLabel, userStatusLabel } from "../orgTable.mjs";
 import { ToneBadge } from "./ToneBadge";
 import { UserCostLimit } from "./UserCostLimit";
+import { UserGrants } from "./UserGrants";
 import { UserUsage } from "./UserUsage";
 
 /**
@@ -26,6 +27,18 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The list rows do not carry grants; the single-person read does.
+  const [grants, setGrants] = useState<ToolGrant[]>([]);
+  const sub = user?.sub;
+  const loadGrants = () => {
+    if (!sub) return;
+    fetchOrgUser(sub).then((u) => setGrants(u.tool_grants ?? [])).catch(() => setGrants([]));
+  };
+  useEffect(() => {
+    setGrants([]);
+    loadGrants();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sub]);
 
   // Keyed on the sub, not the object: the refetch after a successful action
   // hands us a fresh `user` for the same person, and resetting then would
@@ -64,6 +77,8 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
         </section>
 
         <UserCostLimit user={user} onChanged={onChanged} />
+
+        <UserGrants key={user.sub} sub={user.sub} grants={grants} onChanged={loadGrants} />
 
         {!cognito ? (
           <section className="mt-6 grid gap-2 border-t pt-4 text-xs">

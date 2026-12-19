@@ -5,7 +5,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { driftTitle } from "../orgTable.mjs";
 import type { DriftItem } from "@/lib/org";
-import { deleteOrgTeam, provisionOrgTeam } from "@/lib/org";
+import { deleteOrgTeam, fetchGatewayTools, provisionOrgTeam, updateToolAttributes } from "@/lib/org";
+import { reapplyTarget } from "../toolGrants.mjs";
 
 const ACTION_LABEL: Record<string, string> = {
   register: "등록",
@@ -13,6 +14,7 @@ const ACTION_LABEL: Record<string, string> = {
   cleanup: "정리",
   recreate_group: "그룹 재생성",
   retry_delete: "삭제 재시도",
+  reapply: "다시 적용",
 };
 
 /**
@@ -39,6 +41,12 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
         await deleteOrgTeam(item.team);
       } else if (action === "retry_delete") {
         await deleteOrgTeam(item.team);
+      } else if (action === "reapply") {
+        // The server rewrites the whole platform forbid policy on any tool save,
+        // so saving one tool with the marks it already has re-syncs it.
+        const target = reapplyTarget(await fetchGatewayTools());
+        if (!target) throw new Error("게이트웨이에 도구가 없어 다시 적용할 수 없습니다.");
+        await updateToolAttributes(target.tool, { write: target.write, team_only: target.team_only });
       }
       onChanged();
     } catch (e) {
@@ -55,7 +63,7 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
         <TriangleExclamationPoint className="size-3.5 text-warning" />
         <span className="font-semibold text-warning">드리프트 {items.length}건</span>
         <span className="truncate text-xxs text-muted-foreground">
-          {items.slice(0, 3).map((i) => i.team).join(", ")}{items.length > 3 && " 외"} · 콘솔·IdP 에서 바뀐 항목
+          {items.slice(0, 3).map((i) => i.team || "플랫폼").join(", ")}{items.length > 3 && " 외"} · 콘솔·IdP 에서 바뀐 항목
         </span>
         <ChevronDown className={`ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
