@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Upload, TriangleExclamationPoint, FileText, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/app/components/PageHeader";
@@ -34,21 +34,24 @@ export function BundlePicker({
   selection,
   onSelect,
   disabled,
+  preset,
 }: {
   selection: BundleSelection | null;
   onSelect: (next: BundleSelection | null) => void;
   disabled?: boolean;
+  preset?: File;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const pick = useRef(0);
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  const choose = async (file: File) => {
+  const choose = useCallback(async (file: File) => {
     const token = ++pick.current;
     setProblem(null);
     const refusal = fileProblem(file, MAX_BUNDLE_BYTES);
     if (refusal) {
+      setChecking(false);
       setProblem(refusal);
       onSelect(null);
       return;
@@ -65,7 +68,12 @@ export function BundlePicker({
     } finally {
       if (token === pick.current) setChecking(false);
     }
-  };
+  }, [onSelect]);
+
+  useEffect(() => {
+    if (preset) void choose(preset);
+    return () => { pick.current += 1; };
+  }, [preset, choose]);
 
   const report = selection?.report ?? null;
 

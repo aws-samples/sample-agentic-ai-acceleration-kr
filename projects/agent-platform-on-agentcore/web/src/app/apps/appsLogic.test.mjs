@@ -183,3 +183,15 @@ test("placeholderArt: first letter of the title, a hue fixed by the id", () => {
   assert.notEqual(placeholderArt("app-glossary", "x").hue, a.hue);
   assert.ok(a.hue >= 0 && a.hue < 360);
 });
+
+test("a version says what it was made from: the artifact when there is one, else the file", async () => {
+  const { sourceHref, sourceLine, artifactBundleName } = await import("./appsLogic.mjs");
+  const source = { artifact_id: "a1", artifact_version: 2, thread_id: "t 1/x", title: "분기 보고서" };
+  assert.equal(sourceLine({ source, filename: "x.html" }), '대화의 artifact "분기 보고서" v2');
+  assert.equal(sourceLine({ source: null, filename: "dist.zip" }), "dist.zip");
+  assert.equal(sourceLine({}), "");                       // older versions recorded neither
+  assert.equal(sourceHref(source), "/?threadId=t%201%2Fx");
+  assert.equal(sourceHref(null), null);
+  assert.equal(artifactBundleName("분기/보고서"), "분기 보고서.html");
+  assert.equal(artifactBundleName("  "), "artifact.html");
+});

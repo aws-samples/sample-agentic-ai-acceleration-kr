@@ -435,3 +435,57 @@ def test_a_non_ascii_path_warns_but_is_kept():
     assert staged.info.errors == []
     assert "references/보고서.md" in staged.files
     assert any("ASCII" in w for w in staged.info.warnings)
+
+
+# --- an archive that lies about its size ------------------------------------
+
+
+def _zip_declaring(real_bytes: int, declared: int) -> bytes:
+    """A zip whose one big member inflates to `real_bytes` while both of its
+    headers say `declared`. The directory is the uploader's to write."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", GOOD_MD)
+        archive.writestr("assets/big.bin", b"\0" * real_bytes)
+    data = bytearray(buffer.getvalue())
+    size = real_bytes.to_bytes(4, "little")
+    patched = 0
+    start = 0
+    while True:
+        at = data.find(size, start)
+        if at < 0:
+            break
+        data[at:at + 4] = declared.to_bytes(4, "little")
+        patched += 1
+        start = at + 4
+    assert patched == 2  # the local header and the central directory
+    return bytes(data)
+
+
+def test_an_entry_larger_than_it_declares_is_never_inflated_whole():
+    import tracemalloc
+
+    real = MAX_BUNDLE_BYTES * 4
+    body = _zip_declaring(real, 1024)
+    assert len(body) < MAX_BUNDLE_BYTES  # it passes the upload-size check
+
+    tracemalloc.start()
+    staged = SERVICE.inspect("skill.zip", body)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert staged.info.errors
+    assert not staged.files
+    # `archive.read` inflated all of it (and then some) before cutting it down.
+    assert peak < MAX_BUNDLE_BYTES
+
+
+def test_what_actually_inflates_counts_toward_the_limit_across_entries():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("SKILL.md", GOOD_MD)
+        archive.writestr("a.bin", b"\0" * (MAX_BUNDLE_BYTES // 2))
+        archive.writestr("b.bin", b"\0" * (MAX_BUNDLE_BYTES // 2 - 4096))
+    staged = SERVICE.inspect("skill.zip", buffer.getvalue())
+    assert not [e for e in staged.info.errors if "커집니다" in e]
+    assert "a.bin" in staged.files and "b.bin" in staged.files

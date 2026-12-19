@@ -39,7 +39,7 @@ class StubRelay:
             raise ValueError(f"MCP record '{record_id}' has no endpoint URL")
         return f"https://mcp.example/{record_id}/mcp"
 
-    def read_ui_resource(self, record_id, uri):
+    def read_ui_resource(self, record_id, uri, *, detail=None):
         self.resolve_endpoint(record_id)  # Check record_id validity first
         self.read_calls.append((record_id, uri))
         return mcp_apps_routes.UiResourcePayload(
@@ -51,11 +51,12 @@ class StubRelay:
         self.resolve_endpoint(record_id)  # Check record_id validity first
         return self.tool_meta
 
-    def call_tool(self, record_id, tool_name, arguments):
+    def call_tool(self, record_id, tool_name, arguments, user=None):
         self.call_calls.append((record_id, tool_name, arguments))
+        self.callers = getattr(self, "callers", []) + [user]
         return {"content": [{"type": "text", "text": "ok"}]}
 
-    def describe_tool(self, record_id, tool_name):
+    def describe_tool(self, record_id, tool_name, *, detail=None):
         self.resolve_endpoint(record_id)
         if tool_name.split("___", 1)[-1] != "get_status":
             raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
@@ -66,7 +67,7 @@ class StubRelay:
             "_meta": self.tool_meta,
         }
 
-    def call_app_tool_checked(self, record_id, tool_name, arguments):
+    def call_app_tool_checked(self, record_id, tool_name, arguments, user=None, *, detail=None):
         """검사와 호출이 한 세션에서 일어나는 실제 경로를 흉내 낸다.
 
         visibility 판정을 스텁에서 흉내 내지 않고 실제 is_app_callable을 쓴다 —
@@ -77,7 +78,7 @@ class StubRelay:
         self.resolve_endpoint(record_id)
         if not is_app_callable(self.tool_meta):
             raise PermissionError(f"'{tool_name}' 툴은 앱에서 호출할 수 없습니다.")
-        return self.call_tool(record_id, tool_name, arguments)
+        return self.call_tool(record_id, tool_name, arguments, user=user)
 
 
 @pytest.fixture
@@ -175,23 +176,17 @@ def test_routes_never_accept_server_config(client):
     assert client.relay.call_calls == [("r1", "refresh", {})]
 
 
-def test_session_verdict_is_returned_not_raised():
-    """세션 안에서 raise하면 anyio가 ExceptionGroup으로 감싸 403이 502가 된다.
-
-    실제 MCP 서버로 검증하다 발견한 버그다. _session_list_and_call은 판정을 값으로
-    돌려주고, 예외 변환은 세션 밖에서 일어나야 한다. 스텁 테스트만으로는 잡히지
-    않으므로 계약 자체를 고정해 둔다.
-    """
-    import inspect
-
+@pytest.mark.parametrize("name, verdict", [("missing", "not_found"), ("internal", "forbidden")])
+def test_session_verdict_is_returned_not_raised(monkeypatch, name, verdict):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from mcp_core import app_session
     from services.mcp_apps_service import McpAppsRelay
 
-    source = inspect.getsource(McpAppsRelay._session_list_and_call)
-    assert "return \"not_found\", None" in source
-    assert "return \"forbidden\", None" in source
-    # 세션 컨텍스트 안에서 이 두 예외를 직접 올리면 안 된다.
-    assert "raise PermissionError" not in source
-    assert "raise ValueError" not in source
+    tool = SimpleNamespace(name="internal", meta={"ui": {"visibility": ["model"]}})
+    session = SimpleNamespace(list_tools=lambda: [tool])
+    monkeypatch.setattr(app_session, "open_session", lambda url: nullcontext(session))
+    assert McpAppsRelay(registry=object())._session_list_and_call("https://example.test", name, {}) == (verdict, None)
 
 
 def test_checked_call_maps_verdicts_to_exceptions(monkeypatch):
@@ -199,7 +194,7 @@ def test_checked_call_maps_verdicts_to_exceptions(monkeypatch):
     from services.mcp_apps_service import McpAppsRelay
 
     relay = McpAppsRelay(registry=object())
-    relay.resolve_endpoint = lambda rid: "http://example/mcp"
+    relay.resolve_endpoint = lambda rid, detail=None: "http://example/mcp"
 
     monkeypatch.setattr(
         relay, "_session_list_and_call", lambda *a, **k: ("forbidden", None)
@@ -366,3 +361,26 @@ def test_a_gateway_tool_must_declare_app_visibility():
     assert is_app_callable(None) and not declares_app_visibility(None)
     assert declares_app_visibility({"ui": {"visibility": ["model", "app"]}})
     assert not declares_app_visibility({"ui": {"visibility": ["model"]}})
+
+
+def test_the_app_button_call_names_the_person_who_clicked(client):
+    """The call is signed as the server; the pass the relay writes for it must
+    be for the person in the browser (services/turn_pass_service.server_call)."""
+    client.post("/api/mcp-apps/tools/call",
+                json={"record_id": "r1", "tool_name": "refresh", "arguments": {}})
+    assert [u.sub for u in client.relay.callers] == [USER.sub]
+
+
+def test_relay_uses_the_endpoint_of_the_authorized_revision(monkeypatch):
+    from types import SimpleNamespace
+    from services.mcp_apps_service import McpAppsRelay
+
+    original = SimpleNamespace(name="reports", status="APPROVED", custom_metadata=None,
+                               descriptor_content={"server": {"remotes": [{"url": "https://reports.example/mcp"}]}})
+    relay = McpAppsRelay(registry=SimpleNamespace(chattable_record=lambda _: original))
+    detail = relay.authorize("r", USER, teams_enabled=True)
+    def unexpected_read(_):
+        pytest.fail("The relay read the registry again after authorization")
+    monkeypatch.setattr(relay, "_chattable", unexpected_read)
+    monkeypatch.setattr(relay, "_session_list_and_call", lambda url, *a: ("ok", url))
+    assert relay.call_app_tool_checked("r", "refresh", {}, user=USER, detail=detail) == "https://reports.example/mcp"

@@ -350,6 +350,7 @@ data "aws_iam_policy_document" "task" {
     actions = [
       "bedrock-agentcore:CreateHarness",
       "bedrock-agentcore:GetHarness",
+      "bedrock-agentcore:GetHarnessEndpoint",
       "bedrock-agentcore:ListHarnesses",
       "bedrock-agentcore:UpdateHarness",
       "bedrock-agentcore:DeleteHarness",
@@ -547,11 +548,31 @@ data "aws_iam_policy_document" "task" {
     resources = ["*"]
   }
 
+  # Turn passes (modules/identity_gate): no Query and no Scan — the server
+  # reads and writes one row by key.
+  dynamic "statement" {
+    for_each = var.attach_turn_passes ? [1] : []
+    content {
+      sid    = "TurnPasses"
+      effect = "Allow"
+      actions = [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+      ]
+      resources = [var.turn_passes_table_arn]
+    }
+  }
+
   statement {
     sid    = "KnowledgeGateways"
     effect = "Allow"
     actions = [
       "bedrock-agentcore:CreateGateway",
+      # Attaching the identity gate to a knowledge gateway made before the gate
+      # existed is an UpdateGateway (GetGateway is granted with the registry's).
+      "bedrock-agentcore:UpdateGateway",
       "bedrock-agentcore:DeleteGateway",
       "bedrock-agentcore:CreateGatewayTarget",
       "bedrock-agentcore:GetGatewayTarget",
@@ -643,7 +664,7 @@ data "aws_iam_policy_document" "task" {
       sid       = "BrowserScreenshotsRead"
       effect    = "Allow"
       actions   = ["s3:GetObject"]
-      resources = ["${var.browser_screenshot_bucket_arn}/screenshots/*"]
+      resources = [for arn in split(",", var.browser_screenshot_bucket_arn) : "${arn}/screenshots/*"]
       # The bucket is named in tfvars, not created here; only ours under that name.
       condition {
         test     = "StringEquals"
@@ -912,6 +933,39 @@ data "aws_iam_policy_document" "task_apps" {
 
 # The team-membership read behind each pass (ListUsersInGroup on the pool) is
 # already in task_org above: CognitoOrgManagement.
+
+# The server may update and delete gateways because knowledge gateways are its
+# to manage, and those carry no naming rule a resource ARN could match. The
+# gateways it must never rewrite are named instead: an UpdateGateway on one of
+# them could take the identity gate (or the policy engine) off it. A managed
+# policy of its own: the inline task policy is close to IAM's 10,240-byte limit.
+data "aws_iam_policy_document" "task_gateway_guard" {
+  statement {
+    sid    = "ProtectPlatformGateways"
+    effect = "Deny"
+    actions = [
+      "bedrock-agentcore:UpdateGateway",
+      "bedrock-agentcore:DeleteGateway",
+    ]
+    resources = concat(
+      var.gateway_arn != "" ? [var.gateway_arn] : [],
+      [for id in var.protected_gateway_ids :
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:gateway/${id}"],
+    )
+  }
+}
+
+resource "aws_iam_policy" "task_gateway_guard" {
+  count  = var.protect_platform_gateways ? 1 : 0
+  name   = "${var.project}-ecs-task-gateway-guard"
+  policy = data.aws_iam_policy_document.task_gateway_guard.json
+}
+
+resource "aws_iam_role_policy_attachment" "task_gateway_guard" {
+  count      = var.protect_platform_gateways ? 1 : 0
+  role       = aws_iam_role.task.name
+  policy_arn = aws_iam_policy.task_gateway_guard[0].arn
+}
 
 resource "aws_iam_policy" "task_apps" {
   count  = var.enable_app_hosting ? 1 : 0

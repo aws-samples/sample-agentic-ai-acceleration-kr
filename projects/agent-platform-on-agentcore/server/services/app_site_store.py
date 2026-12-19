@@ -39,6 +39,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 import boto3
 from botocore.exceptions import ClientError
 
+from services.app_bundle_service import MAX_FILE_BYTES
+
 logger = logging.getLogger(__name__)
 
 PREVIEW = "preview"
@@ -109,7 +111,9 @@ def _http_get(url: str, cookie: str = "") -> Tuple[int, bytes]:
     request = urllib.request.Request(url, headers={"User-Agent": "agent-platform-app-hosting", **({"Cookie": cookie} if cookie else {})})
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as response:
-            return response.status, response.read(1024 * 1024)
+            # All of it: the caller hashes the page, and a page may be as large
+            # as a bundle lets one file be.
+            return response.status, response.read(MAX_FILE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         return exc.code, b""
 

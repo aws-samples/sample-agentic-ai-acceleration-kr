@@ -28,13 +28,10 @@ class Registry:
         self.lookups = 0
 
     def chattable_record(self, record_id):
-        meta = {"team": self.team} if self.team else None
-        return SimpleNamespace(agent_runtime_arn=RUNTIME, harness_arn=None, qualifier=None,
-                               custom_metadata=meta, team=self.team)
-
-    def team_of_record(self, record_id):
         self.lookups += 1
-        return self.team
+        meta = {"team": self.team} if self.team else None
+        return SimpleNamespace(status="APPROVED", agent_runtime_arn=RUNTIME, harness_arn=None, qualifier=None,
+                               custom_metadata=meta, team=self.team)
 
 
 def member(*teams):
@@ -83,7 +80,7 @@ def test_shared_record_and_no_caller_keep_working():
     assert config["record_team"] == "finance"
 
 
-def test_pinned_thread_is_rechecked_for_team_users_only():
+def test_pinned_thread_is_rechecked_for_each_caller():
     stored = {"agent_runtime_arn": RUNTIME, "harness_arn": None, "qualifier": None}
     existing = SimpleNamespace(agent_record_id="rec-1", agent_target=stored)
     registry = Registry("finance")
@@ -91,17 +88,17 @@ def test_pinned_thread_is_rechecked_for_team_users_only():
         bind(registry, member("hr"), existing=existing)
     assert registry.lookups == 1
     config, learned = bind(registry, AuthUser(username="a", groups=["admin"]), existing=existing)
-    assert learned is None and registry.lookups == 1   # admins skip the lookup
+    assert learned is None and registry.lookups == 2
 
 
-def test_no_declared_teams_means_no_team_checks_and_no_lookup():
+def test_no_declared_teams_preserves_records_with_legacy_team_labels():
     registry = Registry("search")   # a free-string label from before teams existed
     config, _ = bind(registry, member(), teams=Teams(enabled=False))
     assert config["record_team"] == "search"
     stored = {"agent_runtime_arn": RUNTIME, "harness_arn": None, "qualifier": None}
     existing = SimpleNamespace(agent_record_id="rec-1", agent_target=stored)
     bind(registry, member(), existing=existing, teams=Teams(enabled=False))
-    assert registry.lookups == 0
+    assert registry.lookups == 2
 
 
 HARNESS = "arn:aws:bedrock-agentcore:us-east-1:1:harness/fin_bot-abc"
@@ -176,13 +173,13 @@ class Unavailable:
     chattable_record = team_of_record = _boom
 
 
-def test_registry_outage_fails_closed_for_non_admins_with_teams():
+def test_registry_outage_fails_closed_for_every_caller():
     with pytest.raises(AgentTargetMismatch):
         bind(Unavailable(), member("finance"))
-    config, learned = bind(Unavailable(), AuthUser(username="a", groups=["admin"]))
-    assert learned is None
-    config, learned = bind(Unavailable(), member(), teams=Teams(enabled=False))
-    assert learned is None
+    with pytest.raises(AgentTargetMismatch):
+        bind(Unavailable(), AuthUser(username="a", groups=["admin"]))
+    with pytest.raises(AgentTargetMismatch):
+        bind(Unavailable(), member(), teams=Teams(enabled=False))
 
 
 def test_model_override_is_held_to_the_record_teams_list():

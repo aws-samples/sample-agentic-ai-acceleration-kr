@@ -171,3 +171,18 @@ def test_a_tool_result_that_arrived_is_persisted_with_the_call():
         "the tool result was dropped on the way to storage, so a reopened "
         f"thread shows an empty tool box: {calls[0]}"
     )
+
+
+def test_result_after_native_tool_use_stop_updates_its_saved_message():
+    results = [{"text": "[identity-gate:tool_not_allowed]"}]
+    events = TOOL_TURN + [
+        {"event": {"toolResult": {"toolUseId": "tu-1", "status": "error", "result": results}}},
+        {"event": {"messageStart": {"id": "second"}}},
+        {"event": {"contentBlockDelta": {"delta": {"text": "Refused"}}}},
+        {"event": {"messageStop": {"messageId": "second", "stopReason": "end_turn"}}},
+    ]
+    messages = persisted_messages(events)
+    saved = next(m for m in messages if m.get("id") == "m1")
+    assert saved["tool_calls"][0]["result"] == results
+    assert saved["tool_calls"][0]["status"] == "error"
+    assert "tool_calls" not in next(m for m in messages if m.get("id") == "second")

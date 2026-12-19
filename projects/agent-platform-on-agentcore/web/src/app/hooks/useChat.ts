@@ -9,6 +9,7 @@ import { listThreadArtifacts, type ArtifactEvent } from "@/lib/artifacts";
 import { v4 as uuidv4 } from "uuid";
 import type { TodoItem } from "@/app/types/types";
 import { useClient } from "@/providers/ClientProvider";
+import { useAppShell } from "@/app/components/AppShell";
 import { HumanResponse } from "@/app/types/inbox";
 import { useQueryState } from "nuqs";
 import type { AttachmentRef } from "@/lib/attachments";
@@ -47,6 +48,7 @@ export function useChat({
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
   const apiClient = useClient();
+  const { artifactStorageEnabled } = useAppShell();
 
   // Per-thread model / prompt overrides. State here so the popover and the send
   // path see the same value; persisted in thread metadata so the thread keeps
@@ -54,7 +56,7 @@ export function useChat({
   // a harness (InvokeHarness model/systemPrompt) or a runtime (invoke payload).
   const [overrides, setOverridesState] = useState<ThreadOverrides>({});
   // Set before the thread exists (a fresh chat): the PATCH has to wait until the
-  // first turn has created the thread, or it lands on a 404.
+  // thread ID has arrived in the URL.
   const pendingOverridesRef = useRef<ThreadOverrides | null>(null);
   const overridesSupported = !!(agentConfig?.harnessArn || agentConfig?.agentRuntimeArn);
 
@@ -73,10 +75,17 @@ export function useChat({
     [apiClient]
   );
 
+  const { data: cachedAgent, mutate: revalidateAgent } = useSWR(
+    threadId ? ["thread-agent", threadId] : null
+  );
   const stream = useStream<StateType>({
     threadId: threadId ?? null,
     apiClient,
-    onThreadId: setThreadId,
+    onThreadId: (id) => {
+      void setThreadId(id);
+      // A reopened empty draft acquired its agent pin when the turn started.
+      if (threadId === id && cachedAgent?.draft) void revalidateAgent();
+    },
     onFinish: () => {
       // The thread now exists server-side, so anything set before the first
       // turn can be written down.
@@ -149,7 +158,7 @@ export function useChat({
   // Artifacts persisted for this thread. A reopened thread has no streamed
   // artifacts, so without this the panel loses its cards and version history.
   const { data: storedArtifacts } = useSWR(
-    threadId ? ["thread-artifacts", threadId] : null,
+    threadId && artifactStorageEnabled ? ["thread-artifacts", threadId] : null,
     async ([, id]: [string, string]) => {
       try {
         return await listThreadArtifacts(id);
@@ -202,7 +211,7 @@ export function useChat({
   }, []);
 
   const sendMessage = useCallback(
-    (content: string, attachments?: AttachmentRef[], newThreadId?: string) => {
+    (content: string, attachments?: AttachmentRef[]) => {
       // With attachments the content becomes a block array: the text plus one
       // small reference per file. No bytes — the server resolves each reference
       // from S3 when it builds the runtime payload, so re-sending the whole
@@ -237,9 +246,7 @@ export function useChat({
         appModelContextRef.current = null;
       }
 
-      // `newThreadId`: a new chat's attachments were uploaded under an id the
-      // composer picked, so the thread this turn creates has to take that id.
-      stream.submit({ messages: allMessages }, { config, threadId: newThreadId });
+      stream.submit({ messages: allMessages }, { config });
       // Update thread list immediately when sending a message
       onHistoryRevalidate?.();
     },

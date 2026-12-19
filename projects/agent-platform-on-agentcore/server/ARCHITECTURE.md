@@ -54,7 +54,7 @@ server/
 │   ├── mcp_apps_service.py
 │   ├── usage_service.py, collector_service.py, pricing_service.py, rate_card_service.py,
 │   │   billing_service.py, telemetry_service.py, trace_service.py, observability_service.py,
-│   │   evaluation_service.py        # Insights 대시보드: 사용량 원장, 가격, Cost Explorer, CloudWatch
+│   │   evaluation_service.py        # 에이전트 현황: 사용량 원장, 가격, Cost Explorer, CloudWatch
 │   ├── directory_service.py       # Cognito sub → email
 │   ├── layout_service.py, nav_service.py   # 대시보드 레이아웃, 사용자 메뉴 노출 설정
 │
@@ -95,6 +95,35 @@ server/
 - **Runtime 에이전트** (`agentRuntimeArn`) → `AgentCoreClient`가 `InvokeAgentRuntime` 호출
 - **Managed Agent Harness** → `HarnessClient`가 `InvokeHarness` 호출,
   `harness_event_adapter`가 이벤트를 Strands 형식으로 변환
+
+### 통행증 (`services/turn_pass_service.py`)
+
+게이트웨이는 실행 역할만 보므로, 서버가 턴마다 "이 세션은 지금 이 사람의 대화"라는
+통행증을 DynamoDB(`TURN_PASS_TABLE`)에 쓰고 게이트웨이의 검문 Lambda
+(`infra/modules/identity_gate`)가 `tools/call` 마다 읽습니다. `IDENTITY_GATE_MODE` 가
+`off`(기본)면 아무것도 쓰지 않습니다.
+
+- `streaming_service` 가 실행 대상을 확정한 뒤 `issue()` 로 통행증(`sub`, 팀, 실행 역할 이름,
+  쓸 수 있는 게이트웨이, 막힌 툴, 60초 수명)을 쓰고, 통행 키를 Runtime 에는 payload
+  `pass_key`, Harness 에는 `baggage` 의 `platform.pass` 로 넘깁니다. Runtime은 같은 세션의 MCP 연결을
+  재사용하므로 세션 키를 유지하고, Harness는 턴마다 새 키를 받습니다.
+- 턴 동안 `_PassWatch` 가 20초마다 원래 로그인 토큰의 발급 시각으로 차단 여부를 확인하고
+  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 통행증 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
+  사용자가 차단되면 통행증을 지우고
+  `run_broker.cancel` 로 턴을 끝냅니다. 턴이 끝나면(정상·오류·취소) `revoke()` 합니다.
+- 쓸 수 있는 게이트웨이는 플랫폼 게이트웨이 + 에이전트에 연결된 게이트웨이이고, KB
+  게이트웨이는 `knowledge_service.gateway_access(user)` 가 읽을 수 있다고 한 것만 넣습니다.
+  플랫폼 Lambda 툴 Gateway에서는 `tool_grants[게이트웨이 ID]`의 도구만 일반 사용자에게 허용합니다.
+  그 밖의 게이트웨이는 `denied_tools`로 다른 팀 전용 툴을 제한합니다.
+- `enforce` 에서 통행증을 쓰지 못하면 턴을 시작하지 않습니다. `log_only` 에서는 그대로 진행하고
+  검문이 `no_pass` 로 기록합니다.
+- 서버가 직접 부르는 호출(MCP Apps 버튼, MCP 서버 점검)은 `server_call(user, gateway_id)` 가
+  `srv-` 세션의 일회성 통행증을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
+- 검문이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
+  사용량 원장에 `kind="identity"` 로 남기고 에이전트 현황의 정책 패널이 사유와 함께 보여 줍니다.
+
+Harness 의 실행 전 확인 훅은 microVM 의 실행 역할로 호출되므로, 훅이 쓴 질문은 서버가
+스트림에서 같은 `toolUseId` 를 본 뒤에야(`verify`) 사용자에게 보이고 답할 수 있습니다.
 
 레지스트리 레코드 없이 모델만 골라 대화하는 **기본 채팅**은 `/api/config`의 `basicChat`
 플래그로 노출되며, 허용 모델 목록(`BASIC_CHAT_ALLOWED_MODELS`)과 답할 런타임
@@ -138,9 +167,10 @@ server/
 승인된 레코드를 편집하면 AWS는 새 DRAFT 리비전을 열고 **승인본은 계속 데이터
 플레인에 제공**합니다(dual revision). 컨트롤 플레인(`GetRegistryRecord`)은 최신
 리비전만 돌려주므로 거기 상태만 보면 편집 직후 채팅이 403이 됩니다. 채팅 바인딩은
-`chattable_record`를 씁니다: 최신이 APPROVED면 그것, 아니면 데이터 플레인의 승인
-리비전(`revision="approved"`, 바인딩 ARN도 그 리비전의 것), 둘 다 없으면 최신을
-그대로 돌려 호출자가 거부합니다.
+`current_chattable_record`로 매 턴 승인 상태, 팀, 실행 ARN을 다시 확인합니다.
+최신 상태가 APPROVED면 그 리비전을 사용합니다. 새 DRAFT가 있어도 데이터 플레인이
+이전 승인본을 제공하면 그 승인본의 팀과 ARN으로 실행합니다. DEPRECATED 상태이거나
+승인본을 확인할 수 없으면 기존 대화에서도 실행을 거부합니다.
 
 ### 커스텀 메타데이터·동기화·provenance
 
@@ -187,11 +217,10 @@ files"라고 명시합니다. S3를 가리킬 수 있는 쪽은 **Harness의 ski
 그래서 역할을 이렇게 나눕니다.
 
 - **S3(`SKILLS_BUCKET`)가 번들의 원본**입니다. `skill_bundle_service`가 업로드된
-  `.md` / `.zip`을 스펙에 맞게 검증한 뒤 `skills/<name>/` 로 발행합니다. prefix는
-  frontmatter의 `name`이고, 이는 "name은 부모 디렉터리명과 같아야 한다"는 스펙
-  규칙을 자동으로 만족시키면서 이름을 공유 레지스트리의 고유 키로 만듭니다.
-  재발행 시 새 번들에 없는 객체는 삭제합니다 — harness는 레코드의 파일 목록이 아니라
-  prefix 전체를 받아가므로, 남겨두면 지운 파일이 계속 배포됩니다.
+  `.md` / `.zip`을 검증합니다. Registry 업로드는 파일 경로와 내용의 해시로
+  `skill-revisions/<해시>/<name>/`를 만듭니다. 초안을 교체해도 기존 하네스는 승인 당시의
+  파일을 계속 읽습니다. 기존 `skills/<name>/` 포인터도 읽을 수 있습니다. Registry 없이
+  운영할 때는 `skills/<name>/`에 직접 발행하고 교체하면서 빠진 파일을 정리합니다.
 - **레코드는 검색 인덱스 + 포인터**입니다. `SKILL.md`는 인라인으로 넣어
   `SearchRegistryRecords`가 랭킹할 수 있게 하고, S3 위치는
   `skillDefinition._meta["com.amazonaws.agent-platform/skillSource"]` 에 넣습니다.
@@ -290,7 +319,7 @@ terminal이라 서비스 계층에서 거부합니다.
 - `services/team_service.py` — 팀 행(`pk=TEAM, sk=<name>`). `managed_by=platform` 행만 서버가 역할·정책을 만들고 고친다; 다른 값(외부 스택이 쓴 행)은 읽기만 하고 행 값의 실행 역할을 그대로 쓴다. `allowed_tools` 는 두 종류를 담는다: 게이트웨이 이름 `<target>___<tool>`(Cedar 액션이자 하네스 `@*/<target>___<tool>`; 하네스의 `@<server>` 는 게이트웨이가 붙은 하네스 툴 이름이라 타깃 이름으로는 아무것도 맞지 않는다)과 하네스 패턴(`@builtin`, `*`; 하네스에만 전달). 변환은 `models/team.py` 의 `cedar_actions`/`harness_allowed_tools`.
 - `services/team_provisioner.py` — 팀 하나 = Cognito 그룹 `team:<name>` + IAM 역할(`<project>-harness-<name>`, 경로 `/<project>/teams/`, harness boundary 부착) + Cedar 정책(`<project>_team_<name>_tools/_shared`). 단계는 멱등이고 실패 단계가 행에 남아 재시도가 그 단계부터 이어진다. Cedar 조건은 정확 ARN 또는 세션 접미만 허용한다.
 - `services/org_directory_service.py` — 풀을 라이브로 읽고(`ListUsers` + 그룹별 `ListUsersInGroup`) Entra 는 로그인 때 적힌 `users` 행으로 보인다. 쓰기는 Cognito 에만; Entra 사용자는 호출 전에 거부.
-- `services/budget_service.py` — 일일 비용 한도. 사용자 한도는 전사 기본값(`pk=BUDGET, sk=default`)과 개인별 예외(`sk=U#<sub>`, `custom` 금액 또는 `unlimited`)로, 팀 한도는 팀 행의 `daily_cost_limit_usd` 로 정한다. `StreamingService` 가 턴 시작 시 두 번 부른다: 스레드를 예약하기 전에 `check_user`, 타깃 바인딩 뒤·스레드 행 생성 전에 `check_team`(팀은 `resolve_turn_team` 결과 그대로라 비용이 귀속되는 팀과 같다). 넘었으면 `BudgetExceeded` → 라우트가 429 로 바꾸고, 거절된 턴은 아무것도 쓰지 않는다. 오늘 비용은 원장의 `USERS#<월>/D#<일>#U#<sub>`, `TEAMS#<월>/D#<일>#G#<팀>` 항목을 키로 직접 읽는다 — `UsageService` 의 읽기는 장애를 빈 결과로 돌려줘 "0원"으로 보이기 때문이다. 읽기 실패는 경고 로그 후 통과(fail-open). 턴 단위 검사라 진행 중인 턴과 동시에 시작한 턴만큼은 한도를 넘을 수 있고, 가격 미등록 모델은 0원이다. `daily_cost_alert_usd` 는 표시 전용으로 그대로다.
+- `services/budget_service.py` — 일일 비용 한도. 사용자 한도는 전사 기본값(`pk=BUDGET, sk=default`)과 개인별 예외(`sk=U#<sub>`, `custom` 금액 또는 `unlimited`)로, 팀 한도는 팀 행의 `daily_cost_limit_usd` 로 정한다. `StreamingService` 가 턴 시작 시 두 번 부른다: 스레드를 예약하기 전에 `check_user`, 타깃 바인딩 뒤·스레드 상태 변경 전에 `check_team`(팀은 `resolve_turn_team` 결과 그대로라 비용이 귀속되는 팀과 같다). 넘었으면 `BudgetExceeded` → 라우트가 429 로 바꾸고, 거절된 턴은 아무것도 쓰지 않는다. 오늘 비용은 원장의 `USERS#<월>/D#<일>#U#<sub>`, `TEAMS#<월>/D#<일>#G#<팀>` 항목을 키로 직접 읽는다 — `UsageService` 의 읽기는 장애를 빈 결과로 돌려줘 "0원"으로 보이기 때문이다. 읽기 실패는 경고 로그 후 통과(fail-open). 턴 단위 검사라 진행 중인 턴과 동시에 시작한 턴만큼은 한도를 넘을 수 있고, 가격 미등록 모델은 0원이다. `daily_cost_alert_usd` 는 표시 전용으로 그대로다.
 - `services/registry_review.py` — Registry 승인 시 확인 항목(`source`·`permissions`·`network`). `POST /api/registry/records/{id}/status` 의 `approve` 는 `review` 에 세 항목이 모두 있어야 하고(없으면 400, 2인 승인 규칙보다 먼저 본다), 확인한 항목은 감사 원장의 `record.approve` 항목 `after.review` 에 남는다. 웹의 문구는 `web/src/app/registry/reviewChecklist.mjs` 에 있고 키 일치는 테스트가 잡는다. 플랫폼이 검사하는 것이 아니라 승인자의 확인을 기록한다.
 - `services/grounding_service.py` — 지식 베이스를 쓴 턴의 답변을 검색 결과와 대조한다(contextual grounding). 런타임과 Harness 는 검색 결과를 툴 결과로 모델에 넘겨 Converse 요청에서 "참조 문서"로 표시할 수 없으므로, 서버가 스트림에서 `…___Retrieve` 툴 결과와 최종 답변을 모아 두었다가 턴이 끝난 뒤 grounding 전용 Guardrail 에 `ApplyGuardrail` 로 한 번 묻는다(`GROUNDING_GUARDRAIL_ID`, 비면 꺼짐). 결과는 기존 `verification` 이벤트(`method: "grounding"`, `verdict`, `score`, `threshold`)로 브라우저에 보내고 메시지에 저장한다. 알림일 뿐 차단이 아니며, 검사가 실패하면 문구를 붙이지 않는다. 서비스 한도(문서 10만 자, 질문 1천 자, 답변 5천 자)를 넘으면 앞부분만 검사하고 `partial` 로 표시한다.
 - `core/deploy_guard.py` — `AUTH_ENFORCED=false` 인 채 배포 환경에서 기동하는 것을 막는다. `main.lifespan` 이 가장 먼저 부르며, ECS 메타데이터 엔드포인트·`AWS_EXECUTION_ENV=AWS_ECS_*`·`KUBERNETES_SERVICE_HOST` 중 하나가 있으면 배포로 보고 `RuntimeError` 로 기동을 실패시킨다.

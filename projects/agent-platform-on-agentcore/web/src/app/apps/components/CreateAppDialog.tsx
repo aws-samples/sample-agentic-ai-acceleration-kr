@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createApp, type AppView } from "@/lib/apps";
+import { createApp, type AppView, type ArtifactRef } from "@/lib/apps";
 import { BundlePicker, type BundleSelection } from "./BundlePicker";
 import { addressHint, appIdProblem, reportBlocks } from "../appsLogic.mjs";
 
@@ -21,15 +21,26 @@ import { addressHint, appIdProblem, reportBlocks } from "../appsLogic.mjs";
  * Upload a new app. The file is checked as soon as it is chosen, so the form can
  * say what would be refused before the upload starts; creating stores it and
  * hands the rest of the work to the server.
+ *
+ * `preset` is a file handed in by the caller (an artifact from a conversation)
+ * together with where it came from. The source is sent only while that file is
+ * still the one chosen: picking another file makes it an ordinary upload.
  */
+export interface AppPreset {
+  file: File;
+  source: ArtifactRef;
+}
+
 export function CreateAppDialog({
   open,
   onOpenChange,
   onCreated,
+  preset,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (app: AppView) => void;
+  preset?: AppPreset;
 }) {
   const [appId, setAppId] = useState("");
   const [title, setTitle] = useState("");
@@ -47,14 +58,13 @@ export function CreateAppDialog({
     !reportBlocks(selection.report);
 
   // AI-made pages usually name themselves; fill in only what is still empty.
-  const choose = (next: BundleSelection | null) => {
+  const choose = useCallback((next: BundleSelection | null) => {
     setSelection(next);
     if (!next?.report.ok) return;
-    if (!title.trim() && next.report.page_title) setTitle(next.report.page_title);
-    if (!description.trim() && next.report.page_description) {
-      setDescription(next.report.page_description);
-    }
-  };
+    const { page_title, page_description } = next.report;
+    if (page_title) setTitle((current) => current.trim() ? current : page_title);
+    if (page_description) setDescription((current) => current.trim() ? current : page_description);
+  }, []);
 
   const reset = () => {
     setAppId("");
@@ -74,6 +84,7 @@ export function CreateAppDialog({
         title: title.trim(),
         description: description.trim(),
         file: selection.file,
+        source: preset && selection.file === preset.file ? preset.source : undefined,
       });
       reset();
       onOpenChange(false);
@@ -146,6 +157,7 @@ export function CreateAppDialog({
               selection={selection}
               onSelect={choose}
               disabled={saving}
+              preset={open ? preset?.file : undefined}
             />
           </div>
 
@@ -156,7 +168,7 @@ export function CreateAppDialog({
           <Button
             variant="outline"
             disabled={saving}
-            onClick={() => onOpenChange(false)}
+            onClick={() => { reset(); onOpenChange(false); }}
           >
             취소
           </Button>

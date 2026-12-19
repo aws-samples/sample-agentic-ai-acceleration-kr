@@ -60,6 +60,7 @@ def env(monkeypatch):
         "pk": f"SESSION#{SID}", "sk": "CALL#tooluse_1", "status": "PENDING", "tool_name": "shell",
         "tool_type": "builtin", "tool_input": '{"command": "rm -rf build --token=s3cret"}',
         "input_truncated": False, "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
+        "verified": True, "owner_sub": OWNER.sub,
     }
     ledger = Ledger()
     monkeypatch.setattr(thread_routes, "thread_service", Threads())
@@ -209,3 +210,13 @@ def test_stop_that_cancelled_the_callers_own_first_turn_releases_its_question(en
     monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: True)
     assert client.post(f"/threads/{unborn}/runs/cancel").status_code == 200
     assert repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")]["status"] == "DENIED"
+
+
+def test_an_answer_to_a_question_the_stream_never_announced_is_not_found(env):
+    """A row someone wrote by invoking the hook Lambda directly: no card was
+    shown for it, and an answer to it is 404 like any unknown call."""
+    client, repo, ledger, _ = env
+    repo.rows[(f"SESSION#{SID}", "CALL#tooluse_1")]["verified"] = False
+    response = client.post(URL, json={"decision": "allow_once"})
+    assert response.status_code == 404
+    assert status_of(repo) == "PENDING"

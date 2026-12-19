@@ -31,6 +31,7 @@ MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실
 | `iam` | ECS 태스크 역할: 테이블·버킷, AgentCore, CloudWatch, Cost Explorer, Pricing, Cognito ListUsers. 웹 컨테이너는 정책이 없는 별도 역할(`web_task`)로 돈다 |
 | `agent_runtime_role` / `harness_role` / `knowledge_roles` | 런타임 실행 역할, harness 실행 역할, KB 서비스·게이트웨이 역할 |
 | `mcp_gateway` | 툴 게이트웨이: AgentCore Web Search 커넥터(`web_search_backend`, 기본 `agentcore`) + Lambda 툴(`fetch_url`·`current_time`·`calculate`·artifact), `AWS_IAM` authorizer |
+| `identity_gate` | 툴 호출의 사용자 확인(`identity_gate_mode`, 기본 `log_only`): 통행증 테이블(`<project>-turn-passes`, TTL), 검문 Lambda, 호출 기록 로그 그룹. `mcp_gateway` 의 REQUEST 인터셉터로 붙고, 내장 툴·KB 게이트웨이는 각자의 경로로 붙인다([DEPLOYMENT.md](../DEPLOYMENT.md#툴-호출의-사용자-확인)) |
 | `agent_registry` | AgentCore Agent Registry(boto3 스크립트). `auto_approval` 은 별도 `null_resource` 가 `UpdateRegistry` 로 맞추므로 값을 바꿔도 레지스트리가 재생성되지 않는다(재생성되면 레코드가 전부 지워진다) |
 | `bedrock_guardrail` | 런타임이 `GUARDRAIL_ID` 로 부착하는 Guardrail |
 | `alarms` | ALB 5xx·web healthy host·usage 테이블 쓰기 스로틀 알람 + SNS(`alert_email` 구독) |
@@ -222,9 +223,9 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
    필요 없습니다.
 4. **검증**: `curl https://<public_host>/api/auth/config` 에 `kind: "oidc"` 항목이
    보이면 서버 설정은 끝. 브라우저에서 버튼을 눌러 Microsoft 로그인 → `/auth/callback`
-   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 Insights 가 보여야
+   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 운영이 보여야
    합니다. 로그인 직후 `POST /api/auth/session` 이 200 이면 사용자 레코드가 쌓였고,
-   Insights 의 사용자 표에 이메일이 붙습니다.
+   에이전트 현황의 사용자 표에 이메일이 붙습니다.
 
 알아둘 것:
 
@@ -233,7 +234,8 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
   굳히는 편이 안전합니다.
 - `cognito:groups` 의 `admin` 은 Cognito 만의 규칙입니다. Entra 쪽 관리자는
   `oidc_admin_groups`/`oidc_admin_emails` 로만 정해지고, Entra 에 `admin` 이라는
-  그룹이 있어도 관리자가 되지 않습니다.
+  그룹이 있어도 관리자가 되지 않습니다. 이메일 규칙은 토큰의 `email_verified`가 `true`인
+  `email`에만 적용됩니다. 이 클레임이 없는 환경은 `oidc_admin_groups`에 관리자 그룹을 지정합니다.
 - 로컬 서버는 `server/.env` 의 `OIDC_ISSUER_URL`·`OIDC_CLIENT_ID`·
   `OIDC_REDIRECT_URIS=http://localhost:3000/auth/callback` 로 같은 앱 등록을 씁니다
   (`server/env.example`).

@@ -72,7 +72,7 @@ def pin(table, thread_id, record_id, agent_name):
                 "SET agent_record_id = :record, agent_name = :name"
             ),
             ConditionExpression=(
-                "attribute_not_exists(agent_record_id) OR agent_record_id = :empty"
+                "attribute_exists(thread_id) AND (attribute_not_exists(agent_record_id) OR agent_record_id = :empty)"
             ),
             ExpressionAttributeValues={
                 ":record": record_id,

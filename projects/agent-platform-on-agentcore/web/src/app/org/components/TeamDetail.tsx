@@ -245,7 +245,7 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
         </TabsContent>
         <TabsContent value="settings" className="mt-3">
           <section className="grid gap-3">
-            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만든 팀입니다. 허용 모델·툴은 하네스에만 반영되고, 삭제는 이 행만 지웁니다.</p>}
+            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만든 팀입니다. 이 화면의 변경은 외부 역할과 Cedar 정책을 갱신하지 않습니다. 팀 삭제 시 이 행을 지웁니다.</p>}
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2 grid gap-1"><Label>표시 이름</Label><Input value={label} onChange={(e) => setLabel(e.target.value)} /></div>
               <div className="grid gap-1"><Label>일일 비용 경고 (USD)</Label><Input type="number" min="0" step="0.5" value={alert} onChange={(e) => setAlert(e.target.value)} /></div>
@@ -266,6 +266,7 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
             </div>
             <div className="grid gap-1">
               <Label>허용 툴</Label>
+              <p className="text-xxs text-muted-foreground">사용자 권한 검사를 enforce로 설정하면, 플랫폼 Gateway의 일반 도구는 선택한 팀의 구성원만 호출할 수 있습니다. 마지막 팀에서 해제하면 일반 사용자의 접근이 차단됩니다.</p>
               <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                 {(known?.tools ?? []).filter((t) => !unselectable.has(t)).map((t) => (
                   <button key={t} type="button" title={t} onClick={() => toggle(tools, setTools, t)}

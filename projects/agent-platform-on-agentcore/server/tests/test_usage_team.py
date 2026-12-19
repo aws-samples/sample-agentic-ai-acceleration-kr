@@ -95,3 +95,25 @@ def test_team_daily_costs_keeps_each_day_apart():
     assert daily["finance"] == {"2026-10-09": 2_500_000, "2026-10-10": 400_000}
     assert daily["hr"] == {"2026-10-10": 0}
     assert "sales" not in daily
+
+
+def test_a_gate_refusal_is_recorded_with_its_kind_and_reason():
+    repo = StubRepo()
+    svc = UsageService(repository=repo)
+    svc.record_policy_denial(agent_record_id="rec-1", owner_sub="sub-1", team="finance", tool_name="t___secret",
+                             date="2026-10-10", kind="identity", reason="tool_not_allowed")
+    event = svc.policy_events("2026-10-01", "2026-10-31")[0]
+    assert (event["kind"], event["reason"]) == ("identity", "tool_not_allowed")
+    # Counted with the other denials: the panel's totals are "calls that were refused".
+    assert svc.policy_totals("2026-10-01", "2026-10-31")["denials"] == 1
+
+
+def test_an_old_event_without_a_kind_reads_as_policy():
+    repo = StubRepo()
+    svc = UsageService(repository=repo)
+    svc.record_policy_denial(agent_record_id="rec-1", owner_sub="sub-1", team=None, tool_name="x", date="2026-10-10")
+    for row in repo.events.values():
+        row.pop("kind", None)
+        row.pop("reason", None)
+    event = svc.policy_events("2026-10-01", "2026-10-31")[0]
+    assert (event["kind"], event["reason"]) == ("policy", "")

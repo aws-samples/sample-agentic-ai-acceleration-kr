@@ -92,7 +92,7 @@ export class ApiClient {
   }
 
   async createThread(threadData?: Record<string, any>) {
-    return this.request(`/threads`, {
+    return this.request<{ thread_id: string }>(`/threads`, {
       method: "POST",
       body: JSON.stringify(threadData || {}),
     });
@@ -258,6 +258,7 @@ export class ApiClient {
       success: boolean;
       access_token?: string;
       id_token?: string;
+      refresh_token?: string;
       expires_in?: number;
       error?: string;
     }>("/api/auth/refresh", {

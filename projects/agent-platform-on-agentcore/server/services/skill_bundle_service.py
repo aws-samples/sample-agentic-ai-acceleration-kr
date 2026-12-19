@@ -9,8 +9,10 @@ the bundle and the registry record only points at it.
 
 Uploads arrive as a single `.md` file or a `.zip`, are validated against the
 AgentSkills specification before anything is written, and are published to
-`s3://SKILLS_BUCKET/skills/<name>/` — the prefix the harness skill source names.
+a content-addressed S3 prefix for registry revisions or `skills/<name>/` for
+registry-free bucket uploads.
 """
+import hashlib
 import io
 import logging
 import mimetypes
@@ -18,6 +20,7 @@ import posixpath
 import re
 import stat
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -44,6 +47,9 @@ from models.skill import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How much of a zip member is inflated per read (see _read_bounded).
+_READ_CHUNK = 1024 * 1024
 
 # Every bundle lands under this prefix, one directory per skill name.
 SKILLS_PREFIX = "skills"
@@ -123,6 +129,26 @@ def _entry_name(info: zipfile.ZipInfo) -> str:
         return name
 
 
+def _read_bounded(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, limit: int) -> Optional[bytes]:
+    """The entry's bytes, or None when it inflates past `limit`.
+
+    Never holds more than `limit` plus one read's worth: `read(n)` on a zip
+    member inflates at most about `n` bytes at a time, unlike `read()`.
+    """
+    chunks: List[bytes] = []
+    size = 0
+    with archive.open(entry) as stream:
+        while True:
+            chunk = stream.read(min(_READ_CHUNK, limit - size + 1))
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > limit:
+                return None
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _is_symlink(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(info.external_attr >> 16)
 
@@ -177,6 +203,15 @@ def body_of(markdown: str) -> str:
     return markdown[match.end():] if match else markdown
 
 
+def revision_prefix(name: str, files: Dict[str, bytes]) -> str:
+    """Content-address the complete directory, including file boundaries and names."""
+    digest = hashlib.sha256()
+    for path, body in sorted(files.items()):
+        digest.update(path.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(body).digest())
+    return f"skill-revisions/{digest.hexdigest()}/{name}/"
+
+
 class SkillBundleService:
     def __init__(self, bucket: Optional[str] = None, region: Optional[str] = None):
         self.bucket = bucket if bucket is not None else SKILLS_BUCKET
@@ -215,7 +250,9 @@ class SkillBundleService:
                 info=SkillBundleInfo(
                     total_bytes=len(body),
                     errors=[
-                        f"번들이 너무 큽니다 ({len(body) // 1024} KB). 한도는 "
+                        # No size: the route stops reading one byte past the
+                        # limit, so the length here is not the upload's.
+                        "번들이 너무 큽니다. 한도는 "
                         f"{MAX_BUNDLE_BYTES // (1024 * 1024)} MB입니다."
                     ],
                 )
@@ -295,6 +332,7 @@ class SkillBundleService:
 
         raw: Dict[str, bytes] = {}
         errors: List[str] = []
+        budget, used = MAX_BUNDLE_BYTES, 0
         for entry in entries:
             name = _entry_name(entry)
             if entry.is_dir() or _is_noise(name):
@@ -308,7 +346,34 @@ class SkillBundleService:
             if _is_symlink(entry):
                 errors.append(f"심볼릭 링크는 올릴 수 없습니다: '{name}'.")
                 continue
-            raw[name.replace("\\", "/")] = archive.read(entry)
+            # The declared sizes above come from the archive's own directory,
+            # which its author writes. `archive.read` inflates the whole stream
+            # and only then cuts it to the declared size, so an entry declaring
+            # 1 KB over a 300 MB stream cost 600 MB of memory. Read with a
+            # ceiling instead: what is left of the bundle's budget, one byte
+            # over so "more than that" is told from "exactly that".
+            # ZipExtFile bounds Deflate output per read. Other codecs may
+            # decompress their entire input chunk before applying that limit.
+            if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                return {}, [f"지원하는 zip 압축 방식은 Store와 Deflate입니다: '{name}'."], warnings, None
+            try:
+                data = _read_bounded(archive, entry, budget - used)
+            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError):
+                # A member whose bytes do not match its own header (size or
+                # checksum), or one that is encrypted or oddly compressed.
+                return {}, [f"zip 항목을 읽을 수 없습니다: '{name}'."], warnings, None
+            if data is None:
+                return (
+                    {},
+                    [
+                        "압축을 풀면 너무 커집니다. 한도는 "
+                        f"{MAX_BUNDLE_BYTES // (1024 * 1024)} MB입니다."
+                    ],
+                    warnings,
+                    None,
+                )
+            used += len(data)
+            raw[name.replace("\\", "/")] = data
 
         if errors:
             return {}, errors, warnings, None
@@ -473,9 +538,9 @@ class SkillBundleService:
     def uri_for(self, name: str) -> str:
         return f"s3://{self.bucket}/{self.prefix_for(name)}"
 
-    def publish(self, staged: StagedBundle) -> SkillSource:
+    def publish(self, staged: StagedBundle, *, revision: bool = False) -> SkillSource:
         """
-        Write a validated bundle to `skills/<name>/`, pruning what it replaced.
+        Write a registry revision to its immutable prefix, or replace a bucket-only bundle.
 
         Pruning is why this lists the prefix first: replacing a bundle that used
         to have `scripts/old.py` must not leave that file behind for the harness
@@ -488,8 +553,8 @@ class SkillBundleService:
             )
 
         name = staged.info.name
-        prefix = self.prefix_for(name)
-        existing = {obj.path for obj in self._list_prefix(prefix)}
+        prefix = revision_prefix(name, staged.files) if revision else self.prefix_for(name)
+        existing = set() if revision else {obj.path for obj in self._list_prefix(prefix)}
 
         for path, data in staged.files.items():
             self.s3.put_object(
@@ -505,7 +570,7 @@ class SkillBundleService:
             logger.info("Pruned %d stale object(s) from %s", len(stale), prefix)
 
         return SkillSource(
-            uri=self.uri_for(name),
+            uri=f"s3://{self.bucket}/{prefix}",
             files=sorted(staged.files),
             total_bytes=staged.info.total_bytes,
             published_at=datetime.now(timezone.utc).isoformat(),

@@ -12,7 +12,7 @@ import { formatThreadTime, shortThreadId } from "@/app/insights/threadRows.mjs";
 import { cn } from "@/lib/utils";
 
 /**
- * Grouped multi-selects for the evaluation launcher (Insights → 품질 평가).
+ * Grouped multi-selects for the evaluation launcher (에이전트 현황 → 품질 평가).
  *
  * Both lists it needs — the evaluator catalogue and the agent's threads — are
  * thirty-odd rows that read as one block when laid flat, and both are chosen

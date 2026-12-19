@@ -6,6 +6,7 @@ import {
   WIDGET_IDS,
   moveWidget,
   reconcileLayout,
+  replaceViewWidgets,
   setSpan,
   spanClass,
   toggleWidget,
@@ -150,4 +151,16 @@ test("both old cost widgets hidden stays hidden after the merge", () => {
     ],
   });
   assert.equal(result.widgets.find((w) => w.id === "cost_composition").visible, false);
+});
+
+test("editing a view preserves hidden widgets and the interleaved slots of other views", () => {
+  const widgets = [
+    { id: "kpi", span: "full", visible: true },
+    { id: "teams", span: "half", visible: false },
+    { id: "trend", span: "half", visible: true },
+    { id: "model_mix", span: "full", visible: true },
+  ];
+  const updated = [{ ...widgets[2], visible: false }, { ...widgets[0], span: "half" }];
+  assert.deepEqual(replaceViewWidgets(widgets, updated), [updated[0], widgets[1], updated[1], widgets[3]]);
+  assert.equal(widgets[0].id, "kpi");
 });

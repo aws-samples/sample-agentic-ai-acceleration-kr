@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fileFillsPanel, fileRendererFor } from "./filePreviewRenderer.mjs";
+import { fileFillsPanel, fileRendererFor, cardShowsImage } from "./filePreviewRenderer.mjs";
 
 test("docx, pdf and pptx render in the browser", () => {
   assert.equal(fileRendererFor("보고서.docx"), "docx");
@@ -46,4 +46,30 @@ test("html files fill the panel like html artifacts; documents flow", () => {
   assert.equal(fileFillsPanel("index.HTM"), true);
   assert.equal(fileFillsPanel("report.docx"), false);
   assert.equal(fileFillsPanel(undefined), false);
+});
+
+/* A harness browser screenshot never reaches the chat as an image: the built-in
+   browser tool answers "Screenshot saved as /home/output/x.png" and InvokeHarness
+   carries only text and json. The file is swept into an artifact after the turn,
+   and its card was a filename — the picture sat one click away. */
+test("an image file's card shows the picture itself", () => {
+  assert.equal(
+    cardShowsImage({ kind: "file", filename: "20250101_example_com.png", sizeBytes: 76084 }),
+    true,
+  );
+  assert.equal(cardShowsImage({ kind: "file", filename: "shot.JPG" }), true);
+});
+
+test("other files, and other kinds, keep the plain card", () => {
+  assert.equal(cardShowsImage({ kind: "file", filename: "report.docx" }), false);
+  assert.equal(cardShowsImage({ kind: "svg", filename: "logo.png" }), false);
+  assert.equal(cardShowsImage({ kind: "file" }), false);
+});
+
+test("an image that was never stored, or is too large to inline, keeps the plain card", () => {
+  assert.equal(cardShowsImage({ kind: "file", filename: "a.png", stored: false }), false);
+  assert.equal(
+    cardShowsImage({ kind: "file", filename: "a.png", sizeBytes: 9 * 1024 * 1024 }),
+    false,
+  );
 });

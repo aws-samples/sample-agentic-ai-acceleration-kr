@@ -7,30 +7,23 @@ runtime or harness the server's role can invoke, approved record or not. The
 target now comes from the registry record itself (or from the server's default
 runtime when there is no record), and a client value that disagrees is refused.
 
-The record is not re-read on every turn: GetRegistryRecord is slow on a cold
-client and the thread already pins its agent. The target derived at pin time is
-stored on the thread (Thread.agent_target) and reused while the client keeps
-sending the same ARNs; only a change — a recomposed harness has a new ARN —
-goes back to the registry to verify the new value.
+Each turn reads its current approved revision. The stored record ID pins the
+conversation to an agent, while the current revision determines the target and
+its team even when a request repeats a previously authorized ARN.
 
 Threads the retired basic-chat path pinned (`__basic_chat__`, no record) are
 moved onto the default agent's record on their next turn; the model they were
 pinned to is carried as the thread's override when it is still allowed.
 
-Known gap, kept deliberately: a server with neither a default runtime nor a
-record for the turn has nothing to bind against and lets the request through
-with a warning. Deployed stacks always have AGENT_RUNTIME_ARN.
 """
 import logging
 from typing import Any, Dict, Optional, Tuple
 
-from botocore.exceptions import ClientError
-
 from core import config as cfg
 from core.auth import AuthUser
-from services.default_agent import default_record
+from services.default_agent import default_record, is_default_record
 from services.default_agent import _runtime_arn as _default_runtime_arn
-from services.registry_service import RegistryNotConfigured, is_registry_unavailable, registry_enabled
+from services.registry_service import RegistryNotConfigured, registry_enabled
 from services.team_access import can_see, team_of, visibility_known
 
 logger = logging.getLogger(__name__)
@@ -46,18 +39,8 @@ class AgentTargetMismatch(Exception):
     """
 
 
-# The AWS error codes that are a verdict about *this record id* rather than about
-# the registry being reachable. `is_registry_unavailable` lumps every ClientError
-# into "fall back to deployed resources", which is right for an SCP or an outage
-# but would let a made-up record id skip the checks that depend on the record.
-_RECORD_VERDICT_CODES = {"ValidationException", "ResourceNotFoundException"}
-
-
-def is_record_verdict(exc: Exception) -> bool:
-    """True when the failure says the record id itself is bad, not the registry."""
-    if not isinstance(exc, ClientError):
-        return False
-    return exc.response.get("Error", {}).get("Code") in _RECORD_VERDICT_CODES
+class AgentNotApproved(AgentTargetMismatch):
+    """The selected record has no current approved revision available for this turn."""
 
 
 def _target(runtime_arn: Optional[str], harness_arn: Optional[str], qualifier: Optional[str]) -> Target:
@@ -85,65 +68,33 @@ def _apply(config: Dict[str, Any], expected: Target) -> None:
         config[key] = value
 
 
-def _sent_matches(config: Dict[str, Any], stored: Target) -> bool:
-    """Every ARN the client sent agrees with what the thread already bound."""
-    return all(not config.get(key) or config.get(key) == stored.get(key) for key in stored)
-
-
-def deployed_id_usable(record_id: str, registry_service: Any) -> bool:
-    """Whether a synthetic `deployed:<arn>` id may stand in for a registry record.
-
-    The id exists for one reason: a deployment whose registry is off or cannot
-    answer still has to chat with what is deployed. With a working registry it
-    was a way around curation — any READY harness, approved or not, bound under
-    it, and composing a harness is open to every signed-in user. So it is
-    honoured only where the listing itself would have produced it:
-
-    - the registry is not configured, or
-    - the registry is configured but unreachable right now, or
-    - it names the server's default runtime, which chat falls back to when no
-      record points at it (`default_agent.default_record`).
-    """
+def deployed_id_usable(record_id: str) -> bool:
     if not registry_enabled():
         return True
     default_arn = _default_runtime_arn(None)
-    if default_arn and record_id == f"deployed:{default_arn}":
-        return True
-    reachable = getattr(registry_service, "reachable", None)
-    if reachable is None:
-        # No way to tell: fail closed, the registry is configured.
-        return False
-    return not reachable()
+    return bool(default_arn and record_id == f"deployed:{default_arn}")
 
 
-def _resolve_record(record_id: str, registry_service: Any) -> Optional[Any]:
-    """The record a turn binds to, or None when the registry cannot answer.
-
-    None mirrors `StreamingService._require_approved`: a registry that is off or
-    failing on the AWS side degrades to the deployed-resource fallback and the
-    turn keeps what the client sent. A verdict about the record itself (bad id,
-    deleted) is not an outage and fails closed.
-    """
+def _resolve_record(record_id: str, registry_service: Any, name: str = "") -> Optional[Any]:
+    """Read one revision for approval, team visibility, and invocation target."""
     try:
         if record_id.startswith("deployed:"):
-            if not deployed_id_usable(record_id, registry_service):
-                raise AgentTargetMismatch(
-                    f"Agent record {record_id} is not a registry record; choose the agent from the registry"
-                )
-            # Lazy: routes import services, not the other way round.
+            if not deployed_id_usable(record_id):
+                raise AgentNotApproved("Choose an approved registry agent")
             from routes.registry import _deployed_detail
-
             return _deployed_detail(record_id)
-        # Same revision the approval gate accepted: the approved one, which
-        # is also whose ARNs curation reviewed.
-        return registry_service.chattable_record(record_id)
+        read = getattr(registry_service, "current_chattable_record", None) or registry_service.chattable_record
+        record = read(record_id)
     except RegistryNotConfigured:
         return None
-    except Exception as exc:  # noqa: BLE001 — classified below
-        if is_registry_unavailable(exc) and not is_record_verdict(exc):
-            logger.warning("Registry unavailable; cannot derive target for %s: %s", record_id, exc)
-            return None
-        raise AgentTargetMismatch(f"Agent record {record_id} could not be resolved: {exc}") from exc
+    except AgentNotApproved:
+        raise
+    except Exception as exc:
+        raise AgentNotApproved(f"Agent record {record_id} could not be verified") from exc
+    status = (getattr(record, "status", None) or "").upper()
+    if status != "APPROVED":
+        raise AgentNotApproved(f"Agent '{name or record_id}' is not approved for chat (status: {status or 'unknown'}).")
+    return record
 
 
 def _target_of(record: Any, default_client: Any) -> Optional[Target]:
@@ -158,19 +109,12 @@ def _target_of(record: Any, default_client: Any) -> Optional[Target]:
     return _target(runtime_arn, harness_arn, getattr(record, "qualifier", None))
 
 
-def _record_target(record_id: str, registry_service: Any, default_client: Any) -> Optional[Target]:
-    """The ARNs the record resolves to, or None when the registry cannot answer."""
-    record = _resolve_record(record_id, registry_service)
-    return None if record is None else _target_of(record, default_client)
-
-
 def _teams_enabled(team_service: Any) -> bool:
-    return bool(getattr(team_service, "enabled", False))
-
-
-def _is_restricted(caller: Optional[AuthUser], teams_enabled: bool) -> bool:
-    """Only a non-admin caller in a deployment with teams can be refused a record."""
-    return teams_enabled and caller is not None and not caller.is_admin
+    try:
+        strict = getattr(team_service, "list_for_authorization", None)
+        return bool(strict()) if strict is not None else bool(getattr(team_service, "enabled", False))
+    except Exception as exc:
+        raise AgentTargetMismatch("Team access could not be verified") from exc
 
 
 def _ensure_visible(
@@ -183,40 +127,6 @@ def _ensure_visible(
 ) -> None:
     if not can_see(team, caller, teams_enabled=teams_enabled, known=known):
         raise AgentTargetMismatch(f"Agent record {record_id} is not available to this user")
-
-
-def _deployed_team(record_id: str) -> Tuple[Optional[str], bool]:
-    """(team, known) of a `deployed:<arn>` id, from the harness `Team` tag the
-    fallback listing reads. Never a GetRegistryRecord: the id is not a record."""
-    from routes.registry import _deployed_detail  # lazy: routes import services
-
-    try:
-        detail = _deployed_detail(record_id)
-    except Exception as exc:  # noqa: BLE001 — gone or unreadable: fail closed
-        logger.warning("Could not resolve deployed record %s: %s", record_id, exc)
-        return None, False
-    return team_of(detail), visibility_known(detail)
-
-
-def _pinned_team(
-    record_id: str, registry_service: Any, caller: Optional[AuthUser], teams_enabled: bool
-) -> Tuple[Optional[str], bool]:
-    """(team, known) of a record already pinned to the thread — looked up only
-    for a caller who could be refused (a non-admin in a deployment with teams),
-    so every other turn costs no extra call."""
-    if not _is_restricted(caller, teams_enabled):
-        return None, True
-    if record_id.startswith("deployed:"):
-        return _deployed_team(record_id)
-    try:
-        return registry_service.team_of_record(record_id), True
-    except RegistryNotConfigured:
-        return None, False
-    except Exception as exc:  # noqa: BLE001
-        if is_registry_unavailable(exc) and not is_record_verdict(exc):
-            # Cannot tell whose record this is: fail closed for this caller.
-            return None, False
-        raise AgentTargetMismatch(f"Agent record {record_id} could not be resolved: {exc}") from exc
 
 
 def _check_model_override(
@@ -241,7 +151,10 @@ def _check_model_override(
     names = [record_team] if record_team else list(caller.teams)
     if not names:
         return
-    limit = team_service.allowed_models_for(names)
+    try:
+        limit = team_service.allowed_models_for(names)
+    except Exception as exc:
+        raise AgentTargetMismatch("Team model access could not be verified") from exc
     if limit is not None and model_id not in limit:
         raise AgentTargetMismatch(f"Model '{model_id}' is not allowed for your team")
 
@@ -263,6 +176,8 @@ def _bind_record(
     config["record_team"] = team
     expected = _target_of(record, default_client)
     if expected is None:
+        if config.get("agent_runtime_arn") or config.get("harness_arn"):
+            raise AgentTargetMismatch("This agent has no configured target")
         return config, None
     _apply(config, expected)
     return config, expected
@@ -305,6 +220,11 @@ def _translate_legacy_basic_chat(
     record = default_record(registry_service)
     if record is None:
         raise AgentTargetMismatch("The default agent is not deployed; this basic-chat thread cannot be continued")
+    if not record.record_id.startswith("deployed:"):
+        selected_arn = record.agent_runtime_arn
+        record = _resolve_record(record.record_id, registry_service)
+        if record is None or not is_default_record(record, selected_arn):
+            raise AgentTargetMismatch("The selected default agent has changed")
     requested = config.get("registry_record_id")
     if requested and requested not in (cfg.LEGACY_BASIC_CHAT_RECORD_ID, record.record_id):
         raise AgentTargetMismatch("A basic-chat thread can only continue with the default agent")
@@ -386,7 +306,7 @@ def bind_execution(
             # With a registry, an agent runs only through an approved record:
             # an ARN the client names here would skip that. Without one there
             # is no approval to skip, and the request is used as sent.
-            if registry_enabled() and (config.get("agent_runtime_arn") or config.get("harness_arn")):
+            if (registry_enabled() or cfg.AUTH_ENFORCED) and (config.get("agent_runtime_arn") or config.get("harness_arn")):
                 raise AgentTargetMismatch("No default agent is deployed; choose a registered agent")
             return config, None
         _apply(config, expected)
@@ -394,23 +314,16 @@ def bind_execution(
 
     config["registry_record_id"] = record_id
     stored = getattr(existing_thread, "agent_target", None) if pinned_record == record_id else None
-    if stored and _sent_matches(config, stored):
-        team, known = _pinned_team(record_id, registry_service, caller, teams_enabled)
-        _ensure_visible(record_id, team, caller, teams_enabled=teams_enabled, known=known)
-        _check_model_override(config, caller, team_service, team)
-        config["record_team"] = team
-        _apply(config, stored)
-        return config, None
-
-    record = _resolve_record(record_id, registry_service)
+    record = _resolve_record(record_id, registry_service, config.get("registry_agent_name") or "")
     if record is None:
-        # Registry unreachable: the client-sent target cannot be checked against
-        # any team, so a caller who could be refused is refused.
+        if cfg.AUTH_ENFORCED:
+            raise AgentNotApproved("Choose a deployed agent when the registry is not configured")
         _ensure_visible(record_id, None, caller, teams_enabled=teams_enabled, known=False)
         _check_model_override(config, caller, team_service, None)
         config["record_team"] = None
         return config, None
-    return _bind_record(
+    config, expected = _bind_record(
         config, record, record_id,
         caller=caller, team_service=team_service, teams_enabled=teams_enabled, default_client=default_client,
     )
+    return config, None if expected == stored else expected

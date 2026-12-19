@@ -33,7 +33,7 @@ from services.registry_service import (  # noqa: E402
     _merge_descriptor_content,
     skill_source_of,
 )
-from services.skill_bundle_service import SkillBundleService  # noqa: E402
+from services.skill_bundle_service import SkillBundleService, revision_prefix  # noqa: E402
 
 BUCKET = "ap-skills"
 URI = f"s3://{BUCKET}/skills/pdf-processing/"
@@ -340,8 +340,8 @@ def test_a_legacy_inline_record_still_publishes_its_markdown():
 
     skills = svc._resolve_skills(["rec-2"], [])
 
-    assert skills == [{"s3": {"uri": f"s3://{BUCKET}/skills/company-style/"}}]
-    assert svc._s3.put == [("skills/company-style/SKILL.md", "text/markdown")]
+    assert skills == [{"s3": {"uri": f"s3://{BUCKET}/{revision_prefix('company-style', {'SKILL.md': SKILL_MD.encode()})}"}}]
+    assert svc._s3.put == [(revision_prefix("company-style", {"SKILL.md": SKILL_MD.encode()}) + "SKILL.md", "text/markdown")]
 
 
 def test_a_record_with_neither_a_bundle_nor_markdown_is_refused():
@@ -363,7 +363,7 @@ def test_both_kinds_compose_together_alongside_aws_skills():
 
     assert skills == [
         {"s3": {"uri": URI}},
-        {"s3": {"uri": f"s3://{BUCKET}/skills/company-style/"}},
+        {"s3": {"uri": f"s3://{BUCKET}/{revision_prefix('company-style', {'SKILL.md': SKILL_MD.encode()})}"}},
         {"awsSkills": {"paths": ["core-skills/*"]}},
     ]
 
@@ -405,3 +405,17 @@ def test_the_compose_request_carries_the_prefix_into_create_harness():
     assert svc._resolve_skills(req.skill_record_ids, req.aws_skill_paths) == [
         {"s3": {"uri": URI}}
     ]
+
+
+def test_registry_revisions_preserve_running_harness_files():
+    svc = service(existing=["skills/pdf-processing/SKILL.md"])
+    first = svc.inspect("bundle.zip", bundle({"scripts/extract.py": "v1"}))
+    second = svc.inspect("bundle.zip", bundle({"scripts/extract.py": "v2"}))
+    approved = svc.publish(first, revision=True)
+    draft = svc.publish(second, revision=True)
+    assert approved.uri != draft.uri
+    assert approved.uri.endswith("/pdf-processing/")
+    assert svc.publish(first, revision=True).uri == approved.uri
+    assert svc.list_files(approved.uri) == svc.list_files(draft.uri)
+    assert svc._s3.deleted == []
+    assert "skills/pdf-processing/SKILL.md" in svc._s3.objects

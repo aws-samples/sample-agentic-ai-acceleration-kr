@@ -5,7 +5,8 @@
 """
 import logging
 import threading
-from typing import Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional
 
 from botocore.exceptions import ClientError
 
@@ -117,14 +118,15 @@ class McpAppsRelay:
         self._bad_endpoints: set = set()
         self._lock = threading.Lock()
 
-    def _chattable(self, record_id: str) -> Any:
+    def _chattable(self, record_id: str, *, fresh: bool = False) -> Any:
         """The revision chat binds to: the approved one, not an unreviewed edit.
 
         An app only exists because an agent called this record's tool, and chat
         runs the approved revision — so the relay must reach that revision's
         endpoint too, never a DRAFT's URL nobody has reviewed.
         """
-        read = getattr(self._registry, "chattable_record", None) or self._registry.get_record
+        read = getattr(self._registry, "current_chattable_record", None) if fresh else None
+        read = read or getattr(self._registry, "chattable_record", None) or self._registry.get_record
         try:
             return read(record_id)
         except ClientError as exc:
@@ -133,7 +135,7 @@ class McpAppsRelay:
                 raise ValueError(f"MCP record '{record_id}' 를 찾을 수 없습니다.")
             raise
 
-    def authorize(self, record_id: str, caller: Any, *, teams_enabled: bool) -> None:
+    def authorize(self, record_id: str, caller: Any, *, teams_enabled: bool) -> Any:
         """Refuse a caller who could not have been served this record by chat.
 
         The relay calls the endpoint with this server's own credentials, so the
@@ -141,17 +143,18 @@ class McpAppsRelay:
         signed-in user and another team's — or an unapproved — MCP server.
         `PermissionError` → 403, `ValueError` (no such record) → 400.
         """
+        detail = self._chattable(record_id, fresh=True)
         if caller is None or getattr(caller, "is_admin", False):
-            return
-        detail = self._chattable(record_id)
+            return detail
         if (getattr(detail, "status", None) or "").upper() != "APPROVED":
             raise PermissionError("승인되지 않은 MCP 서버입니다.")
         if not can_see(
             team_of(detail), caller, teams_enabled=teams_enabled, known=visibility_known(detail)
         ):
             raise PermissionError("이 MCP 서버를 쓸 수 없습니다.")
+        return detail
 
-    def resolve_endpoint(self, record_id: str) -> str:
+    def resolve_endpoint(self, record_id: str, detail: Any = None) -> str:
         """레지스트리 레코드에서 MCP 엔드포인트 URL을 얻는다.
 
         브라우저가 보낸 값을 쓰지 않는 것이 이 메서드의 존재 이유다.
@@ -161,7 +164,8 @@ class McpAppsRelay:
         ValidationException/ResourceNotFound가 502로 나가고, AWS 내부 메시지가
         응답 본문에 그대로 노출된다 — 배포 환경에서 실제로 그랬다.
         """
-        detail = self._chattable(record_id)
+        if detail is None:
+            detail = self._chattable(record_id)
 
         url = _mcp_url(detail.descriptor_content)
         if url:
@@ -320,8 +324,8 @@ class McpAppsRelay:
             "meta": meta if isinstance(meta, dict) else None,
         }
 
-    def read_ui_resource(self, record_id: str, uri: str) -> UiResourcePayload:
-        url = self.resolve_endpoint(record_id)
+    def read_ui_resource(self, record_id: str, uri: str, *, detail: Any = None) -> UiResourcePayload:
+        url = self.resolve_endpoint(record_id, detail)
         result = self._session_read(url, uri)
         return parse_resource_result(result, uri)
 
@@ -333,7 +337,7 @@ class McpAppsRelay:
                 return meta if isinstance(meta, dict) else None
         raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
 
-    def describe_tool(self, record_id: str, tool_name: str) -> Dict[str, Any]:
+    def describe_tool(self, record_id: str, tool_name: str, *, detail: Any = None) -> Dict[str, Any]:
         """앱을 띄운 툴의 정의(MCP `Tool`)를 돌려준다 — `hostContext.toolInfo` 용.
 
         규격의 `toolInfo.tool` 은 name·inputSchema 를 포함한 툴 정의다. 게이트웨이 경유
@@ -344,12 +348,12 @@ class McpAppsRelay:
         Raises:
             ValueError: 그런 툴이 없다 (라우트가 400 으로 옮긴다).
         """
-        url = self.resolve_endpoint(record_id)
+        url = self.resolve_endpoint(record_id, detail)
         by_name = {
             getattr(tool, "name", None): tool for tool in self._session_list_tools(url)
         }
         tool = by_name.get(
-            _prefix_free(tool_name, by_name, self._harness_prefix(record_id))
+            _prefix_free(tool_name, by_name, _tool_name(detail.name) if detail is not None else self._harness_prefix(record_id))
         )
         if tool is None:
             raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
@@ -369,14 +373,39 @@ class McpAppsRelay:
         described.setdefault("inputSchema", {"type": "object"})
         return described
 
+    @contextmanager
+    def _pass_headers(self, url: str, user: Any) -> Iterator[Optional[Dict[str, str]]]:
+        """Headers for a call this server signs to a gateway: a one-call pass
+        naming `user`, so the gate there records and judges the person, not
+        the server. None for any other endpoint, without a person, or with
+        the gate off — the call is then exactly what it was."""
+        from mcp_core.app_session import _host_and_path, _is_agentcore_gateway_url
+
+        service = getattr(self, "turn_pass_service", None)
+        if service is None or not _is_agentcore_gateway_url(url):
+            yield None
+            return
+        if user is None:
+            if service.enforcing:
+                from services.turn_pass_service import PassUnavailable
+                raise PassUnavailable("A gateway call requires an authenticated caller")
+            yield None
+            return
+        gateway_id = _host_and_path(url)[0].split(".", 1)[0]
+        with service.server_call(user, gateway_id) as headers:
+            yield headers or None
+
     def call_tool(
-        self, record_id: str, tool_name: str, arguments: Dict[str, Any]
+        self, record_id: str, tool_name: str, arguments: Dict[str, Any], user: Any = None
     ) -> Any:
         url = self.resolve_endpoint(record_id)
-        return self._session_call_tool(url, tool_name, arguments)
+        with self._pass_headers(url, user) as headers:
+            if headers:
+                return self._session_call_tool(url, tool_name, arguments, headers=headers)
+            return self._session_call_tool(url, tool_name, arguments)
 
     def call_app_tool_checked(
-        self, record_id: str, tool_name: str, arguments: Dict[str, Any]
+        self, record_id: str, tool_name: str, arguments: Dict[str, Any], user: Any = None, *, detail: Any = None
     ) -> Any:
         """visibility를 확인하고 같은 세션에서 툴을 호출한다.
 
@@ -393,10 +422,12 @@ class McpAppsRelay:
         `except PermissionError`가 걸리지 않고 403이 502가 된다. 실제 MCP 서버로
         검증하다 발견했다 — 스텁 테스트에서는 드러나지 않는다.
         """
-        url = self.resolve_endpoint(record_id)
-        verdict, result = self._session_list_and_call(
-            url, tool_name, arguments, self._harness_prefix(record_id)
-        )
+        url = self.resolve_endpoint(record_id, detail)
+        with self._pass_headers(url, user) as headers:
+            verdict, result = self._session_list_and_call(
+                url, tool_name, arguments, _tool_name(detail.name) if detail is not None else self._harness_prefix(record_id),
+                **({"headers": headers} if headers else {}),
+            )
 
         if verdict == "not_found":
             raise ValueError(f"'{tool_name}' 툴을 찾을 수 없습니다.")
@@ -427,6 +458,7 @@ class McpAppsRelay:
         tool_name: str,
         arguments: Dict[str, Any],
         server: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Any:
         """한 세션에서 visibility를 검사하고 호출한다.
 
@@ -440,7 +472,7 @@ class McpAppsRelay:
         from mcp_core.app_session import _is_agentcore_gateway_url
         from mcp_core.ui_meta import declares_app_visibility, is_app_callable
 
-        with open_session(url) as session:
+        with open_session(url, **({"headers": headers} if headers else {})) as session:
             # `list_tools` is every page already (a list), not one ListToolsResult:
             # reading `.tools` off it failed every app-originated call with 502
             # since tools/list followed `nextCursor` (bst T1 smoke, 2026-10-18).
@@ -475,11 +507,12 @@ class McpAppsRelay:
             )
 
     def _session_call_tool(
-        self, url: str, tool_name: str, arguments: Dict[str, Any]
+        self, url: str, tool_name: str, arguments: Dict[str, Any],
+        headers: Optional[Dict[str, str]] = None,
     ) -> Any:
         from mcp_core.app_session import open_session
 
-        with open_session(url) as session:
+        with open_session(url, **({"headers": headers} if headers else {})) as session:
             result = session.call_tool(tool_name, arguments)
             return (
                 result.model_dump(by_alias=True, exclude_none=True)

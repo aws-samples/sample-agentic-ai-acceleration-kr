@@ -27,7 +27,8 @@ from typing import List, Optional
 
 import boto3
 
-from agents.agentcore_client import stream_boto_config
+from botocore.config import Config as BotoConfig
+
 from agents.agent_config import AgentConfig
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,25 @@ logger = logging.getLogger(__name__)
 # (command_bytes=106781). Real presigned URLs vary in length; 20 is deliberate
 # headroom under the 65536 limit, not a value that could be raised to 40 safely.
 UPLOAD_BATCH_SIZE = 20
+
+
+def _command_boto_config() -> BotoConfig:
+    """Long reads like the streaming clients, but with retries on.
+
+    The response is an event stream, so a slow command needs the long read
+    timeout. Retries are the difference: the streaming clients turn them off
+    because a retried turn runs twice, but a command here is a listing or a
+    presigned PUT to a fixed key, both safe to repeat. And they are needed — this
+    client is used once per harness turn and idle in between, so its pooled
+    connection is often one the service has already closed. With no retry that
+    was "Connection was closed before we received a valid response" and the
+    turn's files (a browser screenshot, on the Tokyo stack) were never collected.
+    """
+    return BotoConfig(
+        read_timeout=900,
+        connect_timeout=30,
+        retries={"max_attempts": 3, "mode": "standard"},
+    )
 
 
 @dataclass
@@ -62,12 +82,10 @@ class HarnessCommandClient:
     @property
     def client(self):
         if self._client is None:
-            # Same long read timeout as the streaming clients: the response is an
-            # event stream and a slow command would otherwise be severed.
             self._client = boto3.client(
                 "bedrock-agentcore",
                 region_name=self.region_name,
-                config=stream_boto_config(),
+                config=_command_boto_config(),
             )
         return self._client
 

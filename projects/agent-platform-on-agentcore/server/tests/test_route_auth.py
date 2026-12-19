@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.auth as auth  # noqa: E402
 import routes.artifacts as artifact_routes  # noqa: E402
+import routes.config as config_routes  # noqa: E402
 import routes.insights as insights_routes  # noqa: E402
 import routes.mcp as mcp_routes  # noqa: E402
 import routes.mcp_apps as mcp_apps_routes  # noqa: E402
@@ -57,6 +58,7 @@ class Route:
 
 
 ROUTES = [
+    Route("GET", "/api/config/browser-screenshots", False),
     # threads — every one only needs a session, writes included: this is chat.
     Route("GET", "/threads/t1", False),
     Route("GET", "/threads", False),
@@ -161,6 +163,7 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/apps/validate", False),
     Route("GET", "/api/apps/{app_id}", False),
     Route("GET", "/api/apps/{app_id}/thumbnail/{n}", False),
+    Route("GET", "/api/apps/{app_id}/versions/{n}/files", False),
     Route("DELETE", "/api/apps/{app_id}", False),
     Route("POST", "/api/apps/{app_id}/versions", False),
     Route("POST", "/api/apps/{app_id}/publish", False),
@@ -207,8 +210,8 @@ GATED_ELSEWHERE = [
     Route("GET", "/api/registry/records/r1", False),
     Route("GET", "/api/registry/records/r1/defaults", False),
     Route("GET", "/api/registry/search", False),
-    Route("GET", "/api/registry/runtimes", False),
-    Route("GET", "/api/registry/gateways", False),
+    Route("GET", "/api/registry/runtimes", True),
+    Route("GET", "/api/registry/gateways", True),
     Route("GET", "/api/registry/deployed", False),
     Route("POST", "/api/registry/sync", True),
     Route("POST", "/api/registry/records", True),
@@ -249,6 +252,8 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/knowledge", False),
     Route("GET", "/api/knowledge/source-buckets", False),
     Route("GET", "/api/knowledge/stats", False),
+    # Attaches the identity gate to every existing knowledge gateway: an operator action.
+    Route("POST", "/api/knowledge/identity-gate/sync", True),
     Route("GET", "/api/knowledge/kb1", False),
     Route("DELETE", "/api/knowledge/kb1", False),
     Route("POST", "/api/knowledge/kb1/documents", False),
@@ -404,6 +409,7 @@ def app(monkeypatch):
     monkeypatch.setattr(insights_routes, "telemetry_service", None)
 
     application = FastAPI()
+    application.include_router(config_routes.router)
     application.include_router(thread_routes.router)
     application.include_router(mcp_apps_routes.router)
     application.include_router(mcp_routes.router)

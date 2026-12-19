@@ -7,6 +7,7 @@ yielding Strands-shaped ``{"event": {...}}`` dicts. ``main.py`` consumes runners
 uniformly, so every sample shares one streaming path.
 """
 import copy
+import json
 import re
 import logging
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Union
@@ -79,9 +80,42 @@ class SingleAgentRunner:
         return self.agent
 
     async def stream(self, prompt: Union[str, List[Dict[str, Any]]]) -> AsyncIterator[Dict[str, Any]]:
+        pending = set()
         async for event in self.agent.stream_async(prompt):
-            if "event" in event:
+            native = event.get("event")
+            if isinstance(native, dict):
+                start = native.get("contentBlockStart", {}).get("start", {}).get("toolUse", {})
+                if start.get("toolUseId"):
+                    pending.add(start["toolUseId"])
+                if "toolResult" in native:
+                    pending.discard(native["toolResult"].get("toolUseId"))
                 yield event
+                continue
+            # Strands emits completed tools as user message blocks, after the
+            # model's tool_use messageStop. Only relay results of this invocation.
+            message = event.get("message")
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            for block in message.get("content") or []:
+                result = block.get("toolResult") if isinstance(block, dict) else None
+                if not isinstance(result, dict) or result.get("toolUseId") not in pending:
+                    continue
+                tool_id = result["toolUseId"]
+                pending.remove(tool_id)
+                content = []
+                for item in result.get("content") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("text"), str):
+                        content.append({"text": item["text"]})
+                    elif "json" in item:
+                        try:
+                            json.dumps(item["json"], allow_nan=False)
+                        except (TypeError, ValueError):
+                            continue
+                        content.append({"json": item["json"]})
+                yield {"event": {"toolResult": {"toolUseId": tool_id, "status": result["status"],
+                                               "result": content}}}
 
 
 def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[str]) -> BedrockModel:

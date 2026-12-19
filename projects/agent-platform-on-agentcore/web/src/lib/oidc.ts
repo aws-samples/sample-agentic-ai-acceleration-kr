@@ -59,7 +59,7 @@ export async function getLoginProviders(): Promise<LoginProvider[]> {
 
 async function getOidcProvider(providerId: string): Promise<Required<LoginProvider>> {
   const providers = (await getLoginProviders()).filter((p) => p.kind === "oidc");
-  const provider = providers.find((p) => p.id === providerId) ?? providers[0];
+  const provider = providers.find((p) => p.id === providerId);
   if (!provider || !provider.issuer_url || !provider.client_id || !provider.redirect_uri) {
     throw new Error("사용 가능한 SSO 로그인 제공자가 없습니다.");
   }
@@ -73,6 +73,9 @@ async function getEndpoints(issuer: string): Promise<Endpoints> {
   const res = await fetch(`${key}/.well-known/openid-configuration`);
   if (!res.ok) throw new Error("OIDC discovery에 실패했습니다.");
   const data = await res.json();
+  if (typeof data.issuer !== "string" || data.issuer.replace(/\/$/, "") !== key) {
+    throw new Error("OIDC 제공자 설정이 일치하지 않습니다.");
+  }
   const endpoints: Endpoints = {
     authorization_endpoint: data.authorization_endpoint,
     token_endpoint: data.token_endpoint,
@@ -209,7 +212,10 @@ export async function refreshTokens(
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
   });
-  if (res.status >= 400 && res.status < 500) return null;
+  if (res.status === 400 || res.status === 401 || res.status === 403) {
+    const error = await res.json().catch(() => ({}));
+    if (error.error === "invalid_grant") return null;
+  }
   if (!res.ok) throw new Error(`refresh 실패: ${res.status}`);
   return tokensFrom(await res.json(), provider.id, refreshToken);
 }

@@ -192,6 +192,25 @@ module "policy_engine" {
   project = var.project
 }
 
+# Identity gate: the pass table and the Lambda every gateway runs as its REQUEST
+# interceptor. The server writes who is in the chat for each running turn; the
+# Lambda checks each tool call against it (see the module).
+module "identity_gate" {
+  count              = var.identity_gate_mode == "off" ? 0 : 1
+  source             = "../../modules/identity_gate"
+  project            = var.project
+  mode               = var.identity_gate_mode
+  service_role_names = var.identity_gate_service_role_names
+  log_retention_days = var.identity_gate_log_retention_days
+}
+
+locals {
+  identity_gate_on         = var.identity_gate_mode != "off"
+  identity_gate_lambda_arn = local.identity_gate_on ? module.identity_gate[0].lambda_arn : ""
+  identity_gate_table_arn  = local.identity_gate_on ? module.identity_gate[0].table_arn : ""
+  identity_gate_table_name = local.identity_gate_on ? module.identity_gate[0].table_name : ""
+}
+
 module "mcp_gateway" {
   source                   = "../../modules/mcp_gateway"
   python_bin               = var.registry_python_bin
@@ -207,6 +226,8 @@ module "mcp_gateway" {
   policy_engine_arn        = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
   policy_mode              = var.policy_mode
   demo_tools               = var.demo_tools
+  attach_interceptor       = local.identity_gate_on
+  interceptor_lambda_arn   = local.identity_gate_lambda_arn
 }
 
 module "s3_skills" {
@@ -236,6 +257,9 @@ module "knowledge_roles" {
   region               = var.region
   knowledge_bucket_arn = module.s3_knowledge.bucket_arn
   source_buckets       = local.knowledge_source_buckets
+  # Every knowledge base gateway runs the identity gate with this role.
+  attach_identity_gate     = local.identity_gate_on
+  identity_gate_lambda_arn = local.identity_gate_lambda_arn
 }
 
 # Tool confirmation: the table and hook Lambda behind "ask me before this tool
@@ -316,10 +340,11 @@ module "iam" {
   kb_service_role_arn         = module.knowledge_roles.kb_service_role_arn
   kb_gateway_role_arn         = module.knowledge_roles.kb_gateway_role_arn
   knowledge_source_bucket_arn = module.s3_knowledge.source_bucket_arn
-  browser_screenshot_bucket_arn = (
-    var.browser_screenshot_bucket != "" ?
-    "arn:aws:s3:::${var.browser_screenshot_bucket}" : ""
-  )
+  # Comma-separated when the stack runs more than one built-in-tools gateway.
+  browser_screenshot_bucket_arn = join(",", [
+    for name in split(",", var.browser_screenshot_bucket) :
+    "arn:aws:s3:::${trimspace(name)}" if trimspace(name) != ""
+  ])
   grounding_guardrail_arn  = module.bedrock_guardrail.grounding_guardrail_arn
   usage_table_arn          = module.dynamodb.usage_table_arn
   prefs_table_arn          = module.dynamodb.prefs_table_arn
@@ -327,11 +352,17 @@ module "iam" {
   teams_table_arn          = module.dynamodb.teams_table_arn
   runs_table_arn           = module.dynamodb.runs_table_arn
   tool_approvals_table_arn = module.tool_approval.table_arn
-  team_role_boundary_arn   = module.harness_role.boundary_arn
-  policy_engine_arn        = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
-  gateway_arn              = module.mcp_gateway.gateway_arn
-  user_pool_arn            = module.cognito.user_pool_arn
-  registry_sync_role_arn   = local.registry_sync_role
+  attach_turn_passes       = local.identity_gate_on
+  # The server attaches the gate to knowledge gateways; it must not be able to
+  # take it off the platform ones.
+  protect_platform_gateways = true
+  protected_gateway_ids     = var.identity_gate_platform_gateway_ids
+  turn_passes_table_arn     = local.identity_gate_table_arn
+  team_role_boundary_arn    = module.harness_role.boundary_arn
+  policy_engine_arn         = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
+  gateway_arn               = module.mcp_gateway.gateway_arn
+  user_pool_arn             = module.cognito.user_pool_arn
+  registry_sync_role_arn    = local.registry_sync_role
 
   # App hosting grants (modules/iam task_apps). All empty when the feature is off.
   enable_app_hosting             = var.enable_app_hosting
@@ -433,9 +464,18 @@ module "ecs" {
     # function a harness with confirm patterns gets as its before_tool_call hook.
     TOOL_APPROVAL_TABLE      = module.tool_approval.table_name
     TOOL_APPROVAL_LAMBDA_ARN = module.tool_approval.lambda_arn
-    TEAM_ROLE_BOUNDARY_ARN   = module.harness_role.boundary_arn
-    POLICY_ENGINE_ID         = var.enable_gateway_policy ? module.policy_engine[0].engine_id : ""
-    MCP_GATEWAY_ARN          = module.mcp_gateway.gateway_arn
+    # Identity gate: the server writes who is in the chat for each running turn
+    # (TURN_PASS_TABLE) and binds it to the role the tool calls must come from.
+    # The Lambda's ARN is for the knowledge base gateways the server creates.
+    IDENTITY_GATE_MODE              = var.identity_gate_mode
+    TURN_PASS_TABLE                 = local.identity_gate_table_name
+    IDENTITY_GATE_LAMBDA_ARN        = local.identity_gate_lambda_arn
+    IDENTITY_GATE_RUNTIME_ROLE      = var.identity_gate_runtime_role_name != "" ? var.identity_gate_runtime_role_name : module.agent_runtime_role.role_name
+    IDENTITY_GATE_SERVER_ROLE       = "${var.project}-ecs-task"
+    IDENTITY_GATE_PLATFORM_GATEWAYS = join(",", var.identity_gate_platform_gateway_ids)
+    TEAM_ROLE_BOUNDARY_ARN          = module.harness_role.boundary_arn
+    POLICY_ENGINE_ID                = var.enable_gateway_policy ? module.policy_engine[0].engine_id : ""
+    MCP_GATEWAY_ARN                 = module.mcp_gateway.gateway_arn
     # Actions the server adds to every team's Cedar policy. Default: the
     # web-search connector's tool, which exists only with the agentcore backend.
     TEAM_SHARED_ACTIONS = join(",", length(var.team_shared_actions) > 0 ? [
@@ -446,6 +486,7 @@ module "ecs" {
     # demo expense amount cap). The server refuses them in a team's tool list
     # because its generated policies have no conditions.
     TEAM_CONDITIONED_ACTIONS = var.demo_tools && length(var.demo_expense_teams) > 0 ? "${var.project}-platform-tools___approve_expense" : ""
+    DEMO_EXPENSE_TEAMS       = join(",", var.demo_expense_teams)
     MCP_GATEWAY_ID           = module.mcp_gateway.gateway_id
     SKILLS_BUCKET            = module.s3_skills.bucket_name
     ARTIFACTS_BUCKET         = module.s3_artifacts.bucket_name

@@ -853,8 +853,8 @@ def test_a_losing_upload_never_overwrites_the_bundle_the_winner_recorded():
     real_new_version = service._new_version
     raced = []
 
-    def racing_new_version(app, user, validated):
-        version = real_new_version(app, user, validated)
+    def racing_new_version(app, user, validated, *rest):
+        version = real_new_version(app, user, validated, *rest)
         if not raced:                                    # another upload lands first, computing the same number
             raced.append(True)
             service.add_version(OWNER, "demo", bundle(page=page(3)), "demo.zip")

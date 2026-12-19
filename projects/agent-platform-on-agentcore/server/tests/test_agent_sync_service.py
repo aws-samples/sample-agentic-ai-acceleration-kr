@@ -6,6 +6,7 @@ already registered, what is skipped) rather than boto3 behaviour.
 """
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,6 +47,9 @@ class FakeRegistry:
         self.created = []
         self.owners = []
         self.status_updates = []
+
+    def published_summaries(self, records):
+        return records
 
     def agent_records(self):
         return list(self._records)
@@ -165,6 +169,27 @@ def test_unregistered_runtime_and_harness_are_both_listed():
     assert by_arn[RUNTIME_ARN].kind == "runtime"
     assert all(not t.registered for t in targets)
     assert all(t.reason is None for t in targets)
+
+
+def test_member_registration_view_only_reports_visible_harnesses_and_record_labels():
+    from core.auth import AuthUser
+    from services.harness_service import HarnessService
+
+    approved = harness()
+    foreign = approved.model_copy(update={"harness_id": "foreign", "harness_arn": "arn:foreign"})
+    restricted = approved.model_copy(update={"harness_id": "restricted", "harness_arn": "arn:restricted"})
+    private_record = RegistryRecordSummary(record_id="private", name="private record", status="APPROVED",
+                                          harness_arn=approved.harness_arn, custom_metadata={"team": "hr"})
+    svc = service(records=[private_record], harnesses=[approved, foreign, restricted],
+                  runtimes=[runtime()], gateways=[gateway()])
+    viewer = AuthUser(sub="u", username="f", groups=["team:finance"])
+    svc.harness = HarnessService(teams=SimpleNamespace(enabled=True))
+    svc.harness.list_harnesses = lambda: [approved, foreign, restricted]
+    svc.harness.platform_of = lambda arn: "other" if arn == foreign.harness_arn else PLATFORM
+    svc.harness.team_tag_of = lambda arn: "hr" if arn == restricted.harness_arn else None
+    targets = svc.list_deployed_targets(caller=viewer)
+    assert [t.arn for t in targets] == [approved.harness_arn]
+    assert not targets[0].registered and targets[0].record_name is None
 
 
 def test_companion_runtime_is_not_offered_as_its_own_agent():
@@ -612,22 +637,21 @@ def test_without_the_knowledge_feature_nothing_changes():
     assert GATEWAY_ARN in {t.arn for t in svc.list_deployed_targets()}
 
 
-def test_an_unreadable_knowledge_table_does_not_break_the_sync_listing():
-    """
-    Failing open here shows a few extra gateways; failing closed would take the
-    whole registry page down. The listing is read-only, so the cost of the former
-    is a confusing row, not a wrong write.
-    """
+def test_unreadable_knowledge_ownership_blocks_gateway_import():
     from botocore.exceptions import ClientError
 
     svc = sync_with_knowledge(
         FakeKnowledgeRepository(
             error=ClientError({"Error": {"Code": "AccessDeniedException"}}, "Scan")
         ),
-        gateways=[gateway()],
+        gateways=[kb_gateway()],
     )
 
-    assert GATEWAY_ARN in {t.arn for t in svc.list_deployed_targets()}
+    with pytest.raises(ClientError):
+        svc.composable_gateways()
+    with pytest.raises(ClientError):
+        svc.sync(SyncAgentsRequest(targets=[KB_GATEWAY_ARN]))
+    assert not svc.registry.created
 
 
 def test_knowledge_base_gateways_are_not_offered_for_manual_registration():

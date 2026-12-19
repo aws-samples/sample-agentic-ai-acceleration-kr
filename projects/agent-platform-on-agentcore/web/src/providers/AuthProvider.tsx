@@ -19,13 +19,13 @@ import {
   apiToken,
   clearTokens,
   expiresAtFrom,
-  isExpiring,
   isOidcSession,
   loadTokens,
   onSessionChange,
   refreshSession,
   revokeCognitoSession,
   saveTokens,
+  sameCredential,
   userFromIdToken,
 } from "@/lib/auth";
 
@@ -90,19 +90,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Entra admin on refresh. If that call fails the token parse is the fallback;
    * it can only under-report the role, and the server enforces the real one.
    */
-  const establishSession = useCallback(async (next: AuthTokens) => {
-    saveTokens(next);
+  const adoptSession = useCallback(async (next: AuthTokens) => {
+    if (!sameCredential(next, loadTokens())) return false;
     setTokens(next);
     if (!isOidcSession(next)) {
       setUser(userFromIdToken(next.idToken, next.providerId ?? COGNITO_PROVIDER_ID));
-      return;
+      return true;
     }
+    const fallback = userFromIdToken(next.idToken, next.providerId);
+    setUser(previous => previous && previous.provider === next.providerId && previous.sub === fallback?.sub ? previous : null);
     try {
       const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
       const res = await fetch(`${apiBase}/api/auth/session`, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiToken(next)}` },
       });
+      if (res.status === 401 || res.status === 403) {
+        if (sameCredential(next, loadTokens())) {
+          clearTokens();
+          setUser(null);
+          setTokens(null);
+        }
+        return false;
+      }
       if (res.ok) {
         const profile = (await res.json()) as {
           sub: string;
@@ -114,6 +124,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           teams?: string[];
           provider?: string;
         };
+        if (!sameCredential(next, loadTokens())) return false;
         setUser({
           sub: profile.sub,
           username: profile.email || profile.username || profile.sub,
@@ -124,27 +135,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           teams: profile.teams ?? [],
           provider: profile.provider,
         });
-        return;
+        return true;
       }
     } catch {
-      // fall through to the token-derived profile
+      // A temporary outage can still display the unprivileged token profile.
     }
-    setUser(userFromIdToken(next.idToken, next.providerId));
+    if (!sameCredential(next, loadTokens())) return false;
+    setUser(fallback);
+    return true;
   }, []);
+
+  const establishSession = useCallback(async (next: AuthTokens) => {
+    if (!await adoptSession(saveTokens(next))) throw new Error("로그인 세션을 확인할 수 없습니다.");
+  }, [adoptSession]);
 
   const logout = useCallback(async () => {
     // A Cognito session also lives on the server: revoke its refresh token there
-    // before the local copy goes. OIDC sessions end at the IdP, not here.
+    // after clearing the browser. A later login must survive a slow revoke.
     const current = loadTokens();
-    if (current?.refreshToken && !isOidcSession(current)) {
-      await revokeCognitoSession(current.refreshToken);
-    }
     clearTokens();
     setTokens(null);
     setUser(null);
     if (refreshTimer.current) {
       clearTimeout(refreshTimer.current);
       refreshTimer.current = null;
+    }
+    if (current?.refreshToken && !isOidcSession(current)) {
+      await revokeCognitoSession(current.refreshToken);
     }
   }, []);
 
@@ -178,85 +195,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await beginLogin(providerId, returnTo);
   }, []);
 
-  /**
-   * Refresh via the shared single-flight helper rather than a second local
-   * implementation. Two independent refresh paths would race on a shared,
-   * single-use refresh token: whichever response lost would write a stale
-   * access token back over the winner's. `refreshSession` also persists the
-   * tokens and notifies listeners, so this only reports success.
-   */
-  const refresh = useCallback(async (): Promise<boolean> => {
-    return (await refreshSession()) !== null;
-  }, []);
-
-  // Initial load: restore session, refreshing if the access token is stale.
+  // Restore storage once, then follow refreshes and changes from other tabs.
   useEffect(() => {
-    if (AUTH_DISABLED) return; // bypass: keep the local admin, ignore stored tokens
-    const stored = loadTokens();
-    if (!stored) {
-      setInitializing(false);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      let next: AuthTokens | null = stored;
-      if (isExpiring(stored)) {
-        next = await refreshSession();
-        if (!next) {
-          if (!cancelled) {
-            logout();
-            setInitializing(false);
-          }
-          return;
-        }
-      }
-      if (cancelled) return;
-      await establishSession(next);
-      if (!cancelled) setInitializing(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Adopt refreshes that happened outside React. `authedFetch` refreshes on a
-  // 401 without going through this provider, so without this the UI would keep
-  // rendering as the old session — or, when the refresh fails, stay "logged in"
-  // against a token the backend rejects instead of showing the login screen.
-  // An OIDC refresh goes back through establishSession for the same reason as
-  // the initial load: only the server knows the admin group's name.
-  useEffect(() => {
-    if (AUTH_DISABLED) return; // bypass: a session change must not clear the local admin
-    return onSessionChange((next) => {
-      if (!next) {
-        setTokens(null);
+    if (AUTH_DISABLED) return;
+    let active = true;
+    const adoptStored = async (next: AuthTokens | null) => {
+      if (next && next.expiresAt <= Date.now()) {
+        // The timer below refreshes this credential before restoring the app.
         setUser(null);
+        setTokens(next);
+        setInitializing(true);
         return;
       }
-      void establishSession(next);
-    });
-  }, [establishSession]);
-
-  // Schedule an auto-refresh 60s before expiry whenever tokens change.
-  useEffect(() => {
-    if (refreshTimer.current) {
-      clearTimeout(refreshTimer.current);
-      refreshTimer.current = null;
-    }
-    if (!tokens) return;
-
-    const delay = Math.max(0, tokens.expiresAt - Date.now() - 60_000);
-    refreshTimer.current = setTimeout(() => {
-      refresh().then((ok) => {
-        if (!ok) logout();
-      });
-    }, delay);
-
+      if (next) await adoptSession(next);
+      else {
+        setTokens(null);
+        setUser(null);
+      }
+      if (active) setInitializing(false);
+    };
+    const unsubscribe = onSessionChange((next) => { void adoptStored(next); });
+    void adoptStored(loadTokens());
     return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [adoptSession]);
+
+  useEffect(() => {
+    if (!tokens || AUTH_DISABLED) return;
+    let active = true;
+    const renew = async () => {
+      if (!sameCredential(tokens, loadTokens())) return;
+      const next = await refreshSession(tokens);
+      if (active && !next && sameCredential(tokens, loadTokens())) {
+        // The IdP was unavailable. A rejected credential has already been cleared.
+        refreshTimer.current = setTimeout(renew, 30_000);
+      }
+    };
+    const delay = Math.max(0, tokens.expiresAt - Date.now() - 60_000);
+    refreshTimer.current = setTimeout(renew, delay);
+    return () => {
+      active = false;
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
     };
-  }, [tokens, refresh, logout]);
+  }, [tokens]);
 
   const value: AuthContextValue = {
     user,

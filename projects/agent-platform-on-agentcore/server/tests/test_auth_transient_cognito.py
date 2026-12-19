@@ -24,6 +24,9 @@ class Cognito:
     def __init__(self, code):
         self.code = code
 
+    def get_tokens_from_refresh_token(self, **kw):
+        raise ClientError({"Error": {"Code": self.code}}, "GetTokensFromRefreshToken")
+
     def initiate_auth(self, **kw):
         raise ClientError({"Error": {"Code": self.code, "Message": self.code}}, "InitiateAuth")
 
@@ -53,8 +56,28 @@ def test_a_rejected_refresh_token_still_ends_the_session(client):
     assert res.status_code == 200 and res.json()["success"] is False
 
 
+def test_a_pool_configuration_problem_does_not_revoke_a_session(client):
+    res = client("OperationNotEnabledException").post("/api/auth/refresh", json={"refresh_token": "r"})
+    assert res.status_code == 503
+
+
 def test_a_throttled_login_is_503_and_a_wrong_password_is_not(client):
     assert client("TooManyRequestsException").post(
         "/api/auth/login", json={"username": "a@b.c", "password": "p"}).status_code == 503
     res = client("NotAuthorizedException").post("/api/auth/login", json={"username": "a@b.c", "password": "p"})
     assert res.status_code == 200 and res.json()["success"] is False
+
+
+def test_refresh_forwards_client_secret_and_returns_rotated_token(monkeypatch):
+    monkeypatch.setattr(config, "COGNITO_USER_POOL_CLIENT_ID", "client")
+    monkeypatch.setenv("COGNITO_CLIENT_SECRET", "test-secret")
+
+    class Pool:
+        def get_tokens_from_refresh_token(self, **params):
+            assert params == {"ClientId": "client", "ClientSecret": "test-secret", "RefreshToken": "old"}
+            return {"AuthenticationResult": {"IdToken": "id", "AccessToken": "access", "RefreshToken": "new"}}
+
+    monkeypatch.setattr(auth_routes, "_cognito", lambda region: Pool())
+    app = FastAPI()
+    app.include_router(auth_routes.router)
+    assert TestClient(app).post("/api/auth/refresh", json={"refresh_token": "old"}).json()["refresh_token"] == "new"

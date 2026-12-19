@@ -58,8 +58,8 @@ def service_with(control):
     )
     service._control = control
     # Compose resolves records through the registry; none are requested here.
-    service._resolve_mcp_tools = lambda ids: []
-    service._resolve_skills = lambda record_ids, paths: []
+    service._resolve_mcp_tools = lambda ids, read_record=None: []
+    service._resolve_skills = lambda record_ids, paths, read_record=None: []
     return service
 
 

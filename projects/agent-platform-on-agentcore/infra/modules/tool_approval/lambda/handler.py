@@ -79,10 +79,13 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
     # can invoke this function with any sessionId, and without the binding
     # could put a question on another person's conversation or ride their grant.
     granted = table.get(session, f"GRANT#{tool_name}")
-    grant = bound_to(granted, harness_arn) and int(granted.get("expires_at") or 0) > now
     marker = table.get(session, "LISTENING")
     listening = bound_to(marker, harness_arn) and int(marker.get("expires_at") or 0) > now
 
+    # The server vouched for the current conversation owner on this marker.
+    # Old grants without an owner prompt again on their next use.
+    grant = (listening and bound_to(granted, harness_arn) and bool(marker.get("owner_sub"))
+             and marker["owner_sub"] == granted.get("owner_sub") and int(granted.get("expires_at") or 0) > now)
     step = first_step(config, grant, listening, tool_name, tool_type)
     if step.startswith("allow"):
         return dict(_ALLOW)

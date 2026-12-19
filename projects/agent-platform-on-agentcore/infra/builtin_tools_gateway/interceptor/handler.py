@@ -32,6 +32,8 @@ import json
 import logging
 import os
 import re
+import time
+from urllib.parse import unquote
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -120,18 +122,26 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:DIGEST_CHARS]
 
 
-def _scope(headers):
-    """Return a collision-free label fragment for the caller's scope header.
+def _session_scope(headers, gated=False):
+    """Resolve the conversation scope supplied by the runtime or harness."""
+    if gated:
+        # Use the same session the gate checked, including harness baggage.
+        import gate_core
 
-    Truncation alone is unsafe: an AgentCore runtime session id is derived from a
-    thread id and padded to at least 33 characters, so two threads sharing a prefix
-    would truncate to the same fragment and land in one sandbox. The digest is taken
-    over the full value, so distinct scopes stay distinct.
-    """
+        value = gate_core.session_of(headers)
+        if value:
+            return value
     for name in SCOPE_HEADERS:
         for key, value in (headers or {}).items():
-            if key.lower() == name and value:
-                return f"{_sanitize(value, SCOPE_CHARS)}-{_digest(value)}"
+            if key.lower() == name and isinstance(value, str) and value.strip():
+                return value.strip()
+    # Harnesses send their session in W3C baggage even without the identity gate.
+    for key, value in (headers or {}).items():
+        if key.lower() == "baggage" and isinstance(value, str):
+            for member in value.split(","):
+                name, separator, raw = member.partition(";")[0].partition("=")
+                if separator and name.strip() == "session.id":
+                    return unquote(raw.strip())
     return ""
 
 
@@ -155,8 +165,86 @@ def _deny(body, message):
     }
 
 
+# --- identity gate ------------------------------------------------------------
+#
+# A gateway takes one REQUEST interceptor, and this function is it. When the
+# platform's identity gate is on, deploy.py packs its two modules (gate.py,
+# gate_core.py from infra/modules/identity_gate/lambda) and `gate_config.json`
+# next to this file, and every tool call is checked against the pass the
+# platform server wrote for the person in the chat before anything else happens.
+#
+# The settings are a packaged file rather than environment variables on
+# purpose: this function has none (see ensure_interceptor in deploy.py).
+_GATE_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gate_config.json")
+_gate_cache = {}
+
+
+def _gate_settings():
+    """{"mode": "log_only"|"enforce", "pass_table": ...}, or {} when the gate is off."""
+    if "settings" not in _gate_cache:
+        try:
+            with open(_GATE_CONFIG, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if (not isinstance(loaded, dict) or loaded.get("mode") not in ("enforce", "log_only")
+                    or not isinstance(loaded.get("pass_table"), str) or not loaded["pass_table"].strip()):
+                raise ValueError("invalid identity gate configuration")
+            _gate_cache["settings"] = loaded
+        except FileNotFoundError:
+            # An ungated package contains only handler.py.
+            if os.path.isfile(os.path.join(os.path.dirname(_GATE_CONFIG), "gate.py")):
+                _gate_cache["settings"] = {"mode": "enforce", "pass_table": ""}
+            else:
+                _gate_cache["settings"] = {}
+        except (OSError, ValueError):
+            # The file is there, so the gate was meant to be on, but it cannot
+            # be read: refuse rather than run ungated (no table = every call
+            # is an error under enforce).
+            _gate_cache["settings"] = {"mode": "enforce", "pass_table": ""}
+    return _gate_cache["settings"]
+
+
+def _pass_reader(settings):
+    if "reader" not in _gate_cache:
+        import gate
+
+        _gate_cache["reader"] = gate.table_reader(settings["pass_table"])
+    return _gate_cache["reader"]
+
+
+def _emit(line):
+    print(json.dumps(line, ensure_ascii=False))
+
+
+def _gate_refusal(event, gateway_request, context):
+    """The gate's refusal for this request, or None when it goes on."""
+    settings = _gate_settings()
+    mode = settings.get("mode")
+    if not mode:
+        return None
+    try:
+        import gate
+
+        return gate.check(event, _pass_reader(settings), int(time.time()), mode,
+                          frozenset(settings.get("service_roles") or []), _emit,
+                          function_arn=context.invoked_function_arn)
+    except Exception:
+        logger.error("identity gate could not run", exc_info=True)
+        if mode == "log_only":
+            return None
+        import gate_core
+
+        return gate_core.deny_response(gateway_request, "error")
+
+
 def lambda_handler(event, context):
     gateway_request = (event.get("mcp") or {}).get("gatewayRequest") or {}
+
+    # First: is this call for a person the platform vouched for? A refused call
+    # gets no sandbox label and never reaches the target.
+    refusal = _gate_refusal(event, gateway_request, context)
+    if refusal is not None:
+        return refusal
+
     # Copy before mutating: the input is echoed in logs on failure.
     body = json.loads(json.dumps(gateway_request.get("body") or {}))
 
@@ -171,14 +259,13 @@ def lambda_handler(event, context):
         return passthrough
 
     params = body.get("params") or {}
-    arguments = params.get("arguments")
-    if not isinstance(arguments, dict):
-        return passthrough
-
     # A stateless tool has no session to bind, so leave its arguments alone.
     tool = params.get("name") or ""
     if tool.split(TOOL_SEPARATOR, 1)[0] != BRIDGE_TARGET:
         return passthrough
+    arguments = params.setdefault("arguments", {})
+    if not isinstance(arguments, dict):
+        return _deny(body, "Tool arguments must be an object.")
 
     fragment, description = _identity(gateway_request)
     if not fragment:
@@ -191,13 +278,16 @@ def lambda_handler(event, context):
         fragment = "anonymous"
         description = "anonymous (REQUIRE_IDENTITY=false)"
 
-    scope = _scope(gateway_request.get("headers"))
+    session = _session_scope(gateway_request.get("headers"), gated=bool(_gate_settings()))
+    scope = f"{_sanitize(session, SCOPE_CHARS)}-{_digest(session)}" if session else ""
     label = f"{fragment}-{scope}" if scope else fragment
 
     # Overwrite, never merge: a model-supplied session label must not survive, and
     # `session` is removed so a stale schema cannot reintroduce it.
     arguments.pop("session", None)
     arguments["__session"] = label[:MAX_LABEL_CHARS]
+    if tool == f"{BRIDGE_TARGET}{TOOL_SEPARATOR}browser_screenshot":
+        arguments["__capture_scope"] = hashlib.sha256(session.encode()).hexdigest() if session else ""
 
     logger.info(
         "tool=%s identity=%s scope=%s label=%s",

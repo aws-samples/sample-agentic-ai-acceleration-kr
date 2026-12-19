@@ -103,7 +103,7 @@ def call_record_tool(
     audit(user, "mcp.tool_call", request.record_id, after={"tool": request.tool_name})
     try:
         result = shared_relay().call_tool(
-            request.record_id, request.tool_name, request.arguments
+            request.record_id, request.tool_name, request.arguments, user=user
         )
     except ValueError as exc:
         return MCPToolCallResponse(success=False, error=str(exc))

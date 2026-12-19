@@ -80,9 +80,9 @@ def table_with(patterns=("@builtin",), listening=True, grant=None):
     if patterns is not None:
         table.seed(f"HARNESS#{ARN}", "CONFIG", patterns=list(patterns))
     if listening:
-        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN)
+        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN, owner_sub="u1")
     if grant:
-        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12, harness_arn=ARN)
+        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12, harness_arn=ARN, owner_sub="u1")
     return table
 
 
@@ -348,3 +348,11 @@ def test_the_question_row_names_its_harness():
     table.on_read = capture
     run(table)
     assert seen["harness_arn"] == ARN
+
+
+def test_a_grant_is_valid_only_for_the_owner_of_an_active_turn():
+    table = table_with(grant="shell", listening=False)
+    assert run(table)["decision"] == "deny"
+    table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN, owner_sub="u2")
+    assert run(table)["decision"] == "deny"
+    assert call_row(table) is not None

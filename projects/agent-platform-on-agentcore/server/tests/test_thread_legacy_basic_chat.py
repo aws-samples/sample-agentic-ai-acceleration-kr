@@ -31,7 +31,7 @@ class _CapturingTable:
     def __init__(self):
         self.item = None
 
-    def put_item(self, Item):  # noqa: N803
+    def put_item(self, Item, ConditionExpression):  # noqa: N803
         self.item = Item
 
 
@@ -149,9 +149,10 @@ def test_a_turn_that_names_no_agent_leaves_a_legacy_thread_untouched(service, re
 
 
 def test_a_new_thread_records_no_model(service, repo):
-    thread = service.get_or_create_thread("t-new", OWNER, agent_record_id="rec-a", agent_name="A")
+    thread_id = service.create_thread(OWNER).thread_id
+    thread = service.get_or_create_thread(thread_id, OWNER, agent_record_id="rec-a", agent_name="A")
     assert thread.basic_chat_model_id is None
-    assert "basic_chat_model_id" not in repo.items["t-new"]
+    assert "basic_chat_model_id" not in repo.items[thread_id]
 
 
 def test_create_thread_has_no_model_parameter(service):

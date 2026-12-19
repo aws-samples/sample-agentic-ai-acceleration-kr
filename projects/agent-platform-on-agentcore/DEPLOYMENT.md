@@ -1,7 +1,7 @@
 # 배포 가이드
 
 빈 AWS 계정에 이 플랫폼을 올리는 절차입니다. **기반 배포**만으로 로그인, Harness 에이전트,
-Registry, Gateway 툴, Knowledge Base, Insights 가 동작합니다. 코드로 만든 Runtime 에이전트,
+Registry, Gateway 툴, Knowledge Base, 운영 메뉴를 사용할 수 있습니다. 코드로 만든 Runtime 에이전트,
 내장 툴 게이트웨이 같은 나머지는 필요할 때 **추가 배포**로 붙입니다.
 
 **기반 배포** (필수)
@@ -23,7 +23,7 @@ Registry, Gateway 툴, Knowledge Base, Insights 가 동작합니다. 코드로 �
 | [MCP 서버 연결](#mcp-서버-연결-mcp-apps) | Runtime 에 올린 MCP 서버의 툴, MCP Apps 앱을 채팅 안에 | agentcore CLI, Terraform 변수 |
 | [팀과 게이트웨이 정책](#팀과-게이트웨이-정책) | 팀별 실행 역할·허용 모델·툴, Cedar 정책으로 툴 권한 강제 | Terraform 변수 |
 | [Entra ID 로그인](#microsoft-entra-id-로그인) | Microsoft 계정 로그인 | Terraform 변수 |
-| [데모 사용자](#데모-사용자) | Insights 용 다중 사용자 데이터 | 스크립트 |
+| [데모 사용자](#데모-사용자) | 에이전트 현황에 표시할 다중 사용자 데이터 | 스크립트 |
 
 기반 배포는 인스톨러 TUI(`./install.sh`)로도 진행할 수 있습니다. 이 문서는 인스톨러가
 하는 일을 손으로 하는 절차이기도 합니다. 화면 캡처와 함께 단계별로 따라가는 안내는
@@ -110,7 +110,7 @@ ALB, NAT 게이트웨이, Fargate 태스크 2개는 사용량과 관계없이 �
 
 ### Transaction Search
 
-Insights 의 Trace 드릴다운은 CloudWatch Logs 에서 스팬을 읽습니다. AgentCore 는
+에이전트 현황의 대화 추적은 CloudWatch Logs 에서 스팬을 읽습니다. AgentCore 는
 Transaction Search 를 켜기 전까지 에이전트·게이트웨이 스팬을 내보내지 않으므로, 이
 설정이 없으면 Trace 패널이 계속 비어 있습니다.
 
@@ -187,7 +187,7 @@ terraform init -backend-config=backend.hcl
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(Insights·
+필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(운영·
 Settings·레지스트리 승인 권한), `user_email` 은 일반 사용자로 만들어집니다. 비밀번호는
 Cognito 정책상 대문자·소문자·숫자를 포함해 8자 이상이어야 합니다.
 
@@ -246,7 +246,7 @@ terraform apply -var desired_count=0
 > **빈 계정에서는 `cost_allocation_tags` 모듈이 실패할 수 있습니다.** Billing 은 태그
 > 키가 청구된 사용량에서 관측된 뒤(최대 24시간)에야 활성화를 받아 줍니다. 이 경우
 > `-var activate_cost_allocation_tags=false` 를 붙여 진행하고, 플랫폼을 하루 정도 쓴 뒤
-> 기본값으로 다시 apply 합니다. 이 태그가 없는 동안에는 Insights 의 에이전트별 청구
+> 기본값으로 다시 apply 합니다. 이 태그가 없는 동안에는 에이전트 현황의 에이전트별 청구
 > 비용만 `집계 중` 으로 남습니다.
 
 ---
@@ -299,7 +299,8 @@ ALB 타깃이 healthy 가 되면(보통 2~3분) `alb_url` 로 접속해 3단계�
 | 서버 | `curl $(terraform output -raw alb_url)/api/auth/config` | JSON 응답 |
 | Harness | Harness 화면에서 에이전트를 만들고 채팅 | 스트리밍 응답, 툴 호출 카드 |
 | Registry | Registry 화면 | 방금 만든 Harness 레코드 |
-| Insights | admin 으로 로그인 → Insights | 턴 수·토큰·비용, Trace 드릴다운 |
+| 에이전트 현황 | 관리자로 로그인 → 운영 → 에이전트 현황 | 턴 수·토큰·비용, Trace 드릴다운 |
+| 사용자 확인 | 툴을 쓰는 턴을 한 번 돌린 뒤 `identity_gate_log_group` 로그 | 그 사용자의 `sub` 와 `decision: allow` |
 
 문제가 생기면 먼저 서버 로그를 봅니다.
 
@@ -424,6 +425,15 @@ cd infra/builtin_tools_gateway
 ./deploy.py test      # MCP 로 툴 호출 확인
 ```
 
+사용자 확인(아래 "툴 호출의 사용자 확인")을 쓰는 배포에서는 처음 켤 때 두 인자를 줍니다.
+그 뒤 인자 없이 `up` 을 돌리면 배포된 설정을 그대로 유지하고, 끄려면
+`--identity-gate-mode off` 를 직접 줍니다.
+
+```bash
+./deploy.py up --identity-gate-mode log_only \
+               --pass-table "$(terraform -chdir=../envs/standalone output -raw identity_gate_table_name)"
+```
+
 출력된 `gateway_arn` 을 Harness 화면에서 툴로 붙이면 harness 가 코드 실행·브라우저를 씁니다.
 사용자마다 샌드박스 세션이 분리되는 방식은 [README](infra/builtin_tools_gateway/README.md)
 에 있습니다.
@@ -542,7 +552,7 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
   `ENFORCE` 에서는 허용되지 않은 툴이 `tools/list` 에서 아예 사라집니다.
   정책 목록과 Cedar 형식은 [`infra/modules/gateway_policies/README.md`](infra/modules/gateway_policies/README.md)
   에 있습니다.
-- **Insights 팀·정책 뷰.** 턴 원장에 팀이 기록되어 팀별 일별 비용·점유·1인당 턴·경고 대비를,
+- **에이전트 현황의 팀·정책 메뉴.** 턴 원장에 팀이 기록되어 팀별 일별 비용·점유·1인당 턴·경고 대비를,
   정책 위젯이 ENFORCE 차단과 LOG_ONLY 판정을 팀별로 그립니다.
 
 `demo_tools = true` 는 워크숍용 모의 툴(`approve_expense`, `lookup_salary`)을 Gateway 에
@@ -554,6 +564,86 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
 사용자를 팀에 넣는 가장 빠른 방법은 `/org` 사용자 탭(또는 Cognito 콘솔의 `team:<name>`
 그룹)이고, 아래 데모 사용자 스크립트는 `--teams finance,hr` 로 이미 만든 팀에 나눠 넣습니다.
 
+## 툴 호출의 사용자 확인
+
+게이트웨이는 실행 역할(SigV4)만 보므로, 같은 에이전트를 쓰는 사람들을 구분하려면 서버가
+턴마다 쓰는 통행증을 게이트웨이의 REQUEST 인터셉터(검문 Lambda)가 확인해야 합니다. 통행증
+테이블·검문 Lambda·로그 그룹은 `infra/modules/identity_gate` 가 만듭니다.
+
+```hcl
+identity_gate_mode = "log_only"   # off | log_only(기본) | enforce
+# identity_gate_service_role_names = ["nightly-job"]   # 사람 없이 게이트웨이를 부르는 역할
+# identity_gate_log_retention_days = 90
+# identity_gate_runtime_role_name  = ""   # Runtime 을 <project>-agent-runtime 이 아닌 역할로 올렸을 때
+# identity_gate_platform_gateway_ids = ["<project>-builtin-tools-xxxx"]   # 내장 툴 게이트웨이 id
+```
+
+| 모드 | 동작 |
+| --- | --- |
+| `off` | 아무것도 만들지 않고, 서버도 통행증을 쓰지 않습니다 |
+| `log_only` | 모든 `tools/call` 을 판단해 기록하고 통과시킵니다. `enforce` 였다면 거부했을 호출은 `would_deny` 로 남습니다 |
+| `enforce` | 통행증이 맞지 않는 호출을 거부합니다. 통행증을 읽지 못해도 거부합니다 |
+
+**플랫폼 Lambda 툴 Gateway의 일반 사용자 권한.** `/org` → 팀 → 설정 → 허용 툴에서
+선택한 도구와 `team_shared_actions`만 허용합니다. 일반 도구는 새로 추가하거나 마지막 허용 팀을
+해제하면 기본 거부입니다. `ready` 상태인 소속 팀의 허용 목록을 합산합니다. 데모 비용 승인 도구에
+금액 조건이 설정돼 있으면 `demo_expense_teams`의 소속 여부와 Cedar의 금액 조건을 모두 적용합니다.
+관리자의 팀 검사 예외에도 실행 역할·Gateway 검사는 적용됩니다.
+
+기존 배포는 먼저 `log_only`에서 필요한 도구를 팀에 배정하고 공용 도구를 `team_shared_actions`에
+명시합니다. 서버를 먼저 교체한 뒤 인터셉터를 갱신합니다. 새 인터셉터는 허용 목록 필드가 없는
+이전 서버의 통행증을 `tool_not_allowed`로 판정합니다. `enforce` 전환 전에 실제 일반 계정으로
+허용·거부를 각각 확인합니다. `off`와 `log_only`에서는 이 사용자 권한 검사가 호출을 막지 않습니다.
+
+검문을 붙이는 곳은 세 군데이고 방법이 다릅니다.
+
+| 게이트웨이 | 붙이는 방법 |
+| --- | --- |
+| Lambda 툴 게이트웨이 | `terraform apply` |
+| 내장 툴 게이트웨이 | `./deploy.py up --identity-gate-mode <모드> --pass-table <테이블>`. 한 번 켜면 인자 없는 `up` 은 설정을 유지합니다. 이 게이트웨이의 id 는 `identity_gate_platform_gateway_ids` 에도 적습니다(안 적으면 이 게이트웨이를 쓰는 Runtime 의 호출이 `gateway_not_allowed` 가 됩니다) |
+| Knowledge Base 게이트웨이 | 새로 만드는 KB 는 서버가 붙입니다. 이미 있는 KB 는 admin 토큰으로 `POST /api/knowledge/identity-gate/sync` 를 한 번 부릅니다(`attached`·`already`·`failed`·`detached` 건수와 실패한 게이트웨이 id `failed_gateways` 를 돌려줍니다) |
+
+**전환 순서.** 한 번에 `enforce` 로 가지 않습니다.
+
+1. `identity_gate_mode = "log_only"` 로 apply 하고, `server` 이미지를 새로 올립니다.
+2. Runtime 에이전트 이미지를 다시 배포합니다. 통행 키를 헤더로 싣는 코드가 Runtime 쪽에
+   있어서, 옛 이미지는 `bad_key` 로 기록되고 `enforce` 에서는 툴을 쓰지 못합니다.
+3. 내장 툴 게이트웨이와 기존 KB 게이트웨이에 검문을 붙입니다(위 표).
+4. Runtime 에이전트, 기본 Harness, 팀 Harness 로 각각 툴을 한 번씩 부르고 로그에서
+   `allow` 를 확인합니다. Harness 가 세션 id 를 `baggage` 로 싣는 것은 문서에 없는 동작이라
+   이 확인이 그 가정을 지켜봅니다.
+5. 며칠 쓰면서 `would_deny` 를 봅니다. 남은 것이 실제로 막아야 할 호출뿐이면
+   `identity_gate_mode = "enforce"` 로 apply 하고 내장 툴 게이트웨이도 같은 값으로 다시 올립니다.
+
+```bash
+aws logs start-query --region <region> \
+  --log-group-name "$(terraform output -raw identity_gate_log_group)" \
+  --start-time $(date -d '-1 day' +%s) --end-time $(date +%s) \
+  --query-string 'fields at, decision, reason, sub, tool | filter decision != "allow"'
+```
+
+| 사유 | 뜻 |
+| --- | --- |
+| `no_pass` | 세션 없이 온 호출, 또는 그 세션의 통행증이 없음(턴 밖의 호출) |
+| `expired` | 통행증 수명(60초, 턴 동안 20초마다 연장)이 지남 |
+| `bad_key` | 통행 키가 없거나 그 세션의 것이 아님(옛 Runtime 이미지) |
+| `wrong_caller` | 통행증에 적힌 실행 역할이 아닌 역할로 옴 |
+| `gateway_not_allowed` | 이 사람·에이전트에 연결되지 않은 게이트웨이(예: 읽을 권한이 없는 KB) |
+| `tool_not_allowed` | 팀·공유 정책에서 허용하지 않은 툴 또는 이전 형식의 통행증 |
+| `error` | 검문 자체가 실패(`enforce` 에서만 거부) |
+
+**끄는 순서.** `off` 로 apply 하면 검문 Lambda 가 지워지므로, 그 전에 게이트웨이에서 먼저
+뗍니다. 순서가 바뀌면 KB 게이트웨이의 모든 요청이 실패합니다(그때도 아래 `detach` 호출로
+복구됩니다).
+
+1. `POST /api/knowledge/identity-gate/sync?detach=true` (admin) 로 KB 게이트웨이에서 뗍니다.
+2. `./deploy.py up --identity-gate-mode off` 로 내장 툴 게이트웨이에서 뗍니다.
+3. `identity_gate_mode = "off"` 로 apply 합니다. Lambda 툴 게이트웨이는 이 apply 가 뗍니다.
+
+거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, 에이전트 현황의
+정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
+[README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
+
 ## Microsoft Entra ID 로그인
 
 Cognito 옆에 두 번째 로그인 공급자로 붙일 수 있습니다. HTTPS 가 전제입니다. 앱 등록과
@@ -562,7 +652,7 @@ tfvars 값은 [`infra/README.md` 의 Entra ID 로그인](infra/README.md#entra-i
 
 ## 데모 사용자
 
-Insights 화면을 여러 사용자의 데이터로 확인하려면 Cognito 에 데모 사용자를 만듭니다.
+에이전트 현황 화면을 여러 사용자의 데이터로 확인하려면 Cognito 에 데모 사용자를 만듭니다.
 
 ```bash
 cd server
@@ -646,7 +736,7 @@ Terraform 밖에서 만든 리소스를 먼저 지웁니다. 붙이지 않은 �
 3. keep-warm 스케줄: `./agent-runtime/scripts/keepwarm.sh down`
 4. 배포한 Runtime(`bap_default`, 직접 올린 MCP 서버가 있다면 그것도)과
    `bap_conversations_*` Memory 를 AgentCore 콘솔이나 CLI 로 삭제합니다.
-5. Insights 가 Runtime 사용량 로그를 모으기 위해 만든 CloudWatch Logs delivery 를 지웁니다.
+5. Runtime 사용량 로그를 수집하기 위해 생성한 CloudWatch Logs delivery 를 지웁니다.
    서버가 떠 있는 동안 리전의 Runtime 마다 `<project>-usage-<runtime>` 이름으로 자동 생성되며,
    Terraform 밖의 리소스라 남아 있으면 destroy 가 `DeleteDeliveryDestination` 400 오류로 멈춥니다.
 

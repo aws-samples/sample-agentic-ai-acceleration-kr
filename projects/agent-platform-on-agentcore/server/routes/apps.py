@@ -17,6 +17,7 @@ listed as open in tests/test_route_auth.py.
 """
 import logging
 import traceback
+from typing import Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -26,8 +27,8 @@ from starlette.background import BackgroundTasks
 
 from core.auth import AuthUser, current_user, require_admin
 from core.aws_errors import client_error_http
-from core.dependencies import app_hosting_service
-from models.hosted_app import BundleReport, PublishBody, ReasonBody
+from core.dependencies import app_hosting_service, artifact_service, thread_service
+from models.hosted_app import BundleReport, PublishBody, ReasonBody, VersionSource
 from services.app_bundle_service import MAX_BUNDLE_BYTES
 from services.app_hosting_service import (
     AppBusy,
@@ -37,6 +38,8 @@ from services.app_hosting_service import (
     AppNotFound,
 )
 from services.app_site_store import NONCE_COOKIE, HostingNotConfigured
+from services.artifact_service import ArtifactNotFound, ArtifactsNotConfigured
+from services.thread_service import ThreadForbidden, ThreadNotFound
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +65,10 @@ def _fail(exc: Exception) -> None:
         raise HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, AppInvalid):
         raise HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, (ArtifactNotFound, ArtifactsNotConfigured, ThreadNotFound)):
+        raise HTTPException(status_code=404, detail="출처로 지정한 artifact를 찾을 수 없습니다.")
+    if isinstance(exc, ThreadForbidden):
+        raise HTTPException(status_code=403, detail="출처로 지정한 artifact가 본인의 대화에 속하지 않습니다.")
     if isinstance(exc, ClientError):
         raise client_error_http(exc)
     logger.error("Apps route error: %s", exc)
@@ -75,6 +82,29 @@ def _read(file: UploadFile) -> bytes:
     if len(body) > MAX_BUNDLE_BYTES:
         raise HTTPException(status_code=413, detail=f"파일이 너무 큽니다. 한도는 {MAX_BUNDLE_BYTES // (1024 * 1024)} MB입니다.")
     return body
+
+
+def _source(artifact_id: str, artifact_version: int, user: AuthUser,
+            body: bytes, filename: str) -> Optional[VersionSource]:
+    """The artifact a version is published from, when the panel's button sent
+    one. Which conversation it belongs to is read from the artifact's record
+    and the caller must own that conversation (as in routes/artifacts.py): the
+    form only names the artifact, it does not get to say where it came from.
+    A source that cannot be confirmed refuses the upload rather than being
+    dropped, so a version never looks self-made when it was not."""
+    if not artifact_id:
+        if artifact_version:
+            raise AppInvalid("출처 artifact ID가 필요합니다.")
+        return None
+    artifact_service._require_configured()
+    record = artifact_service._require_version(artifact_id, artifact_version)
+    thread_service.require_owned(record.thread_id, user.sub, is_admin=user.is_admin)
+    if record.kind != "html" or not filename.lower().endswith((".html", ".htm")):
+        raise AppInvalid("HTML artifact만 앱의 출처로 지정할 수 있습니다.")
+    if record.size_bytes != len(body) or artifact_service.binary_body(artifact_id, artifact_version)[0] != body:
+        raise AppInvalid("올린 파일이 출처 artifact의 내용과 다릅니다.")
+    return VersionSource(artifact_id=record.artifact_id, artifact_version=record.version,
+                         thread_id=record.thread_id, title=(record.title or "")[:200])
 
 
 @router.get("")
@@ -114,11 +144,16 @@ def create_app(
     title: str = Form(""),
     description: str = Form(""),
     file: UploadFile = File(...),
+    artifact_id: str = Form(""),
+    artifact_version: int = Form(0),
     user: AuthUser = Depends(current_user),
 ):
     try:
         service = _service()
-        app = service.create(user, app_id, title, description, _read(file), file.filename or "")
+        service._require()
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.create(user, app_id, title, description, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:
@@ -214,12 +249,26 @@ def get_thumbnail(app_id: str, n: int, user: AuthUser = Depends(current_user)):
     })
 
 
+@router.get("/{app_id}/versions/{n}/files")
+def version_files(app_id: str, n: int, user: AuthUser = Depends(current_user)):
+    """What a version is made of. For those who manage the app, like the rest
+    of what is known about its versions."""
+    try:
+        return _service().version_files(user, app_id, n)
+    except Exception as exc:
+        _fail(exc)
+
+
 @router.post("/{app_id}/versions")
 def add_version(app_id: str, background: BackgroundTasks, file: UploadFile = File(...),
+                artifact_id: str = Form(""), artifact_version: int = Form(0),
                 user: AuthUser = Depends(current_user)):
     try:
         service = _service()
-        app = service.add_version(user, app_id, _read(file), file.filename or "")
+        service.get_for(app_id, user, manage=True)      # the app first: its answer is the one to give
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.add_version(user, app_id, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:

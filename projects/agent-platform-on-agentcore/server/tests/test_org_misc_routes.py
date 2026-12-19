@@ -136,3 +136,28 @@ def test_drift_reports_a_stale_provisioning_row():
     org._table.rows["hr"]["updated_at"] = "2026-01-01T00:00:00+00:00"
     items = [i for i in org.drift(user=ADMIN)["items"] if i["team"] == "hr"]
     assert [(i["kind"], i["actions"]) for i in items] == [("stale_provisioning", ["retry"])]
+
+
+def test_catalog_includes_non_inline_targets_and_tools_hidden_by_role(monkeypatch):
+    from types import SimpleNamespace
+
+    class Control:
+        def list_gateway_targets(self, **kwargs):
+            return {"items": [{"name": name, "targetId": name} for name in ("local", "remote")]}
+
+        def get_gateway_target(self, gatewayIdentifier, targetId):
+            mcp = {"mcpServer": {}} if targetId == "remote" else {
+                "lambda": {"toolSchema": {"inlinePayload": [{"name": "private"}]}}}
+            return {"targetConfiguration": {"mcp": mcp}}
+
+    def catalog(url, timeout):
+        assert url == "https://gw.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp"
+        assert timeout > 0
+        return [SimpleNamespace(name="remote___read"), SimpleNamespace(name="remote___search")]
+
+    monkeypatch.setattr(org, "_known_tools_override", None)
+    monkeypatch.setattr(org, "_harness_control", Control)
+    monkeypatch.setattr(org, "MCP_GATEWAY_ARN", "arn:aws:bedrock-agentcore:us-west-2:1:gateway/gw")
+    monkeypatch.setattr(org, "TEAM_SHARED_ACTIONS", ["remote___read"])
+    monkeypatch.setattr(org, "list_tools", catalog)
+    assert org.known_gateway_tools() == ["local___private", "remote___read", "remote___search"]

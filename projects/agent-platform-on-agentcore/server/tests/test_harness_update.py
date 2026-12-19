@@ -81,8 +81,8 @@ def service_with(control):
         skills_bucket="bap-skills",
     )
     service._control = control
-    service._resolve_mcp_tools = lambda ids: []
-    service._resolve_skills = lambda record_ids, paths: (
+    service._resolve_mcp_tools = lambda ids, read_record=None: []
+    service._resolve_skills = lambda record_ids, paths, read_record=None: (
         [{"awsSkills": {"paths": paths}}] if paths else []
     )
     return service
@@ -159,7 +159,7 @@ def test_a_skill_reached_two_ways_is_attached_once():
     source; the harness must not list it twice."""
     control = RecordingControl()
     service = service_with(control)
-    service._resolve_skills = lambda record_ids, paths: [
+    service._resolve_skills = lambda record_ids, paths, read_record=None: [
         {"s3": {"uri": "s3://bap-skills/skills/writer/"}}
     ]
     service.update_harness(

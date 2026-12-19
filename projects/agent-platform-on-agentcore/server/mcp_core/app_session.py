@@ -8,7 +8,7 @@ import logging
 import re
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 import anyio
@@ -108,9 +108,11 @@ def _host_and_path(url: str) -> tuple:
     """
     try:
         parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+            return "", ""
+        if parsed.port not in (None, 443):
+            return "", ""
     except ValueError:
-        return "", ""
-    if parsed.scheme != "https" or parsed.username or parsed.password:
         return "", ""
     return (parsed.hostname or "").lower(), parsed.path or ""
 
@@ -207,12 +209,17 @@ def _sigv4_client_factory(url: str):
 
 
 @asynccontextmanager
-async def _async_session(url, streamablehttp_client, ClientSession):
-    """Open an async MCP session with UI capabilities enabled."""
+async def _async_session(url, streamablehttp_client, ClientSession, headers=None):
+    """Open an async MCP session with UI capabilities enabled.
+
+    `headers` ride on every request of the session (the pass of a call this
+    server makes for a person: services/turn_pass_service.server_call)."""
     from mcp.types import Implementation
 
     factory = _sigv4_client_factory(url)
     client_kwargs = {"httpx_client_factory": factory} if factory else {}
+    if headers:
+        client_kwargs["headers"] = dict(headers)
 
     async with streamablehttp_client(url, **client_kwargs) as (read, write):
         # SEP-1724: the MCP Apps extension rides in the session's `extensions`, which
@@ -229,8 +236,9 @@ async def _async_session(url, streamablehttp_client, ClientSession):
 
 
 @contextmanager
-def open_session(url: str):
+def open_session(url: str, headers: Optional[Dict[str, str]] = None):
     """Streamable-HTTP MCP session. Initializes with MCP Apps capability enabled.
+    `headers` are sent with every request of the session.
 
     Strands MCPClient는 read_resource가 없어서 이 저수준 API를 쓴다.
     """
@@ -254,7 +262,7 @@ def open_session(url: str):
 
     with anyio.from_thread.start_blocking_portal() as portal:
         with portal.wrap_async_context_manager(
-            _async_session(url, streamablehttp_client, ClientSession)
+            _async_session(url, streamablehttp_client, ClientSession, headers=headers)
         ) as session:
             yield _Sync(portal, session)
 

@@ -5,11 +5,7 @@ request names the record id directly, so the picker is advisory — anyone can
 POST a turn addressed to a DRAFT or REJECTED record. This gate is the server
 half: binding a thread to an agent requires the record to be APPROVED.
 
-Deliberately checked only at binding time. A record that loses approval later
-does not brick the threads it already owns — the agent pin (409, see
-test_thread_agent_binding.py) already keeps other agents out of them, and
-re-checking every turn would cut off conversations mid-history and add a
-registry round-trip to each one.
+Existing conversations must also use a currently approved revision.
 
 The unnamed-agent path (a runtime addressed by ARN alone, no registry record)
 must stay open: it predates both pinning and approval, and a server with no
@@ -83,6 +79,8 @@ class StubRepository:
 
     def __init__(self):
         self.threads = {
+            **{tid: Thread(thread_id=tid, owner_sub=OWNER.sub, created_at="x", updated_at="x")
+               for tid in ("t-new", "t-anon")},
             PINNED_TO_DRAFT: Thread(
                 thread_id=PINNED_TO_DRAFT,
                 created_at="2026-08-01T00:00:00",
@@ -271,7 +269,7 @@ def test_a_turn_naming_no_agent_skips_the_registry(monkeypatch):
     assert registry.lookups == []
 
 
-def test_an_unconfigured_registry_does_not_refuse(monkeypatch):
+def test_an_unconfigured_registry_requires_a_deployed_id_for_authenticated_requests(monkeypatch):
     """No registry means records cannot exist; refusing here would take down
     every locally configured runtime."""
     service = make_service(StubRegistry(configured=False))
@@ -279,40 +277,29 @@ def test_an_unconfigured_registry_does_not_refuse(monkeypatch):
 
     response = _stream(app, service, monkeypatch, "t-new", APPROVED)
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403, response.text
 
 
-def test_a_thread_already_pinned_to_the_agent_is_not_rechecked(monkeypatch):
-    """Approval is a gate on binding, not a per-turn subscription: a record that
-    later loses approval must not brick the conversations it already owns."""
+@pytest.mark.parametrize("status", ["DRAFT", "REJECTED", "DEPRECATED"])
+def test_a_pinned_thread_requires_current_approval(monkeypatch, status):
+    monkeypatch.setitem(RECORD_STATUS, DRAFT[0], status)
     registry = StubRegistry()
     service = make_service(registry)
-    app = make_app(service)
-
-    response = _stream(app, service, monkeypatch, PINNED_TO_DRAFT, DRAFT)
-
-    assert response.status_code == 200, response.text
-    assert registry.lookups == []
+    response = _stream(make_app(service), service, monkeypatch, PINNED_TO_DRAFT, DRAFT)
+    assert response.status_code == 403
+    assert registry.lookups == [DRAFT[0]]
 
 
-def test_a_legacy_pin_without_a_remembered_target_reads_the_record_once_for_its_arns(monkeypatch):
-    """The one lookup here is for the execution target (services/agent_access.py),
-    not a re-check of approval: the DRAFT status it returns does not refuse the
-    turn, and the answer is remembered so the next turn asks nothing."""
+def test_a_pinned_agent_fails_closed_when_the_registry_cannot_answer(monkeypatch):
+    from botocore.exceptions import ClientError
+
     registry = StubRegistry()
+    def unavailable(_id):
+        raise ClientError({"Error": {"Code": "ServiceUnavailableException"}}, "GetRegistryRecord")
+    registry.chattable_record = unavailable
     service = make_service(registry)
-    repo = service.thread_service.repository
-    repo.threads[PINNED_TO_DRAFT].agent_target = None
-    app = make_app(service)
-
-    response = _stream(app, service, monkeypatch, PINNED_TO_DRAFT, DRAFT)
-    assert response.status_code == 200, response.text
-    assert registry.lookups == [DRAFT[0]]
-    assert repo.threads[PINNED_TO_DRAFT].agent_target is not None
-
-    response = _stream(app, service, monkeypatch, PINNED_TO_DRAFT, DRAFT)
-    assert response.status_code == 200, response.text
-    assert registry.lookups == [DRAFT[0]]
+    response = _stream(make_app(service), service, monkeypatch, PINNED_TO_DRAFT, DRAFT)
+    assert response.status_code == 403
 
 
 # --- the route mapping ---------------------------------------------------------

@@ -130,6 +130,15 @@ test("a resolved pin yields its agent", () => {
   assert.deepEqual(state, { agent: AGENT, problem: null, loading: false });
 });
 
+test("a reopened draft can start its first turn with the selected or default agent", () => {
+  const state = resolveThreadAgentState({
+    threadId: "allocated",
+    selected: AGENT,
+    data: { draft: true },
+  });
+  assert.deepEqual(state, { agent: AGENT, problem: null, loading: false });
+});
+
 test("the thread's pin wins over the sidebar selection", () => {
   // The server 409s a turn addressed to any other agent, so following the
   // selection would send a request that cannot succeed.

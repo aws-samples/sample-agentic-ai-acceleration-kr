@@ -172,10 +172,11 @@ class HarnessClient(AgentClient):
         _STORED_OVERRIDES[harness_arn] = (time.monotonic(), override)
         return override
 
-    def _read_harness(self, harness_arn: str) -> Dict[str, Any]:
-        """GetHarness for this ARN, cached for _STORED_OVERRIDE_SECONDS. Raises."""
+    def _read_harness(self, harness_arn: str, fresh: bool = False) -> Dict[str, Any]:
+        """GetHarness for this ARN, cached for _STORED_OVERRIDE_SECONDS unless
+        `fresh`. Raises."""
         hit = _HARNESS_READS.get(harness_arn)
-        if hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
+        if not fresh and hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
             return hit[1]
         # GetHarness takes the id, the last path segment of the ARN.
         harness = self.control_client.get_harness(
@@ -203,6 +204,35 @@ class HarnessClient(AgentClient):
         except Exception as exc:
             logger.warning("Could not read the turn limit of %s: %s", self.harness_arn, exc)
             return None
+
+    def turn_context(self, harness_arn: str, qualifier: Optional[str] = None) -> Dict[str, Any]:
+        """What a turn's pass says about this harness: its id, the name of the
+        role its tool calls arrive under, and the gateways attached to it.
+        Resolve the endpoint's serving version on every turn, including DEFAULT
+        during a rollout. An endpoint without a live version cannot vouch for a
+        role or its tools.
+        """
+        if self.control_client is None:
+            self.control_client = self._new_control_client()
+        harness_id = harness_arn.rsplit("/", 1)[-1]
+        endpoint = self.control_client.get_harness_endpoint(
+            harnessId=harness_id, endpointName=qualifier or self.qualifier or "DEFAULT",
+        ).get("endpoint") or {}
+        version = endpoint.get("liveVersion")
+        if not version:
+            raise ValueError("The harness endpoint has no live version")
+        harness = self.control_client.get_harness(harnessId=harness_id, harnessVersion=version)["harness"]
+        gateway_ids: List[str] = []
+        for tool in harness.get("tools") or []:
+            config = (tool.get("config") or {}).get("agentCoreGateway") if isinstance(tool, dict) else None
+            arn = (config or {}).get("gatewayArn") if isinstance(config, dict) else None
+            if arn and arn.rsplit("/", 1)[-1] not in gateway_ids:
+                gateway_ids.append(arn.rsplit("/", 1)[-1])
+        return {
+            "harness_id": harness_arn.rsplit("/", 1)[-1],
+            "role_name": (harness.get("executionRoleArn") or "").rsplit("/", 1)[-1],
+            "gateway_ids": gateway_ids,
+        }
 
     def _tools_override(self, harness_arn: str, qualifier: Optional[str]) -> Optional[List[str]]:
         """endpoint_tools_override for this harness. Blocking; never raises.
@@ -265,6 +295,7 @@ class HarnessClient(AgentClient):
         values: Dict[str, Any],
         config: Optional[Dict[str, Any]] = None,
         actor_id: Optional[str] = None,
+        pass_key: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         harness_arn = (config.get("harness_arn") if config else None) or self.harness_arn
         if not harness_arn:
@@ -294,6 +325,12 @@ class HarnessClient(AgentClient):
             invoke_params["actorId"] = actor_id
         if qualifier and qualifier != "DEFAULT":
             invoke_params["qualifier"] = qualifier
+        # AgentCore puts this on the `baggage` header of every gateway call the
+        # harness makes, next to `harness.id` and `session.id` (measured on
+        # 2026-12-13). The gate reads the pass key there: a harness has no other
+        # channel to a gateway that its model does not write.
+        if pass_key:
+            invoke_params["baggage"] = f"platform.pass={pass_key}"
 
         # Per-turn overrides. InvokeHarness replaces `model`/`systemPrompt` for
         # this request only — no new harness version — so a thread can try the

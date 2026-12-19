@@ -307,6 +307,8 @@ def test_a_lookalike_path_on_a_foreign_host_is_never_signed():
         "https://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com.attacker.example/mcp",
         "https://user@x.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
         "http://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp",
+        "https://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com:8443/mcp",
+        "https://x.gateway.bedrock-agentcore.us-west-2.amazonaws.com:bad/mcp",
     ):
         assert not _is_agentcore_gateway_url(url), url
         assert not _is_agentcore_runtime_url(url), url

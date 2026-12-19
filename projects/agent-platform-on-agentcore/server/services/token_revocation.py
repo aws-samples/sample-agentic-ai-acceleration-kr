@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from botocore.exceptions import ClientError
+
 logger = logging.getLogger(__name__)
 
 # How long one task trusts its last read. A revocation written through another
@@ -42,16 +44,31 @@ class TokenRevocations:
     def revoke(self, sub: str) -> int:
         """Refuse every token this person holds now. Returns the cut-off."""
         cutoff = int(self._now())
-        self._table.put_item(Item={**self._key(sub), "not_before": cutoff})
+        key = self._key(sub)
+        try:
+            self._table.put_item(
+                Item={**key, "not_before": cutoff},
+                ConditionExpression="attribute_not_exists(not_before) OR not_before <= :cutoff",
+                ExpressionAttributeValues={":cutoff": cutoff},
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+            # A newer revoke reached DynamoDB first.
+            cutoff = int(self._table.get_item(Key=key, ConsistentRead=True)["Item"]["not_before"])
+        return self._remember(sub, cutoff)
+
+    def _remember(self, sub: str, cutoff: int) -> int:
         with self._lock:
+            cutoff = max(cutoff, self._cache.get(sub, (0, 0))[1])
             self._cache[sub] = (self._clock(), cutoff)
         return cutoff
 
     def not_before(self, sub: str, *, fail_closed: bool = False) -> int:
         """Epoch seconds; a token issued at or before it is refused. 0 = none.
 
-        `fail_closed` is for a token that names admin rights: with the table
-        down and no earlier answer for this person, it raises instead of
+        `fail_closed` is for a token that names admin rights or a running turn: with
+        the table down and no fresh answer, it raises instead of
         letting a demoted admin's old token through."""
         with self._lock:
             hit = self._cache.get(sub)
@@ -61,20 +78,14 @@ class TokenRevocations:
             item = self._table.get_item(Key=self._key(sub), ConsistentRead=True).get("Item") or {}
             cutoff = int(item.get("not_before") or 0)
         except Exception as exc:  # noqa: BLE001
-            # The table is down: keep the last answer for this person if there
-            # is one. With none, an ordinary token's own checks are all there is
-            # — the same store backs every other request, so refusing here would
-            # only turn its outage into a second one. A token that names admin
-            # rights is refused instead (`fail_closed`).
+            # A stale cache entry cannot establish that a privileged token still
+            # has its rights. Ordinary requests may use their last known cutoff.
             logger.warning("Could not read the revocation cut-off for %s: %s", sub, exc)
-            if hit:
-                return hit[1]
             if fail_closed:
                 raise RevocationUnavailable(sub) from exc
-            return 0
-        with self._lock:
-            self._cache[sub] = (self._clock(), cutoff)
-        return cutoff
+            with self._lock:
+                return self._cache.get(sub, (0, 0))[1]
+        return self._remember(sub, cutoff)
 
     def revoked(self, sub: str, issued_at: Optional[Any], *, fail_closed: bool = False) -> bool:
         cutoff = self.not_before(sub, fail_closed=fail_closed) if sub else 0

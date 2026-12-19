@@ -62,6 +62,22 @@ def app_id_problem(app_id: str) -> Optional[str]:
     return None
 
 
+class VersionSource(BaseModel):
+    """The conversation artifact a version was published from. Filled in from
+    the artifact's own record once the uploader was seen to own its thread."""
+    artifact_id: str
+    artifact_version: int
+    thread_id: str
+    title: str = ""
+
+
+def upload_name(filename: str) -> str:
+    """The name of the uploaded file as people will read it: no path, no
+    control characters, no longer than a line."""
+    name = re.split(r"[\\/]", filename or "")[-1]
+    return "".join(ch for ch in name if ch.isprintable()).strip()[:200]
+
+
 class AppVersion(BaseModel):
     n: int
     sha256: str            # of the bundle as stored and deployed (after CSP injection)
@@ -71,6 +87,10 @@ class AppVersion(BaseModel):
     uploaded_by: str       # sub
     uploaded_by_email: str = ""
     uploaded_at: str
+    # What it was made from, for the people who manage the app. Empty on
+    # versions older than these fields.
+    filename: str = ""
+    source: Optional[VersionSource] = None
     warnings: List[str] = []
     external_refs: List[str] = []
     # The picture of its first screen (AppThumbnailer): "" not taken yet,

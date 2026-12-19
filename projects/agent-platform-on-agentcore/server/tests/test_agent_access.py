@@ -21,7 +21,6 @@ from services import agent_access  # noqa: E402
 from services.agent_access import (  # noqa: E402
     AgentTargetMismatch,
     bind_execution,
-    is_record_verdict,
 )
 from services.registry_service import RegistryNotConfigured  # noqa: E402
 
@@ -48,7 +47,7 @@ class Registry:
 
 
 def _record(runtime=None, harness=None, qualifier=None):
-    return SimpleNamespace(agent_runtime_arn=runtime, harness_arn=harness, qualifier=qualifier)
+    return SimpleNamespace(status="APPROVED", agent_runtime_arn=runtime, harness_arn=harness, qualifier=qualifier)
 
 
 def _thread(record_id="", target=None, model=None, metadata=None):
@@ -56,7 +55,7 @@ def _thread(record_id="", target=None, model=None, metadata=None):
 
 
 def _bind(config, thread=None, registry=None, client=DEFAULT):
-    return bind_execution(config, existing_thread=thread, registry_service=registry or Registry(), default_client=client)
+    return bind_execution(config, existing_thread=thread, registry_service=registry or Registry(DEFAULT_RECORD), default_client=client)
 
 
 # --- a registry record owns its target ----------------------------------------
@@ -103,13 +102,13 @@ def test_a_record_without_a_target_refuses_a_foreign_arn():
 # --- the remembered target saves the registry round-trip ---------------------
 
 
-def test_a_pinned_thread_reuses_its_remembered_target_without_a_lookup():
+def test_a_pinned_thread_rechecks_its_remembered_target():
     stored = {"agent_runtime_arn": RUNTIME, "harness_arn": None, "qualifier": None}
-    reg = Registry(exc=AssertionError("no lookup expected"))
+    reg = Registry(_record(runtime=RUNTIME))
     config, learned = _bind({"agent_runtime_arn": RUNTIME}, thread=_thread("rec-a", stored), registry=reg)
     assert config["registry_record_id"] == "rec-a"
     assert config["agent_runtime_arn"] == RUNTIME
-    assert learned is None and reg.calls == []
+    assert learned is None and reg.calls == ["rec-a"]
 
 
 def test_a_changed_client_arn_goes_back_to_the_registry_and_a_recomposed_harness_is_accepted():
@@ -149,6 +148,7 @@ def test_without_a_record_only_the_default_runtime_may_be_invoked():
 
 def test_without_a_record_a_default_runtime_or_a_registry_the_request_passes_through(monkeypatch):
     monkeypatch.setattr(agent_access, "registry_enabled", lambda: False)
+    monkeypatch.setattr(cfg, "AUTH_ENFORCED", False)
     config, learned = _bind({"agent_runtime_arn": FOREIGN}, client=NO_DEFAULT)
     assert config["agent_runtime_arn"] == FOREIGN and learned is None
 
@@ -164,19 +164,19 @@ def test_with_a_registry_an_arn_sent_without_a_record_is_refused(monkeypatch):
 # --- registry failures --------------------------------------------------------
 
 
-def test_an_unconfigured_or_unreachable_registry_keeps_the_request_as_sent():
-    for exc in (
-        RegistryNotConfigured("off"),
-        ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetRegistryRecord"),
-    ):
-        config, learned = _bind({"registry_record_id": "rec-a", "agent_runtime_arn": RUNTIME}, registry=Registry(exc=exc))
-        assert config["agent_runtime_arn"] == RUNTIME and learned is None
+def test_only_an_explicit_local_configuration_accepts_an_unregistered_target(monkeypatch):
+    config = {"registry_record_id": "rec-a", "agent_runtime_arn": RUNTIME}
+    with pytest.raises(AgentTargetMismatch):
+        _bind(config, registry=Registry(exc=RegistryNotConfigured("off")))
+    monkeypatch.setattr(cfg, "AUTH_ENFORCED", False)
+    assert _bind(config, registry=Registry(exc=RegistryNotConfigured("off")))[0]["agent_runtime_arn"] == RUNTIME
+    with pytest.raises(AgentTargetMismatch):
+        _bind(config, registry=Registry(exc=ClientError({"Error": {"Code": "AccessDeniedException"}}, "Read")))
 
 
 @pytest.mark.parametrize("code", ["ValidationException", "ResourceNotFoundException"])
 def test_a_verdict_about_the_record_id_fails_closed(code):
     exc = ClientError({"Error": {"Code": code}}, "GetRegistryRecord")
-    assert is_record_verdict(exc)
     with pytest.raises(AgentTargetMismatch):
         _bind({"registry_record_id": "made-up", "agent_runtime_arn": FOREIGN}, registry=Registry(exc=exc))
 
@@ -220,7 +220,7 @@ def test_an_empty_allow_list_refuses_every_model_override_but_not_a_plain_turn(m
 # --- threads the retired basic-chat path left behind ---------------------------
 
 LEGACY = "__basic_chat__"
-DEFAULT_RECORD = SimpleNamespace(record_id="rec-default", name="bap_default", agent_runtime_arn=DEFAULT.agent_runtime_arn, harness_arn=None, qualifier="DEFAULT")
+DEFAULT_RECORD = SimpleNamespace(status="APPROVED", record_id="rec-default", name="bap_default", agent_runtime_arn=DEFAULT.agent_runtime_arn, harness_arn=None, qualifier="DEFAULT")
 
 
 @pytest.fixture
@@ -282,7 +282,7 @@ def test_legacy_translation_uses_the_deployed_fallback_when_the_registry_is_off(
 
 def test_a_translated_turn_is_not_a_legacy_turn_afterwards(default_record):
     # Once ThreadService re-pins the thread, the next turn is an ordinary pinned turn.
-    config, _ = _bind({}, thread=_thread("rec-default", target={"agent_runtime_arn": DEFAULT.agent_runtime_arn, "harness_arn": None, "qualifier": "DEFAULT"}))
+    config, _ = _bind({}, registry=Registry(DEFAULT_RECORD), thread=_thread("rec-default", target={"agent_runtime_arn": DEFAULT.agent_runtime_arn, "harness_arn": None, "qualifier": "DEFAULT"}))
     assert "adopted_model_id" not in config
 
 

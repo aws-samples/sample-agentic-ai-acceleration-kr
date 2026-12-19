@@ -58,10 +58,11 @@ class StubRelay:
         # 잡지 못하는 고무도장이 된다.
         return url, [McpAppsRelay._tool_info(t) for t in self.tools]
 
-    def call_tool(self, record_id, tool_name, arguments):
+    def call_tool(self, record_id, tool_name, arguments, user=None):
         self.resolve_endpoint(record_id)
         if self.fail:
             raise self.fail
+        self.callers = getattr(self, "callers", []) + [user]
         self.calls.append((record_id, tool_name, arguments))
         return {"content": [{"type": "text", "text": "ok"}]}
 
@@ -372,3 +373,12 @@ def test_no_stdio_client_is_left_in_the_server():
                     if "stdio_client" in handle.read():
                         offenders.append(os.path.relpath(path, root))
     assert offenders == []
+
+
+def test_the_admin_tester_call_names_the_admin_who_ran_it(client):
+    """The call is signed as the server; its pass must be for the admin."""
+    client.post(
+        "/api/mcp/records/tools/call",
+        json={"record_id": "r1", "tool_name": "get_status", "arguments": {}},
+    )
+    assert [u.sub for u in client.relay.callers] == [ADMIN.sub]

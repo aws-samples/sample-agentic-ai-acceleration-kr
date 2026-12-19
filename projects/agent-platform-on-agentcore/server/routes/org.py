@@ -24,6 +24,8 @@ from core.dependencies import (
     app_hosting_service, audit_service, budget_service, org_directory_service, team_provisioner, team_service,
     usage_service,
 )
+from mcp_core.app_session import list_tools
+from services.mcp_apps_service import gateway_mcp_url
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
 from services.budget_service import MODES as BUDGET_MODES, validate_limit
 from services.org_directory_service import InviteFailed, NotCognitoUser, UserGone
@@ -118,9 +120,8 @@ def _actor(user: AuthUser) -> str:
 
 # ── gateway tools (the allow-list the UI picks from) ───────────────────────
 def known_gateway_tools() -> List[str]:
-    """`<target>___<tool>` for every Lambda target's inline schema on the
-    platform gateway, plus the shared connector actions. Read with
-    GetGatewayTarget rather than tools/list so it needs no gateway auth."""
+    """Inline schemas include tools hidden from the server role by Cedar. For
+    targets without inline schemas, query the gateway's paginated catalog."""
     if _known_tools_override is not None:
         return _known_tools_override()
     names: List[str] = []
@@ -128,6 +129,7 @@ def known_gateway_tools() -> List[str]:
         control = _harness_control()
         gateway_id = MCP_GATEWAY_ARN.rsplit("/", 1)[-1]
         token: Optional[str] = None
+        needs_catalog = False
         while True:
             params: Dict[str, Any] = {"gatewayIdentifier": gateway_id, "maxResults": 100}
             if token:
@@ -136,12 +138,20 @@ def known_gateway_tools() -> List[str]:
             for item in resp.get("items", []):
                 target = control.get_gateway_target(gatewayIdentifier=gateway_id, targetId=item["targetId"])
                 schema = (((target.get("targetConfiguration") or {}).get("mcp") or {}).get("lambda") or {}).get("toolSchema") or {}
+                if "inlinePayload" not in schema:
+                    needs_catalog = True
                 for tool in schema.get("inlinePayload") or []:
                     if tool.get("name"):
                         names.append(f"{item['name']}___{tool['name']}")
             token = resp.get("nextToken")
             if not token:
                 break
+        if needs_catalog:
+            url = gateway_mcp_url(MCP_GATEWAY_ARN)
+            if not url:
+                raise ValueError("MCP_GATEWAY_ARN does not identify a gateway")
+            names.extend(tool.name for tool in list_tools(url, timeout=10))
+            names = list(dict.fromkeys(names))
     for action in TEAM_SHARED_ACTIONS:
         if action not in names:
             names.append(action)

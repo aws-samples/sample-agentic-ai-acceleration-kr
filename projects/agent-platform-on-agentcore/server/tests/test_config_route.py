@@ -1,21 +1,27 @@
 import os
 import sys
+from types import SimpleNamespace
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import routes.config as cfg  # noqa: E402
 
 
-def test_config_reports_capabilities(monkeypatch):
+@pytest.mark.parametrize("artifact_storage", [False, True])
+def test_config_reports_capabilities(monkeypatch, artifact_storage):
     monkeypatch.setattr(cfg, "registry_enabled", lambda: False)
     monkeypatch.setattr(cfg, "HARNESS_EXECUTION_ROLE_ARN", "arn:role")
     monkeypatch.setattr(cfg, "ALLOWED_MODELS", [])
     monkeypatch.setattr(cfg, "app_hosting_service", type("Off", (), {"configured": False})())
+    monkeypatch.setattr(cfg, "artifact_service", SimpleNamespace(enabled=artifact_storage))
     assert cfg.get_config() == {
         "registryEnabled": False,
         "harnessEnabled": True,
         "allowedModels": [],
         "appHostingEnabled": False,
+        "artifactStorageEnabled": artifact_storage,
     }
 
 

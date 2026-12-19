@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseBrowserScreenshot } from "./browserScreenshot.mjs";
+import { parseBrowserScreenshot, screenshotUrl } from "./browserScreenshot.mjs";
 
 const KEY =
   "screenshots/ap-standalone-ap-standalone-harnes-80fd020a/1786684605893.png";
@@ -57,6 +57,22 @@ test("a stored call whose url has expired still resolves by key", () => {
   const stored = JSON.stringify({ session: "s", status: "SUCCESS", s3_key: KEY });
 
   assert.deepEqual(parseBrowserScreenshot(stored), { url: null, s3Key: KEY });
+});
+
+test("other URL destinations leave only the authenticated fallback", () => {
+  const capture = JSON.parse(WIRE);
+  for (const url of ["https://example.org/report", URL_.replace(KEY, "other/file.png")]) {
+    assert.deepEqual(parseBrowserScreenshot({ ...capture, url }), { url: null, s3Key: KEY });
+  }
+  assert.equal(parseBrowserScreenshot({ url: "https://example.org/report" }), null);
+});
+
+test("path-style regional S3 URLs work for a bucket name with dots", () => {
+  const url = `https://s3.ap-northeast-1.amazonaws.com/bucket.name/${KEY}?X-Amz-Signature=test`;
+  assert.deepEqual(parseBrowserScreenshot({ s3_key: KEY, url }), { url, s3Key: KEY });
+  assert.equal(screenshotUrl(url, KEY, ["bucket.name"]), url);
+  assert.equal(screenshotUrl(url, KEY, []), null);
+  assert.equal(screenshotUrl(URL_, KEY, ["bucket.name"]), null);
 });
 
 test("a failed capture is not rendered as an image", () => {
@@ -100,3 +116,28 @@ for (const [name, result] of [
     assert.equal(parseBrowserScreenshot(result), null);
   });
 }
+
+/* The runtime path. A Strands agent's tool result is relayed as the content
+   blocks Strands stored (agent-runtime/agents/base.py: `[{text}|{json}]`), not as
+   the single string the harness path joins. The gateway's JSON sits inside the
+   first text block, so a parser that only knew strings and objects saw an array
+   and gave up — every runtime screenshot rendered as a link in the answer. */
+test("a runtime result, wrapped in content blocks, yields both references", () => {
+  assert.deepEqual(parseBrowserScreenshot([{ text: WIRE }]), {
+    url: URL_,
+    s3Key: KEY,
+  });
+});
+
+test("a runtime result carried as a json block works too", () => {
+  assert.deepEqual(parseBrowserScreenshot([{ json: JSON.parse(WIRE) }]), {
+    url: URL_,
+    s3Key: KEY,
+  });
+});
+
+test("content blocks that describe no screenshot yield nothing", () => {
+  assert.equal(parseBrowserScreenshot([{ text: "Navigated." }]), null);
+  assert.equal(parseBrowserScreenshot([]), null);
+  assert.equal(parseBrowserScreenshot([WIRE]), null);
+});

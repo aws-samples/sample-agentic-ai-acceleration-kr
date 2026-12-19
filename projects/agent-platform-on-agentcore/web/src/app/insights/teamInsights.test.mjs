@@ -93,3 +93,28 @@ test("denial matrix orders tools by total and finds the hottest cell", () => {
   assert.equal(m.max, 4);
   assert.deepEqual(m.toolTotals, [4, 3]);
 });
+
+// --- why a call was refused ---------------------------------------------------
+
+import { denialReasonLabel } from "./teamInsights.mjs";
+
+test("a Cedar denial reads as 정책", () => {
+  assert.equal(denialReasonLabel("policy", ""), "정책");
+  assert.equal(denialReasonLabel(undefined, undefined), "정책");
+});
+
+test("an identity gate refusal names what the person lacked", () => {
+  assert.equal(denialReasonLabel("identity", "tool_not_allowed"), "팀 전용 도구");
+  assert.equal(denialReasonLabel("identity", "gateway_not_allowed"), "권한 없는 지식 베이스·게이트웨이");
+});
+
+test("every other gate code reads as a failed identity check", () => {
+  for (const code of ["no_pass", "expired", "bad_key", "wrong_caller", "error"]) {
+    assert.equal(denialReasonLabel("identity", code), "신원 확인 실패");
+  }
+});
+
+test("a kind or code this page does not know reads as 정책", () => {
+  assert.equal(denialReasonLabel("something", "x"), "정책");
+  assert.equal(denialReasonLabel("identity", "made_up"), "신원 확인 실패");
+});

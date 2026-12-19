@@ -63,7 +63,11 @@ export function useThreadAgent(
     async ([, id]: [string, string]) => {
       const thread = (await apiClient.getThread(id)) as Thread;
       const recordId = thread.agent_record_id;
-      if (!recordId) return { problem: "unpinned" as const };
+      if (!recordId) {
+        return thread.values?.messages?.length
+          ? { problem: "unpinned" as const }
+          : { draft: true };
+      }
 
       // A thread the retired basic-chat path pinned. The server moves it onto
       // the default agent's record on its next turn (services/agent_access.py);

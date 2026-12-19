@@ -49,7 +49,7 @@ class RecordingThreadService:
 
     def get_thread(self, thread_id):
         self._note("get_thread")
-        return None
+        return Thread(thread_id=thread_id, owner_sub="sub-1", created_at="x", updated_at="x")
 
     def get_or_create_thread(self, thread_id, owner_sub="", initial_values=None,
                              agent_record_id="", agent_name="", **_kwargs):
@@ -77,6 +77,8 @@ class RecordingRegistry:
         self.thread_used = threading.current_thread()
 
         class Record:
+            agent_runtime_arn = StubRequest.Config.agent_runtime_arn
+            qualifier = StubRequest.Config.qualifier
             status = "APPROVED"
 
         return Record()
@@ -225,6 +227,8 @@ def test_the_loop_keeps_running_during_setup():
             time.sleep(GAP)
 
             class Record:
+                agent_runtime_arn = StubRequest.Config.agent_runtime_arn
+                qualifier = StubRequest.Config.qualifier
                 status = "APPROVED"
 
             return Record()
@@ -247,7 +251,7 @@ def test_the_loop_keeps_running_during_setup():
         task = asyncio.create_task(probe())
         try:
             await service.stream_thread_execution(
-                "t-1", StubRequest(), actor_id="a", owner_sub="s"
+                "t-1", StubRequest(), actor_id="a", owner_sub="sub-1"
             )
         finally:
             stop.set()
