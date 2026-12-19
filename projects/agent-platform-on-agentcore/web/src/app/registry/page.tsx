@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { AlertTriangle, Cloud, Library, Loader2, Plus, Sparkles } from "lucide-react";
+import { Library, Plus, TriangleExclamationPoint, Cloud, LoaderCircle, Sparkles } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -40,6 +40,7 @@ import {
 import { getCapabilities } from "@/lib/capabilities";
 import { RecordSearch } from "./components/RecordSearch";
 import {
+  deleteHarness,
   getHarness,
   harnessIdFromArn,
   type HarnessSummary,
@@ -50,6 +51,7 @@ import { RegisterDialog } from "./components/RegisterDialog";
 import { BucketSkillsDialog } from "./components/BucketSkillsDialog";
 import { DeployedAgentsDialog } from "./components/DeployedAgentsDialog";
 import { RecordEditDialog } from "./components/RecordEditDialog";
+import { ApproveDialog } from "./components/ApproveDialog";
 import { McpEndpointCard } from "./components/McpEndpointCard";
 import { toast } from "sonner";
 
@@ -171,6 +173,27 @@ export default function RegistryPage() {
     await Promise.all([load(), loadDrift()]);
   }, [load, loadDrift]);
 
+  const removeHarness = async (target: HarnessSummary) => {
+    if (
+      !window.confirm(
+        `하네스 ${target.harness_name}을 삭제합니다. 연결된 레지스트리 레코드는 사용 중단됩니다. 계속할까요?`
+      )
+    )
+      return;
+    try {
+      const { deprecated_records: deprecated } = await deleteHarness(target.harness_id);
+      toast.success(
+        deprecated.length > 0
+          ? `하네스를 삭제하고 레코드 ${deprecated.length}건을 사용 중단했습니다.`
+          : "하네스를 삭제했습니다."
+      );
+      setDetailOpen(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const openDetail = async (id: string) => {
     setDetailOpen(true);
     setDetail(null);
@@ -243,13 +266,6 @@ export default function RegistryPage() {
     async (id: string, action: StatusAction) => {
       try {
         await updateRegistryRecordStatus(id, action);
-        if (action === "approve") {
-          // Approval only reaches search once the index catches up, so the
-          // record can look unchanged for a while after this succeeds.
-          toast.success(
-            "승인되었습니다. 검색 색인 반영까지 수 초에서 수 분이 걸릴 수 있습니다."
-          );
-        }
         setDetailOpen(false);
         await load();
       } catch (e) {
@@ -257,6 +273,32 @@ export default function RegistryPage() {
       }
     },
     [load]
+  );
+
+  // Approval goes through the review dialog: the server refuses one that does
+  // not carry the confirmed items. A failure rejects so the dialog can show it.
+  const [approveTarget, setApproveTarget] = useState<{ id: string; name: string } | null>(null);
+  const approve = useCallback(
+    async (id: string, review: string[]) => {
+      await updateRegistryRecordStatus(id, "approve", review);
+      // Approval only reaches search once the index catches up, so the
+      // record can look unchanged for a while after this succeeds.
+      toast.success("승인되었습니다. 검색 색인 반영까지 수 초에서 수 분이 걸릴 수 있습니다.");
+      setApproveTarget(null);
+      setDetailOpen(false);
+      await load();
+    },
+    [load]
+  );
+  const onStatus = useCallback(
+    async (id: string, action: StatusAction) => {
+      if (action === "approve") {
+        setApproveTarget({ id, name: detail?.record_id === id ? detail.name : id });
+        return;
+      }
+      await doStatus(id, action);
+    },
+    [detail, doStatus]
   );
 
   // Editing drops the record to DRAFT. Submitting is the curator's call, so it
@@ -301,12 +343,13 @@ export default function RegistryPage() {
     <>
       <PageHeader
         icon={Library}
-        title="Registry"
+        title="레지스트리"
+        hint="사내 에이전트, MCP 서버, 스킬을 찾아 쓰고 등록합니다"
         meta={
           info?.name && (
-            <span className="truncate font-mono text-xs text-muted-foreground">
+            <Badge shape="tag" variant="secondary" className="truncate">
               {info.name}
-            </span>
+            </Badge>
           )
         }
         actions={
@@ -318,7 +361,7 @@ export default function RegistryPage() {
                 {registryEnabled && (
                   <Button size="sm" variant="outline" onClick={() => setShowDeployed(true)}>
                     <Cloud className="size-3.5" />
-                    Sync deployed
+                    배포 동기화
                     {unregistered > 0 && (
                       <Badge shape="count" variant="warning" className="ml-0.5">
                         {unregistered}
@@ -332,13 +375,13 @@ export default function RegistryPage() {
                 {!registryEnabled && (
                   <Button size="sm" variant="outline" onClick={() => setShowSkills(true)}>
                     <Sparkles className="size-3.5" />
-                    Skills
+                    스킬
                   </Button>
                 )}
                 {registryEnabled && (
                   <Button size="sm" onClick={() => setShowCreate(true)}>
                     <Plus className="size-3.5" />
-                    Register
+                    등록
                   </Button>
                 )}
               </>
@@ -364,7 +407,7 @@ export default function RegistryPage() {
         />
 
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
@@ -389,7 +432,7 @@ export default function RegistryPage() {
               title="등록된 레코드가 없습니다"
               description={
                 isAdmin
-                  ? "우측 상단 Register 버튼으로 배포된 에이전트를 등록하세요."
+                  ? "우측 상단 등록 버튼으로 배포된 에이전트를 등록하세요."
                   : undefined
               }
             />
@@ -411,9 +454,11 @@ export default function RegistryPage() {
         harness={harness}
         isAdmin={isAdmin && registryEnabled}
         onChat={chatWithAgent}
-        onStatus={registryEnabled ? doStatus : async () => {}}
+        onStatus={registryEnabled ? onStatus : async () => {}}
         onEdit={registryEnabled ? () => setShowEdit(true) : undefined}
         onDelete={registryEnabled ? setDeleteTarget : undefined}
+        onRecomposeHarness={(h) => router.push(`/harness?edit=${encodeURIComponent(h.harness_id)}`)}
+        onDeleteHarness={removeHarness}
         // Replacing a skill bundle drafts a new revision, so both the panel and
         // the grid behind it are stale until they are re-read.
         onRefresh={() => {
@@ -471,6 +516,10 @@ export default function RegistryPage() {
       )}
 
       {isAdmin && (
+        <ApproveDialog target={approveTarget} onClose={() => setApproveTarget(null)} onApprove={approve} />
+      )}
+
+      {isAdmin && (
         <Dialog
           open={deleteTarget !== null}
           onOpenChange={(open) => {
@@ -484,9 +533,7 @@ export default function RegistryPage() {
             <DialogHeader>
               <DialogTitle>레코드 삭제</DialogTitle>
               <DialogDescription>
-                &lsquo;{deleteTarget?.name}&rsquo; 레코드를 영구히 삭제합니다.
-                Deprecated 상태는 AWS에서 되돌릴 수 없으므로 삭제해도 복원할
-                내용이 없습니다.
+                &lsquo;{deleteTarget?.name}&rsquo; 레코드를 영구히 삭제합니다. 되돌릴 수 없습니다.
               </DialogDescription>
             </DialogHeader>
             {deleteError && (
@@ -505,7 +552,7 @@ export default function RegistryPage() {
                 onClick={() => void doDelete()}
                 disabled={deleting}
               >
-                {deleting && <Loader2 className="size-3.5 animate-spin" />}
+                {deleting && <LoaderCircle className="size-3.5 animate-spin" />}
                 삭제
               </Button>
             </DialogFooter>

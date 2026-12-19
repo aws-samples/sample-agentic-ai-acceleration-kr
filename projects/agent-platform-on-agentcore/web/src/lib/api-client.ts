@@ -10,6 +10,14 @@ import { authedFetch } from "@/lib/http";
  * still saving the interrupted turn for a moment, so this is usually transient;
  * the message is for the user, the type is for the retry.
  */
+/** The server answered the turn with a 4xx: it did not run and saved nothing. */
+export class TurnRefusedError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "TurnRefusedError";
+  }
+}
+
 export class RunInFlightError extends Error {
   constructor(threadId: string) {
     super("이전 응답이 아직 정리되는 중입니다. 잠시 후 다시 보내 주세요.");
@@ -135,6 +143,16 @@ export class ApiClient {
       if (response.status === 409 && /run in flight/.test(detail)) {
         throw new RunInFlightError(threadId);
       }
+      // Any other 4xx is the server declining the turn before it started.
+      // 429 is a daily cost limit: the server's sentence already says which
+      // limit, how much was spent and when it lifts. Shown as is — a status
+      // code in front of it would read as a fault.
+      if (response.status >= 400 && response.status < 500) {
+        throw new TurnRefusedError(
+          response.status,
+          response.status === 429 ? detail : `HTTP ${response.status}: ${detail}`
+        );
+      }
       throw new Error(`HTTP ${response.status}: ${detail}`);
     }
 
@@ -180,55 +198,11 @@ export class ApiClient {
     });
   }
 
-  async listMcpTools(mcpServers: Record<string, any>) {
-    return this.request<{
-      total_servers: number;
-      total_tools: number;
-      servers: Array<{
-        server_name: string;
-        url: string;
-        success: boolean;
-        tools: Array<{
-          name: string;
-          description?: string;
-          input_schema?: Record<string, any>;
-        }>;
-        error?: string;
-      }>;
-    }>("/api/mcp/tools", {
-      method: "POST",
-      body: JSON.stringify({ mcp_servers: mcpServers }),
-    });
-  }
-
-  async callMcpTool(
-    serverName: string,
-    serverConfig: Record<string, any>,
-    toolName: string,
-    args: Record<string, any> = {}
-  ) {
-    return this.request<{
-      success: boolean;
-      result?: any;
-      error?: string;
-    }>("/api/mcp/tools/call", {
-      method: "POST",
-      body: JSON.stringify({
-        server_name: serverName,
-        server_config: serverConfig,
-        tool_name: toolName,
-        arguments: args,
-      }),
-    });
-  }
-
   /**
    * Live tools/list against a registered MCP record.
    *
    * Takes only the record id: the endpoint is resolved from the record's
-   * descriptor server-side, and the server signs AgentCore endpoints with SigV4
-   * — which is why a gateway record can be inspected here but not through
-   * `listMcpTools`, where the browser supplies an unsigned URL.
+   * descriptor server-side, and the server signs AgentCore endpoints with SigV4.
    */
   async listRecordMcpTools(recordId: string) {
     return this.request<{
@@ -292,34 +266,5 @@ export class ApiClient {
     });
   }
 
-  async cognitoLogin(params: {
-    client_id: string;
-    username?: string;
-    password?: string;
-    client_secret?: string;
-    user_pool_domain?: string;
-    region?: string;
-    auth_flow?: string;
-  }) {
-    return this.request<{
-      success: boolean;
-      access_token?: string;
-      error?: string;
-    }>("/api/mcp/cognito/login", {
-      method: "POST",
-      body: JSON.stringify({
-        client_id: params.client_id,
-        username: params.username,
-        password: params.password,
-        client_secret: params.client_secret,
-        user_pool_domain: params.user_pool_domain,
-        // Omit the region when the caller has none so the server falls back to
-        // its configured COGNITO_REGION. Sending "us-east-1" from here overrode
-        // that config, so a pool in another region could not be reached at all.
-        region: params.region || undefined,
-        auth_flow: params.auth_flow || "USER_PASSWORD_AUTH",
-      }),
-    });
-  }
 }
 

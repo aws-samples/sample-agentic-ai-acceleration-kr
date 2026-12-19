@@ -84,7 +84,11 @@ class TeamConfig(BaseModel):
     # names (`<target>___<tool>`) reach the Cedar policy and, rewritten to
     # `@*/<target>___<tool>`, the harness.
     allowed_tools: List[str] = []
+    # The line an admin watches. Display only; nothing is refused at it.
     daily_cost_alert_usd: Optional[float] = None
+    # The line nobody crosses: a turn attributed to this team is refused once
+    # the team's spend today reaches it (services/budget_service.py). None = no limit.
+    daily_cost_limit_usd: Optional[float] = None
     # "platform": the server made the role and policies and may rewrite or
     # delete them. Any other value (e.g. "workshop"): the row came from outside
     # the server, which then only reads it and, on delete, drops the row.
@@ -106,6 +110,7 @@ class TeamConfigUpdate(BaseModel):
     allowed_models: Optional[List[str]] = None
     allowed_tools: Optional[List[str]] = None
     daily_cost_alert_usd: Optional[float] = None
+    daily_cost_limit_usd: Optional[float] = None
     entra_group_ids: Optional[List[str]] = None
 
 
@@ -116,4 +121,5 @@ class TeamCreate(BaseModel):
     allowed_models: List[str] = []
     allowed_tools: List[str] = []
     daily_cost_alert_usd: Optional[float] = None
+    daily_cost_limit_usd: Optional[float] = None
     entra_group_ids: List[str] = []

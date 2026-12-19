@@ -3,10 +3,9 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Inputs sit *below* the card surface (muted fill, not white-on-white), so a
- * form reads as a set of wells rather than a set of outlines. The focus ring is
- * a 2px brand ring; the tailwind forms plugin's own ring is suppressed in
- * globals.css.
+ * White fields with a firm outline. A grey-filled field read as disabled on the
+ * grey page, which is where most forms here sit. The focus ring is a 2px brand
+ * ring; the tailwind forms plugin's own ring is suppressed in globals.css.
  */
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
@@ -14,7 +13,7 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       type={type}
       data-slot="input"
       className={cn(
-        "flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm",
+        "flex h-9 w-full min-w-0 rounded-md border border-input bg-card px-3.5 text-sm",
         "transition-[border-color,box-shadow,background-color] duration-150 ease-snap",
         "placeholder:text-muted-foreground/70",
         "selection:bg-primary/20 selection:text-foreground",

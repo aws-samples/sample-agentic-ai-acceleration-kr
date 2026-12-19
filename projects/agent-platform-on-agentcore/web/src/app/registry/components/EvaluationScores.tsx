@@ -1,7 +1,7 @@
 "use client";
 
-import { CheckCircle } from "lucide-react";
 
+import { CircleCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   type EvaluationRun,
@@ -41,7 +41,7 @@ export function EvaluationScores({
         {pending ? (
           <div className="size-3.5 animate-spin rounded-full border-2 border-muted-foreground border-t-foreground" />
         ) : (
-          <CheckCircle className="size-3.5 text-success" />
+          <CircleCheck className="size-3.5 text-success" />
         )}
         <span>{sessionSummary(run.sessions)}</span>
       </div>

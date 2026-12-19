@@ -352,6 +352,8 @@ export function useChat({
     // A run refused before it started — e.g. a 409 from addressing this thread's
     // turn to a different agent than the one it is pinned to.
     error: stream.error,
+    // The request itself was turned away, so the turn never ran (see useStream).
+    refused: stream.refused ?? false,
     // What the agent is doing while it emits no text, or undefined once the
     // answer starts arriving. Transient — never part of the transcript.
     status: stream.status,

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useCallback, useState, useEffect } from "react";
-import { FileText, Copy, Download, Edit, Save, X, Loader2 } from "lucide-react";
+import { Copy, Download, Save, X, FileText, SquarePen, LoaderCircle } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -150,7 +150,7 @@ export const FileViewDialog = React.memo<{
               <Input
                 value={fileName}
                 onChange={(e) => setFileName(e.target.value)}
-                placeholder="Enter filename..."
+                placeholder="파일 이름"
                 className="text-base font-medium"
                 aria-invalid={!fileNameIsValid}
               />
@@ -170,11 +170,11 @@ export const FileViewDialog = React.memo<{
                   className="h-8 px-2"
                   disabled={editDisabled}
                 >
-                  <Edit
+                  <SquarePen
                     size={16}
                     className="mr-1"
                   />
-                  Edit
+                  편집
                 </Button>
                 <Button
                   onClick={handleCopy}
@@ -186,7 +186,7 @@ export const FileViewDialog = React.memo<{
                     size={16}
                     className="mr-1"
                   />
-                  Copy
+                  복사
                 </Button>
                 <Button
                   onClick={handleDownload}
@@ -198,7 +198,7 @@ export const FileViewDialog = React.memo<{
                     size={16}
                     className="mr-1"
                   />
-                  Download
+                  다운로드
                 </Button>
               </>
             )}
@@ -209,7 +209,7 @@ export const FileViewDialog = React.memo<{
             <Textarea
               value={fileContent}
               onChange={(e) => setFileContent(e.target.value)}
-              placeholder="Enter file content..."
+              placeholder="파일 내용"
               className="h-full min-h-[400px] resize-none font-mono text-sm"
             />
           ) : (
@@ -243,7 +243,7 @@ export const FileViewDialog = React.memo<{
                 ) : (
                   <div className="flex items-center justify-center p-12">
                     <p className="text-sm text-muted-foreground">
-                      File is empty
+                      빈 파일입니다
                     </p>
                   </div>
                 )}
@@ -262,7 +262,7 @@ export const FileViewDialog = React.memo<{
                 size={16}
                 className="mr-1"
               />
-              Cancel
+              취소
             </Button>
             <Button
               onClick={() => fileUpdate.trigger()}
@@ -275,7 +275,7 @@ export const FileViewDialog = React.memo<{
               }
             >
               {fileUpdate.isMutating ? (
-                <Loader2
+                <LoaderCircle
                   size={16}
                   className="mr-1 animate-spin"
                 />
@@ -285,7 +285,7 @@ export const FileViewDialog = React.memo<{
                   className="mr-1"
                 />
               )}
-              Save
+              저장
             </Button>
           </div>
         )}

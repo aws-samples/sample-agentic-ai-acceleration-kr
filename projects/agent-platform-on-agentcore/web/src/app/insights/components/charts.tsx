@@ -1124,7 +1124,7 @@ export function Plot({
     <section className="min-w-0">
       <header className="mb-2 flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="text-xxs font-semibold uppercase tracking-wider text-muted-foreground">
+          <h3 className="text-xxs font-semibold text-muted-foreground">
             {title}
           </h3>
           {hint && (
@@ -1247,7 +1247,7 @@ export function FoldBand({
           >
             <Chevron className="mt-px size-3 shrink-0 text-muted-foreground" />
             <span className="min-w-0">
-              <span className="block text-xxs font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="block text-xxs font-semibold text-muted-foreground">
                 {title}
               </span>
               {open && hint && (

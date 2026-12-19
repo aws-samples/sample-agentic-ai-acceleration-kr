@@ -1762,6 +1762,7 @@ def _compute_team_insights(days: int = Query(7), user: AuthUser = Depends(curren
             "policy_denials": denials.get(team.name, {}).get("denials", 0),
             "denied_tools": denials.get(team.name, {}).get("tools", {}),
             "daily_cost_alert_usd": team.daily_cost_alert_usd,
+            "daily_cost_limit_usd": team.daily_cost_limit_usd,
             "today_cost_micros": days.get(today, 0),
             "max_day_cost_micros": max(days.values(), default=0),
             # None, not 0, when there is no alert: "0 days over" would claim a comparison that never ran.

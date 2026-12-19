@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface AgentStatusLineProps {
@@ -57,7 +57,7 @@ export const AgentStatusLine = React.memo<AgentStatusLineProps>(
         role="status"
         aria-live="polite"
       >
-        <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
         <span className="min-w-0 break-words">{label}</span>
         <span
           className="shrink-0 font-mono text-xs tabular-nums opacity-60"

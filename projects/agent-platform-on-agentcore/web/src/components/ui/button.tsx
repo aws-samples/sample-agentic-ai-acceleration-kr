@@ -22,14 +22,13 @@ const buttonVariants = cva(
         /* Filled brand. `bg-primary` used to resolve to a phantom variable and
            rendered transparent, which is why primary actions looked white. */
         default:
-          "border border-primary bg-primary text-primary-foreground shadow-raised hover:border-primary-hover hover:bg-primary-hover",
+          "border border-primary bg-primary text-primary-foreground hover:border-primary-hover hover:bg-primary-hover",
         destructive:
-          "border border-destructive bg-destructive text-destructive-foreground shadow-raised hover:bg-destructive/90",
-        /* The workhorse secondary. Tinted rather than white so it still reads as
-           a control against a white card — the old `outline` variant was a white
-           button on a white surface and effectively disappeared. */
+          "border border-destructive bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90",
+        /* The workhorse secondary: a white control on a light hairline with a
+           hint of shadow. Hover greys — only the primary is filled. */
         outline:
-          "border border-border-strong bg-secondary text-secondary-foreground shadow-xs hover:border-primary/45 hover:bg-primary-tint hover:text-primary",
+          "border border-border bg-card text-foreground shadow-xs hover:border-border-strong hover:bg-accent",
         /*
          * Brand-tinted, filling in on hover.
          *
@@ -44,17 +43,17 @@ const buttonVariants = cva(
         brand:
           "border border-primary/40 bg-primary-tint text-primary hover:border-primary hover:bg-primary hover:text-primary-foreground",
         secondary:
-          "border border-transparent bg-secondary text-secondary-foreground hover:bg-border/70",
+          "border border-transparent bg-accent text-secondary-foreground hover:bg-border",
         ghost:
-          "border border-transparent text-foreground/80 hover:bg-accent hover:text-accent-foreground",
+          "border border-transparent text-foreground/75 hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:text-primary-hover hover:underline",
       },
       size: {
-        default: "h-9 px-3.5 has-[>svg]:px-3",
-        sm: "h-8 gap-1.5 px-3 text-xs has-[>svg]:px-2.5",
-        lg: "h-10 px-5 text-base has-[>svg]:px-4",
+        default: "h-9 px-4 has-[>svg]:pl-3.5 has-[>svg]:pr-4",
+        sm: "h-8 gap-1.5 px-3.5 text-xs has-[>svg]:pl-3 has-[>svg]:pr-3.5",
+        lg: "h-11 px-6 text-base has-[>svg]:pl-5 has-[>svg]:pr-6",
         icon: "size-9",
-        "icon-sm": "size-7 rounded-sm",
+        "icon-sm": "size-7",
       },
     },
     defaultVariants: {

@@ -1,16 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  FileCode2,
-  FileText,
-  FolderArchive,
-  Loader2,
-  Pencil,
-  Upload,
-  XCircle,
-} from "lucide-react";
+import { FolderArchive, Pencil, Upload, TriangleExclamationPoint, FileCodeCorner, FileText, LoaderCircle, CircleX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -114,12 +105,12 @@ export function SkillBundleUpload({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <p className="caps-label-xs text-muted-foreground">Skill bundle</p>
+        <p className="text-xxs font-semibold text-muted-foreground">스킬 번들</p>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 px-1.5 text-xs"
+          className="h-7 gap-1 px-2.5 text-xs"
           disabled={disabled}
           onClick={() => switchMode(mode === "file" ? "paste" : "file")}
         >
@@ -173,7 +164,7 @@ export function SkillBundleUpload({
             )}
           >
             {checking ? (
-              <Loader2 className="size-5 animate-spin text-muted-foreground" />
+              <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
             ) : (
               <FolderArchive className="size-5 text-muted-foreground" />
             )}
@@ -215,7 +206,7 @@ export function SkillBundleUpload({
             disabled={disabled || checking || !markdown.trim()}
             onClick={() => void check(skillMarkdownFile(markdown))}
           >
-            {checking && <Loader2 className="size-3.5 animate-spin" />}
+            {checking && <LoaderCircle className="size-3.5 animate-spin" />}
             형식 검사
           </Button>
         </>
@@ -232,7 +223,7 @@ export function SkillBundleUpload({
           {errors.length > 0 ? (
             <div className="space-y-1.5">
               <p className="flex items-center gap-1.5 text-xs font-medium text-destructive">
-                <XCircle className="size-3.5 shrink-0" />
+                <CircleX className="size-3.5 shrink-0" />
                 AgentSkills 형식을 만족하지 않습니다
               </p>
               {/* Messages quote back what the user wrote — a rejected name, a
@@ -256,8 +247,8 @@ export function SkillBundleUpload({
 
           {info.files.length > 0 && (
             <div>
-              <p className="mb-1.5 caps-label-xs text-muted-foreground">
-                Files ({info.files.length}) · {formatBytes(info.total_bytes)}
+              <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                파일 ({info.files.length}) · {formatBytes(info.total_bytes)}
               </p>
               <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
                 {info.files.map((file) => (
@@ -268,7 +259,7 @@ export function SkillBundleUpload({
                     {file.path.endsWith(".md") ? (
                       <FileText className="size-3 shrink-0 text-muted-foreground" />
                     ) : (
-                      <FileCode2 className="size-3 shrink-0 text-muted-foreground" />
+                      <FileCodeCorner className="size-3 shrink-0 text-muted-foreground" />
                     )}
                     {/* Truncated rather than wrapped, so the list stays one row
                         per file; `title` keeps the full path reachable. */}
@@ -294,7 +285,7 @@ export function SkillBundleUpload({
                   key={warning}
                   className="flex gap-1.5 text-xs leading-relaxed text-warning"
                 >
-                  <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+                  <TriangleExclamationPoint className="mt-0.5 size-3 shrink-0" />
                   <span className="min-w-0 break-words">{warning}</span>
                 </li>
               ))}
@@ -306,7 +297,7 @@ export function SkillBundleUpload({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-1.5 text-xs text-muted-foreground"
+              className="h-7 px-2.5 text-xs text-muted-foreground"
               disabled={disabled}
               onClick={clear}
             >

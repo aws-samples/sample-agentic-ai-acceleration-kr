@@ -31,6 +31,9 @@ from services.rate_card_service import RateCardService
 from services.evaluation_service import EvaluationService
 from services.layout_service import LayoutService
 from services.nav_service import NavService
+from services.budget_service import BudgetService
+from services.grounding_service import GroundingService
+from core import config as _config
 from services.team_service import TeamService
 from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
@@ -40,6 +43,7 @@ from services.token_revocation import TokenRevocations
 from services.audit_service import AuditService
 from services.app_site_store import AppSiteStore
 from services.app_hosting_service import AppHostingService
+from services.app_thumbnailer import AppThumbnailer
 from services.registry_service import set_owner_resolver
 from agents.agentcore_client import AgentCoreClient
 from core.config import (
@@ -89,6 +93,7 @@ from core.config import (
     APP_HOSTING_SESSION_SECONDS,
     APP_HOSTING_SIGNING_SECRET_ARN,
     APP_HOSTING_SITE_BUCKET,
+    APP_HOSTING_THUMBNAILS,
     APPS_BUCKET,
     APPS_TABLE,
 )
@@ -259,6 +264,32 @@ team_repository = (
 team_service = TeamService(repository=team_repository)
 # Attached here because streaming_service is built above, before teams exist (module order).
 streaming_service.team_service = team_service
+# Daily cost limits (per person and per team), checked at the start of each
+# turn. Needs both tables: the limits live with the teams, the spend in the
+# usage ledger. Without either it is unconfigured and checks nothing.
+budget_service = BudgetService(settings=team_repository, usage=usage_repository)
+streaming_service.budget_service = budget_service
+streaming_service.grounding_service = GroundingService(
+    guardrail_id=_config.GROUNDING_GUARDRAIL_ID, guardrail_version=_config.GROUNDING_GUARDRAIL_VERSION
+)
+
+# Tool confirmation: a harness asks the person in the chat before it runs a tool
+# its builder marked. The table is shared with the hook Lambda
+# (infra/modules/tool_approval). Without the table or the Lambda's ARN the
+# service is unconfigured: nothing is asked and no harness can be given
+# confirm patterns.
+from repositories.approval_repository import ApprovalRepository
+from services.tool_approval_service import ToolApprovalService
+
+approval_repository = (
+    ApprovalRepository(table_name=_config.TOOL_APPROVAL_TABLE, region_name=AWS_REGION)
+    if _config.TOOL_APPROVAL_TABLE
+    else None
+)
+tool_approval_service = ToolApprovalService(
+    repository=approval_repository, lambda_arn=_config.TOOL_APPROVAL_LAMBDA_ARN
+)
+streaming_service.tool_approval_service = tool_approval_service
 
 import core.auth as _auth
 _auth.entra_team_resolver = team_service.teams_for_entra_groups
@@ -412,6 +443,7 @@ app_hosting_service = AppHostingService(
     max_apps=APP_HOSTING_MAX_APPS,
     max_apps_per_user=APP_HOSTING_MAX_APPS_PER_USER,
     self_approval=APP_HOSTING_SELF_APPROVAL,
+    thumbnailer=AppThumbnailer(region=AWS_REGION, enabled=APP_HOSTING_THUMBNAILS),
 )
 
 
@@ -432,6 +464,7 @@ def verify_tables() -> None:
         user_repository,
         run_repository,
         app_repository,
+        approval_repository,
     ):
         if repository is not None:
             repository.verify()

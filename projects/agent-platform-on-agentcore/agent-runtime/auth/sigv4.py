@@ -1,4 +1,6 @@
-"""게이트웨이(AWS_IAM)를 SigV4로 호출하기 위한 httpx 클라이언트 팩토리.
+"""게이트웨이(AWS_IAM)를 SigV4로 호출하기 위한 httpx2 클라이언트 팩토리.
+
+mcp 2.x 전송은 httpx2 위에서 돈다 — 훅과 클라이언트 모두 httpx2 것이어야 한다.
 
 harness(server/mcp_core/app_session.py)와 같은 패턴이다. runtime은 실행 역할의
 자격증명으로 게이트웨이 MCP 엔드포인트에 서명한다 — bearer 토큰을 대체한다.
@@ -23,7 +25,7 @@ def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
         return None
 
     import boto3
-    import httpx
+    import httpx2
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
 
@@ -34,7 +36,7 @@ def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
             "AWS_IAM 게이트웨이는 SigV4가 필요하지만 AWS 자격증명을 찾을 수 없습니다."
         )
 
-    class _SigV4(httpx.Auth):
+    class _SigV4(httpx2.Auth):
         requires_request_body = True
 
         def auth_flow(self, request):
@@ -56,10 +58,10 @@ def sigv4_httpx_client_factory(url: str) -> Optional[Callable]:
             yield request
 
     def factory(headers=None, timeout=None, auth=None):
-        return httpx.AsyncClient(
+        return httpx2.AsyncClient(
             headers=headers,
             auth=_SigV4(),
-            timeout=timeout or httpx.Timeout(120.0),
+            timeout=timeout or httpx2.Timeout(120.0),
             follow_redirects=True,
         )
 

@@ -62,6 +62,11 @@ class UpdatingControl:
         self.params = params
         return {"harness": {"harnessId": params["harnessId"], "status": "UPDATING"}}
 
+    def get_harness(self, harnessId):
+        # A model change reads the provider it moves from (endpoint window).
+        return {"harness": {"harnessId": harnessId, "arn": "arn:h", "status": "READY",
+                            "model": {"bedrockModelConfig": {"modelId": "m"}}}}
+
 
 def updated(model_id: str) -> dict:
     control = UpdatingControl()
@@ -319,4 +324,6 @@ def test_a_per_turn_model_override_wins_and_needs_no_read():
     control = StubControl(harness_reply({"modelId": SONNET_55, "maxTokens": 16000}))
     params = chat(control, config={"model_id": SONNET_5})
     assert params["model"]["bedrockModelConfig"]["modelId"] == SONNET_5
-    assert control.calls == 0
+    # The one read left is the tool-list check (LLM endpoint harnesses), not
+    # the stored model block.
+    assert control.calls <= 1

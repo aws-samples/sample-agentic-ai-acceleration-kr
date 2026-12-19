@@ -1,10 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { RefreshCw, UserPlus } from "lucide-react";
+import { Mail, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatMicros } from "@/app/insights/insightsFormat.mjs";
+import { formatUsd } from "../teamBudget.mjs";
 import type { OrgUser } from "@/lib/org";
 import { filterUsers, providerLabel, sortUsers, userStatusLabel } from "../orgTable.mjs";
 import { InviteDialog } from "./InviteDialog";
@@ -44,24 +44,28 @@ export function UserList({ users, teams, scope, showProvider, onOpen, onRefresh 
       <div className="flex flex-wrap items-center gap-2">
         <Input className="h-8 w-56 text-xs" placeholder="이메일·이름 검색" value={q} onChange={(e) => setQ(e.target.value)} />
         {scope === "all" && (
-          <select className="h-8 rounded-md border bg-background pl-2 pr-8 text-xs" value={team} onChange={(e) => setTeam(e.target.value)}>
+          <select className="h-8 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={team} onChange={(e) => setTeam(e.target.value)}>
             <option value="">모든 팀</option>{teams.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
         )}
-        <select className="h-8 rounded-md border bg-background pl-2 pr-8 text-xs" value={role} onChange={(e) => setRole(e.target.value)}>
+        <select className="h-8 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={role} onChange={(e) => setRole(e.target.value)}>
           <option value="">모든 역할</option><option value="admin">admin</option><option value="user">user</option>
         </select>
         {showProvider && (
-          <select className="h-8 rounded-md border bg-background pl-2 pr-8 text-xs" value={provider} onChange={(e) => setProvider(e.target.value)}>
+          <select className="h-8 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={provider} onChange={(e) => setProvider(e.target.value)}>
             <option value="">모든 공급자</option><option value="cognito">Cognito</option><option value="entra">Entra</option>
           </select>
         )}
-        <select className="h-8 rounded-md border bg-background pl-2 pr-8 text-xs" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select className="h-8 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">모든 상태</option><option value="CONFIRMED">활성</option><option value="FORCE_CHANGE_PASSWORD">임시 비밀번호</option><option value="disabled">비활성</option>
         </select>
-        <span className="ml-auto text-xxs text-muted-foreground">{rows.length} / {scoped.length}명{showProvider && " · Cognito 는 지금, Entra 는 마지막 로그인 기준"}</span>
-        <Button size="sm" variant="outline" onClick={onRefresh}><RefreshCw className="mr-1 size-3" />새로 고침</Button>
-        <Button size="sm" onClick={() => setInviting(true)}><UserPlus className="mr-1 size-3" />초대</Button>
+      </div>
+      {/* Filters on one row, what they left and the actions on the next: on one
+          wrapping row the count and buttons fell under the filters at random. */}
+      <div className="flex items-center gap-2">
+        <span className="text-xxs text-muted-foreground">{rows.length} / {scoped.length}명{showProvider && " · Cognito 는 지금, Entra 는 마지막 로그인 기준"}</span>
+        <Button size="sm" variant="outline" className="ml-auto" onClick={onRefresh}><RefreshCw className="mr-1 size-3" />새로고침</Button>
+        <Button size="sm" onClick={() => setInviting(true)}><Mail className="mr-1 size-3" />초대</Button>
       </div>
       {/* The table scrolls inside the pane, header pinned: at 1,000 people the page
           itself grew to tens of thousands of pixels. */}
@@ -81,10 +85,10 @@ export function UserList({ users, teams, scope, showProvider, onOpen, onRefresh 
                 {showProvider && <td><ToneBadge label={providerLabel(u.provider)} tone="muted" /></td>}
                 <td>{u.role}</td>
                 {scope === "all" && <td className="text-muted-foreground">{u.teams.join(", ") || "—"}</td>}
-                <td><ToneBadge label={s.label} tone={s.tone} /></td>
+                <td>{u.provider === "cognito" || !u.enabled ? <ToneBadge label={s.label} tone={s.tone} /> : <span className="text-muted-foreground" title="Entra 계정 상태는 Entra ID 에서 관리합니다">—</span>}</td>
                 <td className="text-muted-foreground">{u.last_login ? u.last_login.slice(0, 10) : "—"}</td>
                 <td className="text-right">{u.turns_30d}</td>
-                <td className="text-right">{u.turns_30d > 0 ? formatMicros(u.model_cost_micros_30d) : "—"}</td>
+                <td className="text-right">{u.turns_30d > 0 ? formatUsd(u.model_cost_micros_30d) : "—"}</td>
               </tr>
             );
           })}

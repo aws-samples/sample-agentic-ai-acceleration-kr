@@ -1,8 +1,6 @@
 """
 User authentication routes: Cognito password login and OIDC (Entra ID) session.
 
-Separate from the MCP gateway auth in routes/mcp.py.
-
 - `GET /config` tells the login screen which providers this deployment has: the
   Cognito password form when the pool and app client are configured, and one
   button per OIDC provider (core/config.OIDC_PROVIDERS). Public, no secrets —

@@ -19,7 +19,7 @@ Either path yields the same AuthUser, so nothing downstream knows which IdP
 signed someone in — except `provider`, kept so per-user records can say so.
 """
 import logging
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import jwt
 from fastapi import Depends, HTTPException, Request
@@ -157,6 +157,19 @@ def _revocations():
     return token_revocations
 
 
+def _require_subject(claims: Dict[str, Any]) -> None:
+    """A verified token that names no `sub` is still nobody.
+
+    Threads, memory scopes, the usage ledger and the daily cost limit are keyed
+    by `sub`. An empty one would own every unowned row, and would spend with no
+    ledger row and so no limit. Both IdPs always send it; this is the line that
+    says we rely on that.
+    """
+    if not claims.get("sub"):
+        logger.info("Rejected bearer token without a subject")
+        raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
+
+
 def _user_from_cognito(token: str) -> AuthUser:
     try:
         claims = _decode_token(token)
@@ -176,6 +189,8 @@ def _user_from_cognito(token: str) -> AuthUser:
     if client_id and claims.get("client_id") != client_id:
         logger.info("Rejected Cognito token issued to another app client")
         raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
+
+    _require_subject(claims)
 
     # Disabled, deleted, demoted or removed from a team since this token was
     # issued: its claims are stale by decision, not by expiry.
@@ -213,6 +228,8 @@ def _user_from_oidc(token: str) -> AuthUser:
     except ov.OIDCConfigError as exc:
         logger.error("OIDC verification unavailable: %s", exc)
         raise HTTPException(status_code=503, detail="인증 서비스를 일시적으로 사용할 수 없습니다.")
+
+    _require_subject(claims)
 
     groups = provider.groups_of(claims)
     groups = with_entra_teams(groups)

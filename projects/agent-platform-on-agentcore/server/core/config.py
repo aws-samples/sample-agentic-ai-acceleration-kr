@@ -227,6 +227,12 @@ ALLOWED_MODELS = _csv("ALLOWED_MODELS")
 HARNESS_GUARDRAIL_ID = os.getenv("HARNESS_GUARDRAIL_ID", "").strip()
 HARNESS_GUARDRAIL_VERSION = os.getenv("HARNESS_GUARDRAIL_VERSION", "").strip() or "DRAFT"
 
+# A second guardrail that holds only a contextual grounding check. When set, a
+# turn that retrieved from a knowledge base has its answer compared with what it
+# retrieved (services/grounding_service.py). Empty = no check.
+GROUNDING_GUARDRAIL_ID = os.getenv("GROUNDING_GUARDRAIL_ID", "").strip()
+GROUNDING_GUARDRAIL_VERSION = os.getenv("GROUNDING_GUARDRAIL_VERSION", "").strip() or "DRAFT"
+
 # Registry approval needs a second person by default (routes/registry.py). A
 # deployment with one curator sets this, accepting that it has no review.
 REGISTRY_ALLOW_SELF_APPROVAL = os.getenv("REGISTRY_ALLOW_SELF_APPROVAL", "").strip().lower() in ("1", "true", "yes", "on")
@@ -251,6 +257,13 @@ RUNS_TABLE = os.getenv("RUNS_TABLE", "").strip()
 # A holder renews its leases every heartbeat; a lease not renewed for
 # RUN_LEASE_SECONDS (a task killed without shutting down) is free to claim.
 RUN_LEASE_SECONDS = float(os.getenv("RUN_LEASE_SECONDS", "60"))
+
+# Tool confirmation (services/tool_approval_service.py): the table the server
+# shares with the hook Lambda, and the Lambda a harness with confirm patterns
+# gets as its before_tool_call hook. Both empty = the feature is off: nothing
+# is asked, and a harness cannot be given confirm patterns.
+TOOL_APPROVAL_TABLE = os.getenv("TOOL_APPROVAL_TABLE", "").strip()
+TOOL_APPROVAL_LAMBDA_ARN = os.getenv("TOOL_APPROVAL_LAMBDA_ARN", "").strip()
 RUN_HEARTBEAT_SECONDS = float(os.getenv("RUN_HEARTBEAT_SECONDS", "15"))
 # The port other tasks reach this one on: uvicorn's (server/Dockerfile).
 SERVER_PORT = int(os.getenv("SERVER_PORT", "8000"))
@@ -415,3 +428,7 @@ APP_HOSTING_MAX_APPS_PER_USER = int(os.getenv("APP_HOSTING_MAX_APPS_PER_USER", "
 # without a second admin. Off: four eyes on every org-wide publish.
 APP_HOSTING_SELF_APPROVAL = os.getenv("APP_HOSTING_SELF_APPROVAL", "false").lower() == "true"
 APP_HOSTING_RECONCILE_SECONDS = int(os.getenv("APP_HOSTING_RECONCILE_SECONDS", "300"))
+# A picture of each app's first screen for its card, taken in an AgentCore
+# Browser session after each deploy (services/app_thumbnailer.py). On wherever
+# app hosting is; "false" leaves every card with the drawn placeholder.
+APP_HOSTING_THUMBNAILS = os.getenv("APP_HOSTING_THUMBNAILS", "true").lower() == "true"

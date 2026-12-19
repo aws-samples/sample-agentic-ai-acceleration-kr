@@ -358,11 +358,13 @@ export async function updateRegistryRecord(
 
 export async function updateRegistryRecordStatus(
   id: string,
-  action: StatusAction
+  action: StatusAction,
+  /** approve only: the review items the approver confirmed. */
+  review?: string[]
 ): Promise<RegistryRecordSummary> {
   return request<RegistryRecordSummary>(
     `/api/registry/records/${encodeURIComponent(id)}/status`,
-    { method: "POST", body: JSON.stringify({ action }) }
+    { method: "POST", body: JSON.stringify(review ? { action, review } : { action }) }
   );
 }
 

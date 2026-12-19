@@ -63,6 +63,20 @@ data "aws_iam_policy_document" "harness_execution" {
     }
   }
 
+  # A harness whose builder marked tools for confirmation calls this function
+  # as its `before_tool_call` hook, as this role. Without the grant the hook
+  # fails and (failureMode deny) every tool call of that harness is refused.
+  # In the boundary too, so team roles the server creates can carry it.
+  dynamic "statement" {
+    for_each = var.tool_approval_lambda_arn != "" ? [1] : []
+    content {
+      sid       = "ToolConfirmationHook"
+      effect    = "Allow"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [var.tool_approval_lambda_arn]
+    }
+  }
+
   statement {
     sid    = "ContainerImagePull"
     effect = "Allow"
@@ -122,6 +136,40 @@ data "aws_iam_policy_document" "harness_execution" {
       "bedrock-agentcore:GetWorkloadAccessTokenForJWT",
     ]
     resources = ["*"]
+  }
+
+  # A harness on an LLM endpoint (LiteLLM proxy, LLM gateway) fetches the
+  # endpoint's API key as this role when it calls the model: GetResourceApiKey
+  # through its workload identity, then the Secrets Manager secret AgentCore
+  # keeps the key in. Scoped to the keys the server registers
+  # (`<project>-llm-*`, services/llm_endpoint_service.py), not the whole vault.
+  # Mirrored for team roles in services/team_provisioner.py.
+  statement {
+    sid     = "LlmEndpointApiKey"
+    effect  = "Allow"
+    actions = ["bedrock-agentcore:GetResourceApiKey"]
+    resources = [
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default/apikeycredentialprovider/${var.project}-llm-*",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default/workload-identity/*",
+    ]
+  }
+
+  # Only when AgentCore Identity reads it on the role's behalf: code running
+  # in the harness holds these credentials, and a direct GetSecretValue would
+  # hand it the key.
+  statement {
+    sid       = "LlmEndpointApiKeySecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:bedrock-agentcore-identity!default/apikey/${var.project}-llm-*"]
+
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "aws:CalledVia"
+      values   = ["bedrock-agentcore.amazonaws.com"]
+    }
   }
 
   # The session APIs alone are not enough for the *built-in* browser tool. It

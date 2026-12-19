@@ -102,3 +102,20 @@ def test_external_rows_are_read_as_they_are():
     assert svc.role_for("ops").endswith("ws-harness-ops")
     svc.put("ops", TeamConfigUpdate(label="운영"))
     assert table.rows["ops"]["managed_by"] == "workshop" and table.rows["ops"]["label"] == "운영"
+
+
+def test_cost_limit_round_trips_clears_on_null_and_is_separate_from_the_alert():
+    table = seed(Table(), ROLES)
+    svc = TeamService(repository=table)
+    svc.put("finance", TeamConfigUpdate(daily_cost_alert_usd=20, daily_cost_limit_usd=50))
+    team = svc.get("finance")
+    assert (team.daily_cost_alert_usd, team.daily_cost_limit_usd) == (20, 50)
+    svc.put("finance", TeamConfigUpdate(label="재무"))                     # limit omitted: kept
+    assert svc.get("finance").daily_cost_limit_usd == 50
+    svc.put("finance", TeamConfigUpdate.model_validate({"daily_cost_limit_usd": None}))
+    team = svc.get("finance")
+    assert team.daily_cost_limit_usd is None and team.daily_cost_alert_usd == 20
+
+
+def test_a_team_row_without_a_limit_has_none():
+    assert TeamService(repository=seed(Table(), ROLES)).get("hr").daily_cost_limit_usd is None

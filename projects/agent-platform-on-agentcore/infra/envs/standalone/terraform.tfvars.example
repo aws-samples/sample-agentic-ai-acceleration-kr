@@ -42,14 +42,18 @@ web_search_backend = "agentcore"
 # runtime_mcp_servers = { "my-server" = "arn:aws:bedrock-agentcore:ap-northeast-1:<account>:runtime/my_server-..." }
 
 # ── Network / TLS ────────────────────────────────────────────────────────────
-# Restrict who can reach the ALB (80 and 8081 without TLS; 443 and 8443 with TLS). Default open.
+# Who can reach the ALB (443 and 8443 with TLS; 80 and 8081 without). Required,
+# with no default: write your office or VPN ranges. ["0.0.0.0/0"] opens the
+# platform to the internet.
 # alb_ingress_cidrs = ["203.0.113.0/24"]
 
 # Terminate TLS on the ALB. Name an ACM certificate in this region and the DNS
 # name it covers; :80 then redirects to :443 and the sandbox origin becomes
-# https://<public_host>:8443. Leave both empty for the HTTP-only ALB.
+# https://<public_host>:8443. Without a certificate the plan is refused.
 # certificate_arn = "arn:aws:acm:ap-northeast-1:<account>:certificate/<id>"
 # public_host     = "agents.example.com"
+# A short-lived demo on a trusted network may run on plain HTTP instead:
+# allow_insecure_http = true
 
 # Some corporate SSL-inspection proxies break HTTP/2 (ERR_HTTP2_PROTOCOL_ERROR on
 # static chunks). false pins the ALB to HTTP/1.1.
@@ -96,9 +100,16 @@ web_search_backend = "agentcore"
 # demo_expense_teams = ["finance"]
 
 # ── Guardrail, approval, WAF ─────────────────────────────────────────────────
+# Sensitive information and denied topics. Off until set; the guardrail is shared
+# by the agent runtime and every harness.
+# guardrail_pii_block     = ["CREDIT_DEBIT_CARD_NUMBER", "AWS_SECRET_KEY"]   # refuse the turn
+# guardrail_pii_mask      = ["EMAIL", "PHONE"]                               # mask in harness answers only (runtime agents stream async: not masked)
+# guardrail_pii_patterns  = { "kr-rrn" = "\\d{6}-[1-4]\\d{6}" }               # resident registration number
+# guardrail_grounding_threshold = 0.7   # caution under a knowledge-base answer its documents do not support
+# guardrail_denied_topics = { "Investment advice" = "특정 종목의 매수나 매도를 권하는 조언" }
 # harness_guardrail            = true    # default. The stack's Bedrock Guardrail on every harness model call
 # registry_allow_self_approval = false   # default. true lets the registrant approve their own record
-# enable_waf                   = false   # default. true adds a WAF web ACL to the ALB (billed)
+# enable_waf                   = true    # default. A WAF web ACL on the ALB (billed); false removes it
 # waf_rate_limit               = 2000    # requests per IP per five minutes
 
 # ── App hosting (static web bundles on CloudFront + S3) ─────────────────────

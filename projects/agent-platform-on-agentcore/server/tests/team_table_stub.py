@@ -5,6 +5,7 @@ class Table:
     def __init__(self, fail=False):
         self.rows = {}
         self.audit = []
+        self.items = {}
         self.fail = fail
 
     def _check(self):
@@ -26,6 +27,23 @@ class Table:
     def delete_team(self, name):
         self._check()
         self.rows.pop(name, None)
+
+    def get_item(self, pk, sk):
+        self._check()
+        item = self.items.get((pk, sk))
+        return dict(item) if item else None
+
+    def put_item(self, pk, sk, fields):
+        self._check()
+        self.items[(pk, sk)] = {k: v for k, v in fields.items() if v is not None}
+
+    def delete_item(self, pk, sk):
+        self._check()
+        self.items.pop((pk, sk), None)
+
+    def list_items(self, pk):
+        self._check()
+        return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk}
 
     def append_audit(self, entry):
         self.audit.append(entry)

@@ -28,6 +28,8 @@ ACTIONS = (
     "skill.publish", "skill.replace", "skill.delete",
     "agent.compose", "agent.update", "agent.delete",
     "mcp.tool_call", "knowledge.create", "knowledge.delete",
+    # Daily cost limits. A team's own limit is part of team.update.
+    "budget.update_default", "user.update_limit",
 )
 # Never persisted even when a caller passes them in before/after.
 SECRET_KEYS = {"temporary_password", "password", "secret"}

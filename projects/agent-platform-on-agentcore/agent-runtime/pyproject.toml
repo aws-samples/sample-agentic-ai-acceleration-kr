@@ -7,23 +7,25 @@ requires-python = ">=3.11"
 dependencies = [
     # Before 1.52 a thinking block's signature leaked into the next one in the
     # same message, and a preserved-thinking model rejects the replayed block.
-    "strands-agents>=1.52",
-    "strands-agents-tools",
-    "boto3",
-    "bedrock-agentcore",
-    # mcp 2.x renamed mcp.client.streamable_http.streamablehttp_client and removed
-    # mcp.client.session.SUPPORTED_PROTOCOL_VERSIONS; this code targets the 1.x API.
-    "mcp>=1.23,<2",
+    "strands-agents>=1.69.0",
+    "strands-agents-tools>=0.9.0",
+    "boto3>=1.44.23",
+    "bedrock-agentcore>=1.30.0",
+    # Targets the mcp 2.x API. The transport lives in auth/mcp_transport.py: mcp 2.x
+    # replaced streamablehttp_client(url, headers=, httpx_client_factory=) with
+    # streamable_http_client(url, http_client=) on httpx2. Capped below 3 because an
+    # uncapped mcp pulled a new major on 2026-09-13 and every runtime died at import.
+    "mcp>=2.3.0,<3",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
-    "black>=23.0.0",
-    "isort>=5.12.0",
-    "mypy>=1.0.0",
-    "ruff>=0.1.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "black>=26.12.0",
+    "isort>=9.0.2",
+    "mypy>=2.4.1",
+    "ruff>=0.17.7",
 ]
 
 [tool.uv]

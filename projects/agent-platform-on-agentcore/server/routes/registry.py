@@ -39,6 +39,7 @@ from services.registry_service import (
 )
 from services.team_access import can_see, filter_visible, team_of, visibility_known
 from services.audit_service import audit
+from services import registry_review
 from core import config as cfg
 from core.aws_errors import client_error_http
 from services.default_agent import default_record, is_default_record, mark_default
@@ -592,14 +593,27 @@ def update_status(
     req: UpdateStatusRequest,
     user: AuthUser = Depends(require_admin),
 ):
+    after: dict = {}
     if req.action == "approve":
+        # What was looked at, before who may decide: an approval nobody vouched
+        # for is refused whoever sends it.
+        left = registry_review.missing(req.review)
+        if left:
+            raise HTTPException(
+                status_code=400,
+                detail=f"승인 전에 확인해야 할 항목이 남았습니다: {', '.join(left)}",
+            )
+        after["review"] = registry_review.confirmed(req.review)
         _require_second_approver(record_id, user)
     try:
         result = _registry().update_status(record_id, req.action, reason=req.reason)
     except Exception as exc:
         audit(user, f"record.{req.action}", _record_key(record_id), result="error", message=str(exc)[:300])
         _fail(exc)
-    audit(user, f"record.{req.action}", _record_key(record_id), after={"status": result.status}, message=req.reason or "")
+    audit(
+        user, f"record.{req.action}", _record_key(record_id),
+        after={"status": result.status, **after}, message=req.reason or "",
+    )
     return result
 
 

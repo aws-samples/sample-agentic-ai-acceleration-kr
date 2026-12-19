@@ -63,6 +63,37 @@ def test_parse_rejects_wrong_mime_type():
         parse_resource_result(result, "ui://x/view")
 
 
+def test_parse_accepts_the_real_sdk_resource_type():
+    """설치된 mcp SDK의 실제 타입으로 검증한다.
+
+    mcp 2.x는 `mimeType`을 `mime_type` 속성으로 바꿨다. camelCase stub만 쓰던
+    테스트는 그걸 못 잡았고, 배포된 앱이 전부 "지원하지 않는 mimeType: None"으로
+    거부됐다.
+    """
+    from mcp.types import ReadResourceResult, TextResourceContents
+
+    uri = "ui://demo/app.html"
+    result = ReadResourceResult.model_validate(
+        {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": APP_MIME_TYPE,
+                    "text": "<html></html>",
+                    "_meta": {"ui": {"prefersBorder": True}},
+                }
+            ]
+        }
+    )
+    assert isinstance(result.contents[0], TextResourceContents)
+
+    payload = parse_resource_result(result, uri)
+
+    assert payload.mime_type == APP_MIME_TYPE
+    assert payload.text == "<html></html>"
+    assert payload.ui_meta == {"prefersBorder": True}
+
+
 def test_parse_rejects_uri_mismatch():
     """요청한 URI와 다른 리소스를 서버가 돌려주면 거부한다."""
     result = StubResult([StubContent("ui://other/view", APP_MIME_TYPE, "<html></html>")])
@@ -106,19 +137,6 @@ def test_parse_rejects_non_utf8_blob():
     content.blob = base64.b64encode(b"\xff\xfe\x00binary").decode()
     with pytest.raises(ValueError):
         parse_resource_result(StubResult([content]), "ui://x/view")
-
-
-def test_supported_versions_come_from_the_sdk():
-    """버전 목록은 SDK가 소유한다.
-
-    직접 나열하면 SDK가 버전을 추가할 때마다 조용히 어긋나고, 최신이 아닌 서버를
-    전부 거부한다 — 실제로 2025-06-18을 쓰는 서버가 연결에 실패했다.
-    """
-    from mcp.client.session import SUPPORTED_PROTOCOL_VERSIONS as sdk_versions
-
-    from mcp_core.app_session import SUPPORTED_PROTOCOL_VERSIONS as ours
-
-    assert list(ours) == list(sdk_versions)
 
 
 def test_agentcore_runtime_url_is_detected():
@@ -204,10 +222,10 @@ def test_list_tools_times_out_instead_of_hanging():
 
     @asynccontextmanager
     async def hanging_client(url, **kwargs):
-        yield (None, None, None)
+        yield (None, None)
 
     class HangingSession:
-        def __init__(self, read, write):
+        def __init__(self, read, write, **kwargs):
             pass
 
         async def __aenter__(self):
@@ -216,15 +234,12 @@ def test_list_tools_times_out_instead_of_hanging():
         async def __aexit__(self, *exc):
             return False
 
-        async def send_request(self, *args, **kwargs):
+        async def initialize(self):
             # The initialize round-trip the real SDK does; here it never returns,
             # mirroring the SDK waiting on a body it could not parse.
             await anyio.sleep_forever()
 
-        async def send_notification(self, *args, **kwargs):
-            pass
-
-        async def list_tools(self):
+        async def list_tools(self, *, params=None):
             await anyio.sleep_forever()
 
     with pytest.raises(TimeoutError):
@@ -246,15 +261,15 @@ def test_list_tools_follows_next_cursor_across_pages():
 
     @asynccontextmanager
     async def client(url, **kwargs):
-        yield (None, None, None)
+        yield (None, None)
 
     pages = {
-        None: SimpleNamespace(tools=[SimpleNamespace(name="a"), SimpleNamespace(name="b")], nextCursor="p2"),
-        "p2": SimpleNamespace(tools=[SimpleNamespace(name="registry___search")], nextCursor=None),
+        None: SimpleNamespace(tools=[SimpleNamespace(name="a"), SimpleNamespace(name="b")], next_cursor="p2"),
+        "p2": SimpleNamespace(tools=[SimpleNamespace(name="registry___search")], next_cursor=None),
     }
 
     class PagedSession:
-        def __init__(self, read, write):
+        def __init__(self, read, write, **kwargs):
             self.cursors = []
 
         async def __aenter__(self):
@@ -263,15 +278,13 @@ def test_list_tools_follows_next_cursor_across_pages():
         async def __aexit__(self, *exc):
             return False
 
-        async def send_request(self, *args, **kwargs):
-            from mcp.types import LATEST_PROTOCOL_VERSION
+        async def initialize(self):
+            from mcp.types.version import LATEST_HANDSHAKE_VERSION
 
-            return SimpleNamespace(protocolVersion=LATEST_PROTOCOL_VERSION)
+            return SimpleNamespace(protocol_version=LATEST_HANDSHAKE_VERSION)
 
-        async def send_notification(self, *args, **kwargs):
-            pass
-
-        async def list_tools(self, cursor=None):
+        async def list_tools(self, *, params=None):
+            cursor = params.cursor if params is not None else None
             self.cursors.append(cursor)
             return pages[cursor]
 

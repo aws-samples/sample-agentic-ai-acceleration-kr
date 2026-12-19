@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { ArrowUp, Loader2, MessagesSquare, Wrench } from "lucide-react";
+import { ArrowUp, MessagesSquare, Wrench, LoaderCircle } from "lucide-react";
 import { useClient } from "@/providers/ClientProvider";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { applyAgentConfig } from "@/lib/agent-config";
@@ -135,7 +135,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
 
   return (
     <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-      <p className="caps-label-xs text-muted-foreground">간단히 테스트</p>
+      <p className="text-xxs font-semibold text-muted-foreground">간단히 테스트</p>
 
       {question && (
         <div className="space-y-2">
@@ -149,7 +149,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
             </p>
           )}
           {answer && (
-            <div className="rounded-md border border-border bg-background px-2.5 py-2">
+            <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2">
               <MarkdownContent
                 content={answer}
                 isStreaming={running}
@@ -159,7 +159,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
           )}
           {running && !answer && !activeTool && (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Loader2 className="size-3 animate-spin" />
+              <LoaderCircle className="size-3 animate-spin" />
               응답을 기다리는 중…
             </p>
           )}
@@ -201,7 +201,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
           aria-label="보내기"
         >
           {running ? (
-            <Loader2 className="size-3.5 animate-spin" />
+            <LoaderCircle className="size-3.5 animate-spin" />
           ) : (
             <ArrowUp className="size-3.5" />
           )}

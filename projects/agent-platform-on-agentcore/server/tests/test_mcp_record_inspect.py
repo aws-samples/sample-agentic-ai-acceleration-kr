@@ -1,7 +1,7 @@
 """레지스트리 레코드로 MCP 서버를 검사하는 라우트.
 
-이 라우트가 /api/mcp/tools 와 따로 있는 이유는 신뢰 기준점이다. 그쪽은 요청 본문의
-server_config 로 stdio 명령을 실행하므로 관리자 전용이어야 한다. 이쪽은 record_id 만
+예전에는 요청 본문의 server_config 로 stdio 명령을 실행하던 /api/mcp/tools 가 옆에
+있었다(MCP 인스펙터). 임의 명령 실행·SSRF 경로라 삭제했다. 남은 라우트는 record_id 만
 받고 엔드포인트를 레지스트리에서 해석한다 — 이 파일이 지키는 불변식이다.
 """
 import os
@@ -342,3 +342,33 @@ def test_routes_require_admin(monkeypatch):
             ).status_code
             in (401, 403)
         )
+
+
+def test_the_config_driven_inspector_routes_are_gone():
+    """인스펙터 라우트(호출자 설정으로 접속·stdio 실행, Cognito 자격 증명 대리)가
+    되살아나면 관리자 세션 하나로 서버 역할의 명령 실행이 다시 열린다."""
+    paths = {route.path for route in mcp_routes.router.routes}
+    for removed in (
+        "/api/mcp/servers",
+        "/api/mcp/tools",
+        "/api/mcp/tools/call",
+        "/api/mcp/cognito/login",
+    ):
+        assert removed not in paths, removed
+    assert "/api/mcp/records/{record_id:path}/tools" in paths
+
+
+def test_no_stdio_client_is_left_in_the_server():
+    """stdio_client 를 import 하는 서버 코드가 없어야 한다 — MCP 세션은 레지스트리
+    레코드의 HTTP 엔드포인트로만 연다."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    offenders = []
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in {"tests", ".venv", "venv", "__pycache__"}]
+        for name in files:
+            if name.endswith(".py"):
+                path = os.path.join(base, name)
+                with open(path, encoding="utf-8") as handle:
+                    if "stdio_client" in handle.read():
+                        offenders.append(os.path.relpath(path, root))
+    assert offenders == []

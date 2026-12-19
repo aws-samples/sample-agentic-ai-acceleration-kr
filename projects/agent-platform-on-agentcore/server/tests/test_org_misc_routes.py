@@ -1,6 +1,7 @@
 """Drift, audit and the tool list the team dialog picks from."""
 import os
 import sys
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -63,7 +64,9 @@ def setup_function():
     org._teams_override = TeamService(table)
     org._provisioner_override = Provisioner()
     org._directory_override = Directory()
-    org._audit_override = AuditService(table, clock=lambda: "2026-10-10T12:00:00+00:00")
+    # Stamp entries at the real now: the route reads "the last 30 days" from the real clock,
+    # so a fixed date drops out of that window as time passes.
+    org._audit_override = AuditService(table, clock=lambda: datetime.now(timezone.utc).isoformat())
     org._known_tools_override = lambda: ["bap-platform-tools___fetch_url", "bap-web-search___WebSearch"]
     org._table = table
 

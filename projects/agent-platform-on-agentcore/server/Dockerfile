@@ -1,7 +1,13 @@
-FROM python:3.13-slim
+FROM python:3.15-slim
 WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1
+
+# libatomic1: the Node driver Playwright ships (app thumbnails) links against it,
+# and the slim image does not have it; without it the driver dies on start with
+# "Connection closed while reading from the driver".
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

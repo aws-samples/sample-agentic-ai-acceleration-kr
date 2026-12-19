@@ -6,6 +6,7 @@ cheap to check now and expensive to discover then.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from dataclasses import dataclass
@@ -83,7 +84,7 @@ def validate(variable: hcl.TfVariable, raw: str) -> str | None:
 
     if variable.type == "number":
         try:
-            int(raw)
+            number(raw)
         except ValueError:
             return "숫자여야 합니다."
         return None
@@ -96,6 +97,17 @@ def validate(variable: hcl.TfVariable, raw: str) -> str | None:
             return None
         return "`{ key = \"value\" }` 형태의 HCL 또는 `key = value, key2 = value2` 로 입력합니다."
 
+    if variable.name.endswith("_cidrs"):
+        items = [p.strip() for p in re.split(r"[\n,]", raw) if p.strip()]
+        for item in items:
+            try:
+                if "/" not in item:
+                    raise ValueError(item)
+                ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                return f"`{item}` 은 CIDR 형식이 아닙니다 (예: 203.0.113.0/24)."
+        return None
+
     if variable.name == "azs":
         items = [p for p in re.split(r"[\n,]", raw) if p.strip()]
         if len(items) != 2:
@@ -103,6 +115,33 @@ def validate(variable: hcl.TfVariable, raw: str) -> str | None:
         return None
 
     return None
+
+
+def number(raw: str) -> int | float:
+    """A Terraform number: whole when it reads as one (2000 stays 2000, not
+    2000.0), a fraction otherwise (a threshold of 0.7)."""
+    raw = raw.strip()
+    try:
+        return int(raw)
+    except ValueError:
+        value = float(raw)
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError(raw)
+        return value
+
+
+def cross_errors(edits: dict[str, str]) -> list[str]:
+    """Rules that span two fields. Terraform enforces the same ones at plan time
+    (envs/standalone/main.tf, terraform_data.transport_security); saying so here
+    saves the wait."""
+    out = []
+    if "certificate_arn" in edits and not edits["certificate_arn"].strip():
+        if edits.get("allow_insecure_http", "").strip().lower() != "true":
+            out.append(
+                "certificate_arn: 인증서가 없으면 평문 HTTP 로 배포됩니다. ACM 인증서 ARN 을 넣거나, "
+                "신뢰하는 망의 데모라면 allow_insecure_http 를 true 로 두세요."
+            )
+    return out
 
 
 def _password_error(raw: str) -> str | None:
@@ -135,7 +174,7 @@ def save(env: Env, edits: dict[str, str]) -> files.WriteResult:
         if var_type == "bool":
             value = raw.lower() in ("true", "1", "yes")
         elif var_type == "number":
-            value = int(raw)
+            value = number(raw)
         else:
             value = raw
         updates[name] = hcl.render_value(value, var_type)

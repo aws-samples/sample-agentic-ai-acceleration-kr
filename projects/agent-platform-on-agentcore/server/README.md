@@ -72,7 +72,7 @@ DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 | `registry` | `/api/registry/*` | Agent Registry 조회·검색·등록·편집·상태변경·sync, 스킬 번들 검증·업로드·버킷 관리 (쓰기 admin) |
 | `harness` | `/api/harnesses/*` | 카탈로그·조회·조합(로그인), 수정(`PUT`)·삭제(admin) |
 | `knowledge` | `/api/knowledge/*` | 사용자별 지식 베이스 |
-| `mcp` | `/api/mcp/*` | MCP 서버/툴 테스트·호출 (admin — 임의 subprocess 가능), 레지스트리 MCP 레코드 툴 시험 호출 |
+| `mcp` | `/api/mcp/records/*` | 레지스트리 MCP 레코드 툴 목록·시험 호출 (admin) |
 | `mcp_apps` | `/api/mcp-apps/*` | MCP Apps 릴레이 (로그인만) |
 | `artifacts` | `/api/artifacts/*` | 산출물 조회·다운로드·공유·미리보기 |
 | `insights` | `/api/insights/*` | 사용량·비용·평가·트레이스·토큰 가격(`rates`)·위젯 배치(`layout`). 집계(summary/telemetry/composition/users)는 admin, `me` 는 본인(또는 admin) |
@@ -92,8 +92,8 @@ MCP 서버가 제공하는 대화형 UI 도구를 호스트가 렌더링하는 �
 - `POST /api/mcp-apps/resources/read` — `record_id` + `_meta.ui.resourceUri`로 HTML·CSP·권한 메타 조회
 - `POST /api/mcp-apps/tools/call` — iframe 앱이 호출한 MCP 도구를 서버로 릴레이
 
-두 엔드포인트는 **로그인만** 요구합니다(저권한). 에이전트용 `/api/mcp/tools/call`은
-임의 subprocess 실행이 가능해 admin을 요구하므로 재사용하지 않습니다. 도구
+두 엔드포인트는 **로그인만** 요구합니다(저권한). 엔드포인트는 `record_id`로만 정하고
+요청 본문의 서버 설정은 받지 않습니다. 도구
 `visibility`가 `["app"]`이면 에이전트 목록에서 숨기고 앱 안에서만 호출합니다(spec MUST).
 
 ## 검증

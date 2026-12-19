@@ -66,7 +66,9 @@ LANGUAGE_EXTENSIONS = {
 # OOXML entries — measured inside the deployed image: guess_type("a.docx") is
 # (None, None). Without this table every office file is stored and served as
 # application/octet-stream, which also stops a .pdf from rendering in the
-# panel's iframe and makes it download instead.
+# panel's iframe and makes it download instead. `python:3.15-slim`'s builtin map
+# does cover OOXML, but the table stays so the served type does not depend on
+# the base image.
 EXTENSION_CONTENT_TYPES = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

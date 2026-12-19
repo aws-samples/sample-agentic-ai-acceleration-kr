@@ -1,13 +1,13 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { BEDROCK_MODELS } from "@/lib/models";
+import { pickableModels } from "@/lib/models";
 import { createOrgTeam, fetchGatewayTools } from "@/lib/org";
 import { shortTool } from "../orgTable.mjs";
 import { ToolPatternControls } from "./ToolPatternControls";
@@ -32,6 +32,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
   const [models, setModels] = useState<string[]>([]);
   const [tools, setTools] = useState<string[]>([]);
   const [alert, setAlert] = useState("");
+  const [limit, setLimit] = useState("");
   const [known, setKnown] = useState<{ tools: string[]; shared: string[]; conditioned: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,10 +62,11 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         allowed_models: models,
         allowed_tools: tools,
         daily_cost_alert_usd: alert.trim() === "" ? null : Number(alert),
+        daily_cost_limit_usd: limit.trim() === "" ? null : Number(limit),
       });
       onCreated();
       onOpenChange(false);
-      setName(""); setLabel(""); setDescription(""); setModels([]); setTools([]); setAlert("");
+      setName(""); setLabel(""); setDescription(""); setModels([]); setTools([]); setAlert(""); setLimit("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -82,7 +84,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         <DialogHeader>
           <DialogTitle>새 팀</DialogTitle>
           <DialogDescription>
-            Cognito 그룹 team:&lt;이름&gt;, 하네스 실행 역할, 게이트웨이 정책이 함께 만들어집니다. 준비까지 수십 초가 걸립니다.
+            Cognito 그룹, 실행 역할, 게이트웨이 정책을 함께 만듭니다 (수십 초 걸림).
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
@@ -93,14 +95,18 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
               소문자·숫자·하이픈 2~32자. shared·admin·user 는 쓸 수 없습니다. {name && !valid && <span className="text-destructive">형식이 맞지 않습니다.</span>}
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1">
+          <div className="grid grid-cols-2 gap-4">
+            <div className="col-span-2 grid gap-1">
               <Label htmlFor="t-label">표시 이름</Label>
               <Input id="t-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="재무운영" />
             </div>
             <div className="grid gap-1">
               <Label htmlFor="t-alert">일일 비용 경고 (USD)</Label>
               <Input id="t-alert" type="number" min="0" step="0.5" value={alert} onChange={(e) => setAlert(e.target.value)} />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="t-limit">일일 비용 한도 (USD) <span className="text-muted-foreground">(넘으면 차단)</span></Label>
+              <Input id="t-limit" type="number" min="0" step="0.5" value={limit} onChange={(e) => setLimit(e.target.value)} />
             </div>
           </div>
           <div className="grid gap-1">
@@ -110,12 +116,12 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
           <div className="grid gap-1">
             <Label>허용 모델 <span className="text-muted-foreground">(비우면 제한 없음)</span></Label>
             <div className="flex flex-wrap gap-1.5">
-              {BEDROCK_MODELS.map((m) => (
+              {pickableModels(models).map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => toggle(models, setModels, m.id)}
-                  className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}
+                  className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}
                 >
                   {m.label}
                 </button>
@@ -130,7 +136,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
               </span>
             </Label>
             {known === null ? (
-              <p className="text-xxs text-muted-foreground">게이트웨이 툴 목록을 읽는 중…</p>
+              <p className="text-xxs text-muted-foreground">불러오는 중…</p>
             ) : (
               <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                 {selectable.map((t) => (
@@ -139,7 +145,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
                     type="button"
                     title={t}
                     onClick={() => toggle(tools, setTools, t)}
-                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}
+                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}
                   >
                     {shortTool(t)}
                   </button>
@@ -163,7 +169,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>취소</Button>
           <Button onClick={submit} disabled={!valid || saving}>
-            {saving && <Loader2 className="mr-1 size-3 animate-spin" />}만들기
+            {saving && <LoaderCircle className="mr-1 size-3 animate-spin" />}만들기
           </Button>
         </DialogFooter>
       </DialogContent>

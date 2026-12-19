@@ -51,7 +51,7 @@ server/
 │   ├── artifact_service.py, artifact_preview_service.py, attachment_service.py
 │   ├── browser_screenshot_service.py
 │   ├── knowledge_service.py, knowledge_provisioner.py   # Bedrock KB 4개 리소스 멱등 프로비저닝
-│   ├── mcp_service.py, mcp_apps_service.py
+│   ├── mcp_apps_service.py
 │   ├── usage_service.py, collector_service.py, pricing_service.py, rate_card_service.py,
 │   │   billing_service.py, telemetry_service.py, trace_service.py, observability_service.py,
 │   │   evaluation_service.py        # Insights 대시보드: 사용량 원장, 가격, Cost Explorer, CloudWatch
@@ -68,7 +68,7 @@ server/
 │   └── formatters/event_formatter.py
 │
 ├── mcp_core/                # MCP 클라이언트 공통 (세션, 에러 해석, _meta.ui 규칙, model context)
-├── data/                    # mcp-servers.json, 모델 단가 테이블
+├── data/                    # 모델 단가 테이블
 ├── scripts/                 # 운영 스크립트 (cost tag 활성화, 원장 백필, 데모 사용자 시드 등)
 │
 └── routes/                  # API 엔드포인트 (Controller Layer)
@@ -80,7 +80,7 @@ server/
     ├── knowledge.py         # /api/knowledge — 사용자별 Knowledge Base
     ├── registry.py          # /api/registry — Agent Registry
     ├── harness.py           # /api/harnesses — Harness 조회·생성·삭제
-    ├── mcp.py               # /api/mcp — MCP 서버 연결 테스트·툴 목록 (admin)
+    ├── mcp.py               # /api/mcp/records — 레지스트리 MCP 레코드 툴 목록·시험 호출 (admin)
     ├── mcp_apps.py          # /api/mcp-apps — MCP Apps 릴레이 (저권한)
     ├── insights.py          # /api/insights — 사용량·비용·트레이스 대시보드
     └── settings.py          # /api/settings — 관리자 플랫폼 설정
@@ -290,6 +290,10 @@ terminal이라 서비스 계층에서 거부합니다.
 - `services/team_service.py` — 팀 행(`pk=TEAM, sk=<name>`). `managed_by=platform` 행만 서버가 역할·정책을 만들고 고친다; 다른 값(외부 스택이 쓴 행)은 읽기만 하고 행 값의 실행 역할을 그대로 쓴다. `allowed_tools` 는 두 종류를 담는다: 게이트웨이 이름 `<target>___<tool>`(Cedar 액션이자 하네스 `@*/<target>___<tool>`; 하네스의 `@<server>` 는 게이트웨이가 붙은 하네스 툴 이름이라 타깃 이름으로는 아무것도 맞지 않는다)과 하네스 패턴(`@builtin`, `*`; 하네스에만 전달). 변환은 `models/team.py` 의 `cedar_actions`/`harness_allowed_tools`.
 - `services/team_provisioner.py` — 팀 하나 = Cognito 그룹 `team:<name>` + IAM 역할(`<project>-harness-<name>`, 경로 `/<project>/teams/`, harness boundary 부착) + Cedar 정책(`<project>_team_<name>_tools/_shared`). 단계는 멱등이고 실패 단계가 행에 남아 재시도가 그 단계부터 이어진다. Cedar 조건은 정확 ARN 또는 세션 접미만 허용한다.
 - `services/org_directory_service.py` — 풀을 라이브로 읽고(`ListUsers` + 그룹별 `ListUsersInGroup`) Entra 는 로그인 때 적힌 `users` 행으로 보인다. 쓰기는 Cognito 에만; Entra 사용자는 호출 전에 거부.
+- `services/budget_service.py` — 일일 비용 한도. 사용자 한도는 전사 기본값(`pk=BUDGET, sk=default`)과 개인별 예외(`sk=U#<sub>`, `custom` 금액 또는 `unlimited`)로, 팀 한도는 팀 행의 `daily_cost_limit_usd` 로 정한다. `StreamingService` 가 턴 시작 시 두 번 부른다: 스레드를 예약하기 전에 `check_user`, 타깃 바인딩 뒤·스레드 행 생성 전에 `check_team`(팀은 `resolve_turn_team` 결과 그대로라 비용이 귀속되는 팀과 같다). 넘었으면 `BudgetExceeded` → 라우트가 429 로 바꾸고, 거절된 턴은 아무것도 쓰지 않는다. 오늘 비용은 원장의 `USERS#<월>/D#<일>#U#<sub>`, `TEAMS#<월>/D#<일>#G#<팀>` 항목을 키로 직접 읽는다 — `UsageService` 의 읽기는 장애를 빈 결과로 돌려줘 "0원"으로 보이기 때문이다. 읽기 실패는 경고 로그 후 통과(fail-open). 턴 단위 검사라 진행 중인 턴과 동시에 시작한 턴만큼은 한도를 넘을 수 있고, 가격 미등록 모델은 0원이다. `daily_cost_alert_usd` 는 표시 전용으로 그대로다.
+- `services/registry_review.py` — Registry 승인 시 확인 항목(`source`·`permissions`·`network`). `POST /api/registry/records/{id}/status` 의 `approve` 는 `review` 에 세 항목이 모두 있어야 하고(없으면 400, 2인 승인 규칙보다 먼저 본다), 확인한 항목은 감사 원장의 `record.approve` 항목 `after.review` 에 남는다. 웹의 문구는 `web/src/app/registry/reviewChecklist.mjs` 에 있고 키 일치는 테스트가 잡는다. 플랫폼이 검사하는 것이 아니라 승인자의 확인을 기록한다.
+- `services/grounding_service.py` — 지식 베이스를 쓴 턴의 답변을 검색 결과와 대조한다(contextual grounding). 런타임과 Harness 는 검색 결과를 툴 결과로 모델에 넘겨 Converse 요청에서 "참조 문서"로 표시할 수 없으므로, 서버가 스트림에서 `…___Retrieve` 툴 결과와 최종 답변을 모아 두었다가 턴이 끝난 뒤 grounding 전용 Guardrail 에 `ApplyGuardrail` 로 한 번 묻는다(`GROUNDING_GUARDRAIL_ID`, 비면 꺼짐). 결과는 기존 `verification` 이벤트(`method: "grounding"`, `verdict`, `score`, `threshold`)로 브라우저에 보내고 메시지에 저장한다. 알림일 뿐 차단이 아니며, 검사가 실패하면 문구를 붙이지 않는다. 서비스 한도(문서 10만 자, 질문 1천 자, 답변 5천 자)를 넘으면 앞부분만 검사하고 `partial` 로 표시한다.
+- `core/deploy_guard.py` — `AUTH_ENFORCED=false` 인 채 배포 환경에서 기동하는 것을 막는다. `main.lifespan` 이 가장 먼저 부르며, ECS 메타데이터 엔드포인트·`AWS_EXECUTION_ENV=AWS_ECS_*`·`KUBERNETES_SERVICE_HOST` 중 하나가 있으면 배포로 보고 `RuntimeError` 로 기동을 실패시킨다.
 - `services/audit_service.py` — 이 페이지에서 한 행위의 월 샤드 원장. 콘솔·IdP 변경은 보이지 않으므로 `services/org_drift.py` 가 풀·행을 비교해 드리프트(미등록 그룹, 그룹 없음, 역할·정책 없음, 멈춘 프로비저닝)를 낸다.
 
 ## MCP Apps 라우트 (`routes/mcp_apps.py`)
@@ -385,9 +389,10 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 "UI preloading": 호스트가 인자가 다 모이기 전에 앱을 띄우고
 `ui/notifications/tool-input-partial`로 인자를 스트리밍할 수 있어야 합니다.
 
-**설계 이유**: `/api/mcp/tools/call`은 admin 토큰을 요구하는데, 이유는 임의의 
-subprocess를 실행할 수 있기 때문입니다. MCP Apps 앱 사용자는 일반 사용자이므로, 
-저권한 별도 엔드포인트를 제공합니다.
+**설계 이유**: MCP Apps 앱 사용자는 일반 사용자이므로, 엔드포인트를 레지스트리
+`record_id`로만 정하는 저권한 엔드포인트를 둡니다. 요청 본문의 서버 설정으로 접속하던
+MCP 인스펙터(`/api/mcp/tools`, stdio 명령 실행 포함)는 서버 역할로 임의 명령을 실행하는
+경로라 삭제했습니다.
 
 ## 📚 참고 자료
 

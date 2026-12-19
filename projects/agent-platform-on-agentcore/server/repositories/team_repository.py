@@ -1,4 +1,4 @@
-"""Teams and the org audit ledger — one table, two key shapes.
+"""Teams and the org audit ledger — one table, a few key shapes.
 
 `pk = "TEAM", sk = <name>`: one row per team, platform-made or written from outside.
 Listing every team is one Query; there is no Scan here.
@@ -11,6 +11,10 @@ apart.
 `pk = "DIRECTORY", sk = "version"`: a counter every write to the people
 directory bumps, so each server task can tell its cached copy of the pool is
 stale (services/org_directory_service.py).
+
+`pk = "BUDGET"`: the daily cost limits that are not a team's own —
+`sk = "default"` (org-wide per-person default) and `sk = "U#<sub>"` (one
+person's override). See services/budget_service.py.
 
 Membership is NOT stored here (see services/org_directory_service.py).
 """
@@ -83,6 +87,34 @@ class TeamRepository(DynamoDBRepository):
         while True:
             resp = self.table.query(**kwargs)
             items.extend(self._strip(i) for i in resp.get("Items") or [])
+            key = resp.get("LastEvaluatedKey")
+            if not key:
+                return items
+            kwargs["ExclusiveStartKey"] = key
+
+    # Small settings rows that are neither a team nor an audit entry (today:
+    # `pk = "BUDGET"`, the cost limits). Keyed access only; `list_items` is one
+    # partition, so it stays a bounded Query.
+    def get_item(self, pk: str, sk: str) -> Optional[Dict[str, Any]]:
+        item = self.table.get_item(Key={"pk": pk, "sk": sk}).get("Item")
+        return self._strip(item) if item else None
+
+    def put_item(self, pk: str, sk: str, fields: Dict[str, Any]) -> None:
+        row = {k: v for k, v in fields.items() if v is not None}
+        row["pk"], row["sk"] = pk, sk
+        self.table.put_item(Item=_to_dynamo(row))
+
+    def delete_item(self, pk: str, sk: str) -> None:
+        self.table.delete_item(Key={"pk": pk, "sk": sk})
+
+    def list_items(self, pk: str) -> Dict[str, Dict[str, Any]]:
+        """Every row of one partition, keyed by sort key."""
+        items: Dict[str, Dict[str, Any]] = {}
+        kwargs: Dict[str, Any] = {"KeyConditionExpression": Key("pk").eq(pk)}
+        while True:
+            resp = self.table.query(**kwargs)
+            for item in resp.get("Items") or []:
+                items[str(item["sk"])] = self._strip(item)
             key = resp.get("LastEvaluatedKey")
             if not key:
                 return items

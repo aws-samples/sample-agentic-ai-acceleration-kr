@@ -231,9 +231,18 @@ variable "alert_email" {
 }
 
 variable "alb_ingress_cidrs" {
-  description = "CIDRs allowed inbound to the ALB (80 and 8081 without TLS; 443 and 8443 with TLS). Default open; narrow to office IPs or an external HTTPS proxy to lock the deployment down."
+  description = "CIDRs allowed inbound to the ALB (443 and 8443 with TLS; 80 and 8081 without). No default: who may reach the platform is decided at install time, not inherited. Office or VPN ranges, e.g. [\"203.0.113.0/24\"]; [\"0.0.0.0/0\"] opens it to the internet and has to be written out."
   type        = list(string)
-  default     = ["0.0.0.0/0"]
+  validation {
+    condition     = length(var.alb_ingress_cidrs) > 0 && alltrue([for c in var.alb_ingress_cidrs : can(cidrhost(c, 0))])
+    error_message = "alb_ingress_cidrs needs at least one CIDR block, e.g. [\"203.0.113.0/24\"]."
+  }
+}
+
+variable "allow_insecure_http" {
+  description = "Deploy without a certificate, on plain HTTP. false (default) refuses the plan until certificate_arn is set: sign-in tokens and every conversation would cross the network unencrypted. true is for a short-lived demo on a network you trust."
+  type        = bool
+  default     = false
 }
 
 variable "certificate_arn" {
@@ -299,7 +308,7 @@ variable "registry_tool_on_gateway" {
 }
 
 variable "registry_python_bin" {
-  description = "Python interpreter for the local-exec helper scripts in the agent_registry, mcp_gateway and bedrock_guardrail modules (needs botocore >= 1.43: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
+  description = "Python interpreter for the local-exec helper scripts in the agent_registry and mcp_gateway modules (needs botocore >= 1.43: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
   type        = string
   default     = "python3"
 }
@@ -426,6 +435,41 @@ variable "guardrail_tier" {
   default     = "STANDARD"
 }
 
+# Sensitive information and denied topics on the stack's guardrail. All empty by
+# default: these are the organisation's rules, and nothing here was calibrated.
+# The guardrail is shared by the agent runtime and every harness, so a policy
+# set here applies to both.
+variable "guardrail_pii_block" {
+  description = "PII entity types that block a turn when they appear in the question or the answer, e.g. [\"CREDIT_DEBIT_CARD_NUMBER\", \"AWS_SECRET_KEY\"]. The only setting that keeps a value from reaching the model."
+  type        = list(string)
+  default     = []
+}
+
+variable "guardrail_pii_mask" {
+  description = "PII entity types masked in the answer, e.g. [\"EMAIL\", \"PHONE\"] (shown as {EMAIL}). Answers only: the model still receives the original. Harness agents only: the runtime agent runs the guardrail asynchronously, where Bedrock does not mask. NAME masks every person name, the assistant's own included."
+  type        = list(string)
+  default     = []
+}
+
+variable "guardrail_pii_patterns" {
+  description = "Custom patterns that block a turn, name = regular expression. For identifiers with no built-in type, e.g. { \"kr-rrn\" = \"\\\\d{6}-[1-4]\\\\d{6}\" } for a resident registration number."
+  type        = map(string)
+  default     = {}
+}
+
+variable "guardrail_grounding_threshold" {
+  description = "Check answers that used a knowledge base against the text they retrieved: a grounding score below this (0.01 to 0.99) puts a caution under the answer. 0 (default) turns the check off; 0.7 is a reasonable start. The answer is not blocked. Each check is billed as a guardrail call."
+  type        = number
+  default     = 0
+}
+
+variable "guardrail_denied_topics" {
+  description = "Subjects the assistants refuse, name = definition, e.g. { \"Investment advice\" = \"특정 종목의 매수나 매도를 권하는 조언\" }. The name is ASCII (letters, digits, spaces, -_!?.); the definition may be Korean and is judged on the STANDARD tier."
+  type        = map(string)
+  default     = {}
+}
+
+
 # ── App hosting ──────────────────────────────────────────────────────────────
 # Static web bundles people upload, each served on its own host under a domain
 # of yours, behind the platform's sign-in. With the domain's Route 53 zone in
@@ -525,9 +569,9 @@ variable "app_hosting_self_approval" {
 }
 
 variable "enable_waf" {
-  description = "Put an AWS WAF web ACL on the ALB: a per-IP rate limit, Amazon's IP reputation list and the known-bad-inputs rule group. Off by default because a web ACL is billed monthly and per request."
+  description = "Put an AWS WAF web ACL on the ALB: a per-IP rate limit, Amazon's IP reputation list and the known-bad-inputs rule group. On by default; a web ACL is billed monthly and per request, so a demo that does not need it sets false."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "waf_rate_limit" {

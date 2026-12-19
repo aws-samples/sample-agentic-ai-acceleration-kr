@@ -36,9 +36,19 @@ from models.harness import (
     TOOL_GATEWAY,
     TOOL_REMOTE_MCP,
     TruncationSettings,
+    ENDPOINT_UNTIL_TAG,
+    MODEL_PROVIDER_BEDROCK,
     UpdateHarnessRequest,
+    allowed_tools_without_shell,
+    clean_confirm_tools,
+    endpoint_model_block,
+    endpoint_until,
+    session_max_lifetime,
     harness_model_config,
+    model_block_parts,
 )
+from services.llm_endpoint_service import LlmEndpointService, provider_prefix
+from services.tool_approval_service import HOOK_NAME, ToolApprovalService, hook_block
 from models.registry import (
     CreateRecordRequest,
     RegistryRecordSummary,
@@ -171,11 +181,31 @@ def _skill_sources(skills: Optional[List[Dict[str, Any]]]) -> Dict[str, Optional
     return {"skill_uris": uris, "aws_skill_paths": aws_paths}
 
 
+def _tool_names(tools: List[Dict[str, Any]]) -> List[str]:
+    """The `name` of each configured harness tool, what `@<name>` selects."""
+    return [t["name"] for t in tools if t.get("name")]
+
+
+def _endpoint_name(api_key_arn: Optional[str]) -> Optional[str]:
+    """The LLM endpoint a stored `apiKeyArn` belongs to, by its name, or None
+    for a key this platform did not register (or no key at all)."""
+    tail = (api_key_arn or "").rsplit("/apikeycredentialprovider/", 1)
+    if len(tail) != 2 or not tail[1].startswith(provider_prefix()):
+        return None
+    return tail[1][len(provider_prefix()):] or None
+
+
+def _is_confirmation_hook(hook: Any) -> bool:
+    """Whether a `hooks` entry is the tool-confirmation hook this service attaches."""
+    if not isinstance(hook, dict):
+        return False
+    return any(isinstance(v, dict) and v.get("name") == HOOK_NAME for v in hook.values())
+
+
 def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
     environment = harness.get("environment") or {}
     runtime_env = environment.get("agentCoreRuntimeEnvironment") or {}
-    model = harness.get("model") or {}
-    model_config = model.get("bedrockModelConfig") or {}
+    model_provider, model_config = model_block_parts(harness.get("model"))
     prompt_blocks = harness.get("systemPrompt")
     system_prompt = (
         "\n".join(b.get("text", "") for b in prompt_blocks if isinstance(b, dict))
@@ -192,6 +222,8 @@ def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
         created_at=_iso(harness.get("createdAt")),
         updated_at=_iso(harness.get("updatedAt")),
         model_id=model_config.get("modelId"),
+        model_provider=model_provider,
+        model_endpoint=_endpoint_name(model_config.get("apiKeyArn")),
         tools=harness.get("tools"),
         skills=harness.get("skills"),
         version=harness.get("harnessVersion"),
@@ -216,8 +248,15 @@ class HarnessService:
         skills_bucket: Optional[str] = None,
         bedrock=None,
         teams=None,
+        tool_approval: Optional[ToolApprovalService] = None,
     ):
         self.teams = teams
+        # "Ask before this tool runs": where a harness's confirm patterns are
+        # kept, and the hook it carries while it has any. Unconfigured (the
+        # default) = a harness cannot be given confirm patterns.
+        self.tool_approval = tool_approval or ToolApprovalService()
+        # Registered LLM endpoints, resolved by name at compose time.
+        self.llm_endpoints = LlmEndpointService(region=region)
         # Callable(AuthUser) -> gateway ARNs a non-admin may attach; the route
         # wires it to the knowledge bases the caller can read. None = none.
         self.allowed_gateway_arns = None
@@ -358,34 +397,42 @@ class HarnessService:
         gateways (attached by ARN), bucket skills, the built-in tools and the AWS
         skill catalogue. Harness creation from those alone still works.
         """
-        types = (DESCRIPTOR_MCP, DESCRIPTOR_AGENT_SKILLS)
-        composables: List[ComposableRecord] = []
-        if registry_enabled():
-            try:
-                listings = fan_out(
-                    lambda descriptor_type: self.registry.list_records(
-                        descriptor_type=descriptor_type
-                    ),
-                    list(types),
-                )
-                pairs = [
-                    (descriptor_type, summary)
-                    for descriptor_type, summaries in zip(types, listings)
-                    for summary in summaries
-                ]
-                # Every composable record's descriptor in one bulk read (approved
-                # records need no per-record Get). Re-reading each record here cost
-                # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
-                details = self.registry.record_details([summary for _, summary in pairs])
-                composables = [
-                    self._composable(descriptor_type, summary, details.get(summary.record_id))
-                    for descriptor_type, summary in pairs
-                ]
-            except Exception as exc:
-                if not is_registry_unavailable(exc):
-                    raise
-                logger.warning("Registry catalog unavailable; using fallback: %s", exc)
-                composables = []
+        def registry_composables() -> List[ComposableRecord]:
+            types = (DESCRIPTOR_MCP, DESCRIPTOR_AGENT_SKILLS)
+            composables: List[ComposableRecord] = []
+            if registry_enabled():
+                try:
+                    listings = fan_out(
+                        lambda descriptor_type: self.registry.list_records(
+                            descriptor_type=descriptor_type
+                        ),
+                        list(types),
+                    )
+                    pairs = [
+                        (descriptor_type, summary)
+                        for descriptor_type, summaries in zip(types, listings)
+                        for summary in summaries
+                    ]
+                    # Every composable record's descriptor in one bulk read (approved
+                    # records need no per-record Get). Re-reading each record here cost
+                    # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
+                    details = self.registry.record_details([summary for _, summary in pairs])
+                    composables = [
+                        self._composable(descriptor_type, summary, details.get(summary.record_id))
+                        for descriptor_type, summary in pairs
+                    ]
+                except Exception as exc:
+                    if not is_registry_unavailable(exc):
+                        raise
+                    logger.warning("Registry catalog unavailable; using fallback: %s", exc)
+                    composables = []
+            return composables
+
+        # The registry listing and the skills bucket are independent reads, and
+        # each takes most of a second; run them side by side.
+        composables, bucket_skills = fan_out(
+            lambda read: read(), [registry_composables, self._list_bucket_skills]
+        )
 
         return HarnessCatalog(
             mcp_servers=[c for c in composables if c.descriptor_type == DESCRIPTOR_MCP],
@@ -394,11 +441,40 @@ class HarnessService:
             ],
             # Bucket-discovered skills need no registry, so they populate in both
             # modes — the registry-off compose UI's only skill source.
-            bucket_skills=self._list_bucket_skills(),
+            bucket_skills=bucket_skills,
             aws_skill_categories=AWS_SKILL_CATEGORIES,
             builtin_tools=BUILTIN_TOOL_TYPES,
             default_model_id=BEDROCK_MODEL_ID,
             configured=bool(self.execution_role_arn),
+            llm_endpoints=self._list_llm_endpoints(),
+            tool_confirmation=self.tool_approval.configured,
+        )
+
+    def _list_llm_endpoints(self):
+        """Registered endpoints, or none when they cannot be read: a missing
+        grant must not take the Bedrock half of the compose form down too."""
+        try:
+            return self.llm_endpoints.list()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not list LLM endpoints: %s", exc)
+            return []
+
+    def _endpoint_block(
+        self, endpoint_name: str, model_id: Optional[str], max_tokens: Optional[int]
+    ) -> Dict[str, Any]:
+        """The `model` block for a registered endpoint. The URL, the key and the
+        API format come from the registration, never from the request."""
+        model_id = (model_id or "").strip()
+        if not model_id:
+            raise ValueError("LLM 엔드포인트를 쓰려면 모델 ID가 필요합니다")
+        endpoint = self.llm_endpoints.get(endpoint_name)
+        return endpoint_model_block(
+            endpoint.provider,
+            model_id,
+            api_base=endpoint.api_base,
+            api_key_arn=endpoint.credential_provider_arn,
+            api_format=endpoint.api_format,
+            max_tokens=max_tokens,
         )
 
     def _list_bucket_skills(self) -> List[DiscoveredSkill]:
@@ -661,6 +737,8 @@ class HarnessService:
         if not _HARNESS_NAME_RE.match(harness_name):
             raise ValueError(f"Invalid harness name: {harness_name}")
 
+        confirm_tools = self._confirm_patterns(req.confirm_tools)
+
         tools = self._compose_tools(
             req.mcp_record_ids, req.builtin_tools, req.gateway_arns
         )
@@ -678,7 +756,13 @@ class HarnessService:
                 raise ValueError(f"Team {team} has no execution role")
             execution_role_arn = team_cfg.execution_role_arn
             requested_model = req.model_id or BEDROCK_MODEL_ID
-            if team_cfg.allowed_models and requested_model not in team_cfg.allowed_models:
+            # The team's list names Bedrock models; an endpoint's models are
+            # governed by its registration (see _enforce_compose_limits).
+            if (
+                not req.model_endpoint
+                and team_cfg.allowed_models
+                and requested_model not in team_cfg.allowed_models
+            ):
                 raise ValueError(f"Model {requested_model} is not allowed for team {team}")
             if not allowed_tools and team_cfg.allowed_tools:
                 # Gateway names become `@*/<target>___<tool>`; patterns pass through.
@@ -702,13 +786,17 @@ class HarnessService:
             # maxTokens is per model call, not per invocation — see
             # HARNESS_MAX_TOKENS; preserved-thinking models also get
             # PRESERVED_THINKING_PARAMS.
-            "model": {
-                "bedrockModelConfig": harness_model_config(
-                    self._model_id_for(base_model_id, harness_name),
-                    req.max_tokens,
-                    base_model_id=base_model_id,
-                )
-            },
+            "model": (
+                self._endpoint_block(req.model_endpoint, req.model_id, req.max_tokens)
+                if req.model_endpoint
+                else {
+                    "bedrockModelConfig": harness_model_config(
+                        self._model_id_for(base_model_id, harness_name),
+                        req.max_tokens,
+                        base_model_id=base_model_id,
+                    )
+                }
+            ),
             # The harness persists conversation state in AgentCore Memory and
             # reloads it per session, so the client sends only the new message.
             # Expiry is pinned because the default is 30 days: conversations we
@@ -735,18 +823,84 @@ class HarnessService:
             params["tools"] = tools
         if skills:
             params["skills"] = skills
+        if req.model_endpoint:
+            # Never `shell` next to an endpoint's API key (ENDPOINT_SAFE_BUILTINS).
+            allowed_tools = allowed_tools_without_shell(allowed_tools, _tool_names(tools))
         if allowed_tools:
             params["allowedTools"] = allowed_tools
         if req.max_iterations:
             params["maxIterations"] = req.max_iterations
         if req.timeout_seconds:
             params["timeoutSeconds"] = req.timeout_seconds
+        if confirm_tools:
+            params["hooks"] = [hook_block(self.tool_approval.lambda_arn)]
 
         resp = self.control.create_harness(**params)
         summary = _to_harness_summary(resp.get("harness", {}))
         if not summary.harness_id:
             raise RuntimeError("CreateHarness returned no harness id")
+        if confirm_tools:
+            # The ARN the hook is keyed by exists only now. Until this write
+            # lands the hook finds no patterns and refuses every tool call — the
+            # safe side, and the harness is still CREATING anyway.
+            if not summary.harness_arn:
+                raise RuntimeError("CreateHarness returned no ARN; the confirm patterns were not stored")
+            self.tool_approval.set_patterns(summary.harness_arn, confirm_tools)
+            summary.confirm_tools = confirm_tools
         return summary
+
+    def _confirm_patterns(self, requested: Optional[List[str]]) -> List[str]:
+        """The request's confirm patterns, cleaned. Raises ValueError when they
+        are malformed, or asked for where confirmation is not deployed — never
+        dropped silently, which would look like protection and give none."""
+        patterns = clean_confirm_tools(requested)
+        if patterns and not self.tool_approval.configured:
+            raise ValueError("이 환경에는 도구 실행 전 확인 기능이 배포되어 있지 않습니다.")
+        return patterns
+
+    def _apply_confirm_tools(
+        self, harness_id: str, patterns: List[str], params: Dict[str, Any]
+    ) -> Tuple[str, Optional[List[str]]]:
+        """Put the confirmation hook in `params["hooks"]` (or take it out) and
+        return `(harness ARN, patterns it had before)` for `_settle_confirm_tools`.
+
+        The hook reads the patterns at call time, so until UpdateHarness has
+        gone through the table holds the old and the new patterns together:
+        whichever version of the harness is answering, every tool marked in
+        either still asks. A hook without patterns refuses, so the order is
+        patterns then hook when attaching, hook then patterns when detaching.
+        `hooks` replaces the whole list, so hooks that are not ours are resent.
+        """
+        current = self.control.get_harness(harnessId=harness_id).get("harness") or {}
+        arn = current.get("arn") or ""
+        hooks = current.get("hooks") or []
+        others = [h for h in hooks if not _is_confirmation_hook(h)]
+        if not patterns:
+            params["hooks"] = others
+            return arn, None
+        if not arn:
+            raise RuntimeError(f"Harness {harness_id} has no ARN; cannot store confirm patterns")
+        before = self.tool_approval.patterns(arn) if len(others) != len(hooks) else None
+        union = list(before or []) + [p for p in patterns if p not in (before or [])]
+        self.tool_approval.set_patterns(arn, union)
+        params["hooks"] = others + [hook_block(self.tool_approval.lambda_arn)]
+        return arn, before
+
+    def _settle_confirm_tools(
+        self, arn: str, patterns: List[str], before: Optional[List[str]], updated: bool
+    ) -> None:
+        """Leave the table saying what the harness now is: the new patterns
+        after an update that went through, the earlier ones after one that did
+        not (none at all when it had none)."""
+        if not arn:
+            return
+        final = patterns if updated else (before or [])
+        if not updated and not patterns:
+            return  # detaching failed before anything was written
+        if final:
+            self.tool_approval.set_patterns(arn, final)
+        else:
+            self.tool_approval.clear_patterns(arn)
 
     def update_harness(self, harness_id: str, req: UpdateHarnessRequest) -> HarnessSummary:
         """Change a harness in place; AgentCore makes a new version behind the
@@ -768,7 +922,13 @@ class HarnessService:
 
         if req.system_prompt is not None:
             params["systemPrompt"] = [{"text": req.system_prompt}]
-        if req.model_id:
+        if req.model_id and req.model_endpoint:
+            # Moving between Bedrock and an endpoint is a model block swap: the
+            # API takes exactly one provider member, and this replaces it.
+            params["model"] = self._endpoint_block(
+                req.model_endpoint, req.model_id, req.max_tokens
+            )
+        elif req.model_id:
             # bedrockModelConfig.modelId is required, so a cap-only change has to
             # resend the model id too; the form always sends both. The per-agent
             # inference profile is keyed by harness name, which only GetHarness
@@ -795,15 +955,67 @@ class HarnessService:
             )
         if req.allowed_tools is not None:
             params["allowedTools"] = req.allowed_tools
+        self._keep_shell_off_endpoint(harness_id, req, params)
         if req.max_iterations:
             params["maxIterations"] = req.max_iterations
         if req.timeout_seconds:
             params["timeoutSeconds"] = req.timeout_seconds
         if req.truncation is not None:
             params["truncation"] = req.truncation.to_api()
+        if req.confirm_tools is None:
+            resp = self.control.update_harness(**params)
+            return _to_harness_summary(resp.get("harness", {}))
 
-        resp = self.control.update_harness(**params)
+        patterns = self._confirm_patterns(req.confirm_tools)
+        arn, before = self._apply_confirm_tools(harness_id, patterns, params)
+        try:
+            resp = self.control.update_harness(**params)
+        except Exception:
+            try:
+                self._settle_confirm_tools(arn, patterns, before, updated=False)
+            except Exception:
+                # Left as the union: more tools ask than before, none fewer.
+                logger.warning("Could not restore confirm patterns of %s", harness_id, exc_info=True)
+            raise
+        self._settle_confirm_tools(arn, patterns, before, updated=True)
         return _to_harness_summary(resp.get("harness", {}))
+
+    def _keep_shell_off_endpoint(
+        self, harness_id: str, req: UpdateHarnessRequest, params: Dict[str, Any]
+    ) -> None:
+        """Rewrite `params["allowedTools"]` without unsafe built-ins when the
+        harness runs on an LLM endpoint after this update, or did so recently
+        enough that a session holding the key may still be alive
+        (ENDPOINT_SAFE_BUILTINS, ENDPOINT_UNTIL_TAG).
+
+        Every update that could reopen the path sends it: a move onto or off an
+        endpoint, and any change to the tools or the allow-list. The parts the
+        request leaves alone come from GetHarness, as does the provider when the
+        request does not name a model. A move off an endpoint stamps the tag.
+        """
+        to_endpoint = bool(req.model_id and req.model_endpoint)
+        to_bedrock = bool(req.model_id and not req.model_endpoint)
+        edits_tools = req.selects_tools or req.allowed_tools is not None
+        if not (to_endpoint or to_bedrock or edits_tools):
+            return
+        current: Dict[str, Any] = {}
+        if not to_endpoint or "tools" not in params or req.allowed_tools is None:
+            current = self.control.get_harness(harnessId=harness_id).get("harness") or {}
+        if not to_endpoint:
+            was_endpoint = model_block_parts(current.get("model"))[0] != MODEL_PROVIDER_BEDROCK
+            arn = current.get("arn") or ""
+            if was_endpoint and to_bedrock:
+                until = time.time() + session_max_lifetime(current)
+                self.control.tag_resource(resourceArn=arn, tags={ENDPOINT_UNTIL_TAG: str(int(until))})
+            elif not was_endpoint:
+                if not edits_tools:
+                    return
+                tags = self.control.list_tags_for_resource(resourceArn=arn).get("tags") or {}
+                if endpoint_until(tags) <= time.time():
+                    return
+        tools = params["tools"] if "tools" in params else current.get("tools") or []
+        allowed = req.allowed_tools if req.allowed_tools is not None else current.get("allowedTools")
+        params["allowedTools"] = allowed_tools_without_shell(allowed, _tool_names(tools))
 
     def _wait_ready(self, harness_id: str) -> HarnessSummary:
         """
@@ -829,7 +1041,16 @@ class HarnessService:
 
     def get_harness(self, harness_id: str) -> HarnessSummary:
         resp = self.control.get_harness(harnessId=harness_id)
-        return _to_harness_summary(resp.get("harness", {}))
+        harness = resp.get("harness", {})
+        summary = _to_harness_summary(harness)
+        # Only a harness that carries the hook has patterns to read.
+        if summary.harness_arn and any(_is_confirmation_hook(h) for h in harness.get("hooks") or []):
+            try:
+                summary.confirm_tools = self.tool_approval.patterns(summary.harness_arn)
+            except Exception as exc:
+                logger.warning("Could not read confirm patterns of %s: %s", harness_id, exc)
+                summary.confirm_tools = None  # unknown, not "nothing marked"
+        return summary
 
     def gateway_target_names(self, gateway_arn: str) -> List[str]:
         """The names of the targets on one AgentCore gateway.
@@ -1021,6 +1242,11 @@ class HarnessService:
             arns = ()
 
         self.control.delete_harness(harnessId=harness_id)
+        if arns and arns[0]:
+            try:
+                self.tool_approval.clear_patterns(arns[0])
+            except Exception as exc:
+                logger.warning("Could not clear confirm patterns of %s: %s", harness_id, exc)
         return self.registry.deprecate_records_for_arns(*arns)
 
     def compose_and_register(
@@ -1067,7 +1293,9 @@ class HarnessService:
           record's endpoint must not reach an agent through someone else.
         """
         model_id = req.model_id
-        if model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
+        if req.model_endpoint:
+            self._enforce_endpoint_model(req.model_endpoint, model_id, caller, req.team)
+        elif model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
             raise ValueError(f"Model {model_id} is not allowed on this deployment")
         if caller is None or caller.is_admin:
             return
@@ -1082,6 +1310,33 @@ class HarnessService:
             status = (getattr(detail, "status", None) or "").upper()
             if status != "APPROVED":
                 raise ValueError(f"Record {record_id} is not approved")
+
+    def _enforce_endpoint_model(
+        self,
+        endpoint_name: str,
+        model_id: Optional[str],
+        caller: Optional[AuthUser],
+        team: Optional[str],
+    ) -> None:
+        """What a non-admin may run on an endpoint. Fails closed:
+
+        - the model must be one the endpoint lists. An endpoint that lists none
+          is admin-only: whatever the gateway serves would otherwise be open.
+        - the harness's team, when it has a model list, must name that model
+          too. The list bounds what the team's agents run, and an endpoint must
+          not be a way around it.
+
+        ALLOWED_MODELS names Bedrock ids and does not apply here.
+        """
+        endpoint = self.llm_endpoints.get(endpoint_name)
+        if caller is None or caller.is_admin:
+            return
+        model = (model_id or "").strip()
+        if model not in endpoint.models:
+            raise ValueError(f"Model {model_id} is not offered by endpoint {endpoint_name}")
+        team_cfg = self.teams.get(team) if (team and self.teams is not None) else None
+        if team_cfg is not None and team_cfg.allowed_models and model not in team_cfg.allowed_models:
+            raise ValueError(f"Model {model_id} is not allowed for team {team}")
 
     def _enforce_team_limits(
         self, req: ComposeHarnessRequest, caller: Optional[AuthUser]

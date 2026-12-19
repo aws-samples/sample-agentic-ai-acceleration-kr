@@ -264,6 +264,10 @@ async def tfvars_complete(env: Env, sh: Shell) -> ProbeOutcome:
     missing = [n for n in needed if not present.get(n, "").strip('"')]
     if missing:
         return ProbeOutcome(State.PENDING, f"비어 있음: {', '.join(missing)}")
+    # Terraform refuses a plan with no certificate unless plain HTTP was accepted
+    # (envs/standalone/main.tf, terraform_data.transport_security).
+    if not present.get("certificate_arn", "").strip('"') and present.get("allow_insecure_http", "").strip() != "true":
+        return ProbeOutcome(State.PENDING, "certificate_arn 이 비어 있음 (HTTP 데모는 allow_insecure_http = true)")
     return ProbeOutcome(State.DONE)
 
 
