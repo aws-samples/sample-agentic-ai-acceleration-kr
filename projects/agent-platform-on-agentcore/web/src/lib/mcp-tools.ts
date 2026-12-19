@@ -237,6 +237,31 @@ export function looksLikeMarkdown(text: string): boolean {
 }
 
 /**
+ * The text of a result a Strands runtime relayed, or null if it is not one.
+ *
+ * The runtime path sends the content blocks the agent stored — `[{text}|{json}]`
+ * (agent-runtime/agents/base.py), with no `type` field and no `content` wrapper,
+ * so neither `textBlocks` nor the bare-string case recognises it. A `json` block
+ * is re-serialised so it takes the same route as JSON that arrived as text.
+ * Every element has to be such a block: an array of anything else is the tool's
+ * own data and is shown as it is.
+ */
+function runtimeBlocks(result: unknown): string[] | null {
+  if (!Array.isArray(result) || result.length === 0) return null;
+  const texts: string[] = [];
+  for (const block of result) {
+    if (!block || typeof block !== "object" || Array.isArray(block)) return null;
+    const keys = Object.keys(block);
+    if (keys.length !== 1) return null;
+    const { text, json } = block as { text?: unknown; json?: unknown };
+    if (typeof text === "string") texts.push(text);
+    else if (keys[0] === "json") texts.push(JSON.stringify(json));
+    else return null;
+  }
+  return texts;
+}
+
+/**
  * Decide how to render a tool's return value.
  *
  * Almost every MCP tool answers with JSON stuffed into a text block, so treating
@@ -258,7 +283,10 @@ export function looksLikeMarkdown(text: string): boolean {
  * one-line JSON this function exists to unwrap.
  */
 export function resultView(result: unknown): ResultView {
-  const blocks = (typeof result === "string" ? [result] : textBlocks(result))
+  const relayed = runtimeBlocks(result);
+  const blocks = (
+    typeof result === "string" ? [result] : relayed ?? textBlocks(result)
+  )
     .map((text) => text.trim())
     .filter(Boolean);
   const raw = blocks.join("\n");

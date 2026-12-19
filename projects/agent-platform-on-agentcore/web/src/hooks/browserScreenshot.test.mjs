@@ -100,3 +100,28 @@ for (const [name, result] of [
     assert.equal(parseBrowserScreenshot(result), null);
   });
 }
+
+/* The runtime path. A Strands agent's tool result is relayed as the content
+   blocks Strands stored (agent-runtime/agents/base.py: `[{text}|{json}]`), not as
+   the single string the harness path joins. The gateway's JSON sits inside the
+   first text block, so a parser that only knew strings and objects saw an array
+   and gave up — every runtime screenshot rendered as a link in the answer. */
+test("a runtime result, wrapped in content blocks, yields both references", () => {
+  assert.deepEqual(parseBrowserScreenshot([{ text: WIRE }]), {
+    url: URL_,
+    s3Key: KEY,
+  });
+});
+
+test("a runtime result carried as a json block works too", () => {
+  assert.deepEqual(parseBrowserScreenshot([{ json: JSON.parse(WIRE) }]), {
+    url: URL_,
+    s3Key: KEY,
+  });
+});
+
+test("content blocks that describe no screenshot yield nothing", () => {
+  assert.equal(parseBrowserScreenshot([{ text: "Navigated." }]), null);
+  assert.equal(parseBrowserScreenshot([]), null);
+  assert.equal(parseBrowserScreenshot([WIRE]), null);
+});

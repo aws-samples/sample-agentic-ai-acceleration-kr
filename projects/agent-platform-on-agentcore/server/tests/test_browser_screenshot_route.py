@@ -82,6 +82,15 @@ def test_the_key_is_read_off_the_real_wire_shape():
     assert screenshot_key(WIRE_RESULT) == KEY
 
 
+def test_a_runtime_result_wrapped_in_content_blocks_yields_the_key():
+    # A Strands runtime relays the content blocks it stored (agent-runtime/
+    # agents/base.py), so the gateway's JSON sits inside a text block of a list.
+    assert screenshot_key([{"text": WIRE_RESULT}]) == KEY
+    assert screenshot_key([{"json": json.loads(WIRE_RESULT)}]) == KEY
+    assert screenshot_key([{"text": "Navigated."}]) is None
+    assert screenshot_key([WIRE_RESULT]) is None
+
+
 def test_a_result_that_is_already_a_dict_works_too():
     """Not every producer stringifies: the persistence loop stores what it got."""
     assert screenshot_key(json.loads(WIRE_RESULT)) == KEY
@@ -125,6 +134,24 @@ def test_the_newest_matching_tool_call_wins():
     newer = _messages(result=json.dumps({"s3_key": "screenshots/s/2.png"}))
 
     assert find_screenshot_key(older + newer, TOOL_CALL_ID) == "screenshots/s/2.png"
+
+
+@pytest.mark.parametrize(
+    "name", ["my-server___fetch_page", "notes___save", "", None, "browser_screenshot_evil"]
+)
+def test_a_key_in_another_tools_result_is_not_read(name):
+    # Any tool can return JSON with an `s3_key` in it. Only the screenshot tool's
+    # result may name an object in the screenshot bucket.
+    messages = _messages()
+    messages[1]["tool_calls"][0]["name"] = name
+    assert find_screenshot_key(messages, TOOL_CALL_ID) is None
+
+
+@pytest.mark.parametrize("name", ["browser_screenshot", "bapr-builtin___browser_screenshot"])
+def test_the_screenshot_tool_is_recognised_under_any_gateway_target(name):
+    messages = _messages()
+    messages[1]["tool_calls"][0]["name"] = name
+    assert find_screenshot_key(messages, TOOL_CALL_ID) == KEY
 
 
 def test_an_unknown_tool_call_id_yields_no_key():
@@ -177,6 +204,43 @@ def test_an_unconfigured_bucket_raises_rather_than_guessing():
 def test_a_vanished_object_is_not_found_rather_than_a_crash():
     """Lifecycle rules reach these objects, so a gone screenshot is ordinary."""
     service = _service(objects={})
+
+    with pytest.raises(ScreenshotNotFound):
+        service.fetch(_messages(), TOOL_CALL_ID)
+
+
+class StubBuckets:
+    """An S3 where each bucket holds its own objects."""
+
+    def __init__(self, buckets):
+        self.buckets = buckets
+        self.gets = []
+
+    def get_object(self, Bucket, Key):
+        self.gets.append((Bucket, Key))
+        if Key not in self.buckets.get(Bucket, {}):
+            raise KeyError("NoSuchKey")
+        return {"Body": _Body(self.buckets[Bucket][Key])}
+
+
+def test_a_screenshot_in_a_second_gateways_bucket_is_found():
+    """A stack can run more than one built-in-tools gateway, each with a bucket.
+
+    The Tokyo stack does (one gateway for harnesses, one for the runtime), and the
+    server knew only the first: a runtime screenshot rendered from its presigned
+    URL for an hour and was a 404 ever after. The setting takes a comma-separated
+    list and the key is looked for in each.
+    """
+    service = BrowserScreenshotService(bucket="harness-shots, runtime-shots", region="us-east-1")
+    service._s3 = StubBuckets({"harness-shots": {}, "runtime-shots": {KEY: PNG}})
+
+    assert service.fetch(_messages(), TOOL_CALL_ID) == PNG
+    assert service.s3.gets == [("harness-shots", KEY), ("runtime-shots", KEY)]
+
+
+def test_a_screenshot_in_no_configured_bucket_is_not_found():
+    service = BrowserScreenshotService(bucket="harness-shots,runtime-shots", region="us-east-1")
+    service._s3 = StubBuckets({})
 
     with pytest.raises(ScreenshotNotFound):
         service.fetch(_messages(), TOOL_CALL_ID)

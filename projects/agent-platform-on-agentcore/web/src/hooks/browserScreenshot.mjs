@@ -38,6 +38,21 @@ const SCREENSHOT_PREFIX = "screenshots/";
  * checked strictly.
  */
 export function parseBrowserScreenshot(result) {
+  // The runtime path relays the content blocks a Strands agent stored
+  // (`[{text}|{json}]`, agent-runtime/agents/base.py) instead of one string, so
+  // the gateway's JSON is one level down. Each block is read the way a bare
+  // result would be; the first that describes a screenshot wins.
+  if (Array.isArray(result)) {
+    for (const block of result) {
+      if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+      const inner =
+        typeof block.text === "string" ? block.text : block.json ?? null;
+      const found = inner === null ? null : parseBrowserScreenshot(inner);
+      if (found) return found;
+    }
+    return null;
+  }
+
   let parsed = result;
   if (typeof parsed === "string") {
     // The harness path delivers one plain JSON string — not double-encoded, and

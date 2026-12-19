@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 # tampered tool result cannot address an unrelated object in the same bucket.
 SCREENSHOT_PREFIX = "screenshots/"
 
+# The tool whose result may name an object under that prefix.
+SCREENSHOT_TOOL = "browser_screenshot"
+
 
 class ScreenshotsNotConfigured(Exception):
     """Raised when no screenshot bucket is set on the server."""
@@ -57,6 +60,18 @@ def screenshot_key(result: Any) -> Optional[str]:
     result arrives through the same field, so most calls here are expected to
     return None rather than to fail.
     """
+    if isinstance(result, list):
+        # The runtime path: a Strands agent's result is relayed as the content
+        # blocks it stored (agent-runtime/agents/base.py), so the gateway's JSON
+        # sits inside a `text` or `json` block rather than being the result.
+        for block in result:
+            if not isinstance(block, dict):
+                continue
+            inner = block.get("text") if isinstance(block.get("text"), str) else block.get("json")
+            key = screenshot_key(inner) if inner is not None else None
+            if key:
+                return key
+        return None
     if isinstance(result, str):
         try:
             result = json.loads(result)
@@ -75,6 +90,21 @@ def screenshot_key(result: Any) -> Optional[str]:
     return key
 
 
+def _is_screenshot_tool(name: Any) -> bool:
+    """Whether a stored tool call is the gateway's `browser_screenshot`.
+
+    Every tool's result is stored in the same field, and any of them can return
+    JSON with an `s3_key` in it — an MCP server someone registered, say. Reading
+    the key from those would let the thread's owner fetch whatever object the
+    tool named. A gateway prefixes the tool with its target
+    (`builtin-tools___browser_screenshot`), and the target differs per gateway,
+    so the tool's own name is what is matched.
+    """
+    if not isinstance(name, str):
+        return False
+    return name.rsplit("___", 1)[-1] == SCREENSHOT_TOOL
+
+
 def find_screenshot_key(
     messages: List[Dict[str, Any]], tool_call_id: str
 ) -> Optional[str]:
@@ -90,7 +120,11 @@ def find_screenshot_key(
         if not isinstance(message, dict) or message.get("type") != "ai":
             continue
         for call in message.get("tool_calls") or []:
-            if isinstance(call, dict) and call.get("id") == tool_call_id:
+            if (
+                isinstance(call, dict)
+                and call.get("id") == tool_call_id
+                and _is_screenshot_tool(call.get("name"))
+            ):
                 key = screenshot_key(call.get("result"))
                 if key:
                     return key
@@ -110,8 +144,19 @@ class BrowserScreenshotService:
         return self._s3
 
     @property
+    def buckets(self) -> List[str]:
+        """Every screenshot bucket, in the order they are tried.
+
+        A comma-separated setting, because a stack can run more than one
+        built-in-tools gateway (one for harnesses and one for the runtime, on the
+        Tokyo stack) and each writes to its own bucket. The stored key does not
+        say which, so each is asked in turn.
+        """
+        return [name.strip() for name in (self.bucket or "").split(",") if name.strip()]
+
+    @property
     def enabled(self) -> bool:
-        return bool(self.bucket)
+        return bool(self.buckets)
 
     def fetch(self, messages: List[Dict[str, Any]], tool_call_id: str) -> bytes:
         """The PNG one tool call captured, read out of the screenshot bucket."""
@@ -128,12 +173,12 @@ class BrowserScreenshotService:
                 f"No browser screenshot stored for tool call {tool_call_id}"
             )
 
-        try:
-            obj = self.s3.get_object(Bucket=self.bucket, Key=key)
-        except Exception as exc:
-            # Lifecycle rules and manual cleanups both reach these objects, so a
-            # missing one is ordinary rather than exceptional.
-            logger.warning("Screenshot %s unreadable: %s", key, exc)
-            raise ScreenshotNotFound(f"Screenshot {key} is no longer available")
+        for bucket in self.buckets:
+            try:
+                return self.s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+            except Exception as exc:
+                # Lifecycle rules and manual cleanups both reach these objects,
+                # and with several buckets all but one are expected to miss.
+                logger.warning("Screenshot %s unreadable in %s: %s", key, bucket, exc)
 
-        return obj["Body"].read()
+        raise ScreenshotNotFound(f"Screenshot {key} is no longer available")

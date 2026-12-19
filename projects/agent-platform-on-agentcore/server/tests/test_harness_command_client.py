@@ -98,3 +98,35 @@ async def test_run_awaits_the_blocking_call_and_returns_its_result():
 
     assert result.ok
     assert stub.calls[0]["agentRuntimeArn"] == HARNESS_ARN
+
+
+def test_a_connection_the_service_closed_is_tried_again(monkeypatch):
+    """A sweep must survive the first call after a quiet spell.
+
+    The command client is used once per harness turn and idle in between, so its
+    pooled connection is routinely one the service has already closed. With
+    retries off (the streaming clients' setting, shared until 2026-12-17) that
+    surfaced as "Connection was closed before we received a valid response" and
+    the turn's files were never collected — seen on the Tokyo stack for a browser
+    screenshot, with the same command succeeding seconds later on a new
+    connection. Unlike a turn, a listing or a presigned PUT is safe to repeat.
+    """
+    from botocore.exceptions import ConnectionClosedError
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+
+    client = HarnessCommandClient(region_name="us-east-1")
+    attempts = []
+
+    def closed(request):
+        attempts.append(request.url)
+        raise ConnectionClosedError(endpoint_url=request.url)
+
+    monkeypatch.setattr(client.client._endpoint.http_session, "send", closed)
+
+    with pytest.raises(ConnectionClosedError):
+        client.run_sync(HARNESS_ARN, SESSION, "echo hi")
+
+    assert len(attempts) > 1

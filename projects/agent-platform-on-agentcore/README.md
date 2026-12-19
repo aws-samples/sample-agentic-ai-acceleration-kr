@@ -49,79 +49,9 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
 ## 아키텍처
 
 <p align="center">
-  <img src="docs/images/architecture.png" alt="전체 구성 — ALB 뒤의 web·server(ECS Fargate)가 AgentCore Runtime·Harness를 호출하고, 둘 다 같은 AgentCore Gateway를 SigV4로 씁니다" width="900"><br>
-  <sub>전체 구성 — ALB 뒤의 web·server(ECS Fargate)가 AgentCore Runtime·Harness를 호출하고, 둘 다 같은 AgentCore Gateway를 SigV4로 씁니다</sub>
+  <img src="docs/images/architecture.png" alt="전체 구성 — ALB 뒤의 web·server(ECS Fargate)가 AgentCore Runtime·Harness 를 호출하고, 둘 다 같은 Gateway 로 툴을 씁니다" width="900"><br>
+  <sub>전체 구성 — ALB 뒤의 web·server(ECS Fargate)가 AgentCore Runtime·Harness 를 호출하고, 둘 다 같은 Gateway 로 툴을 씁니다</sub>
 </p>
-
-```mermaid
-flowchart TB
-    User([사용자])
-
-    subgraph edge["엣지"]
-        ALB["Application Load Balancer<br/>:80/:443 앱 · :8443 MCP Apps 샌드박스(TLS 없으면 :8081)"]
-    end
-
-    subgraph app["애플리케이션 계층 · VPC 프라이빗 서브넷 · Amazon ECS on AWS Fargate"]
-        Web["web · Next.js"]
-        Server["server · FastAPI"]
-    end
-
-    subgraph idp["인증"]
-        Cognito["Amazon Cognito<br/>User Pool"]
-        Entra["Microsoft Entra ID<br/>(OIDC, 선택)"]
-    end
-
-    subgraph agentcore["에이전트 실행 계층 · Amazon Bedrock AgentCore"]
-        Registry["Registry<br/>A2A · MCP · Agent Skills"]
-        Runtime["Runtime<br/>Strands 에이전트"]
-        Harness["Harness<br/>코드 없는 에이전트"]
-        Memory["Memory"]
-        Gateway["Gateway<br/>(AWS_IAM authorizer)"]
-        Policy["Policy<br/>Cedar · 팀별 툴 권한"]
-        Eval["Evaluations"]
-    end
-
-    subgraph tools["툴 계층"]
-        Lambda["AWS Lambda 툴<br/>web_search · fetch_url · time · calc"]
-        CI["Code Interpreter"]
-        Browser["Browser"]
-        WebSearch["Web Search 커넥터"]
-        KB["Amazon Bedrock<br/>Knowledge Bases"]
-    end
-
-    subgraph model["모델 계층 · Amazon Bedrock"]
-        FM["Anthropic Claude<br/>(global 추론 프로파일)"]
-        GR["Guardrails"]
-    end
-
-    subgraph data["데이터 계층"]
-        DDB[("Amazon DynamoDB<br/>threads · artifacts · usage · users · teams …")]
-        S3[("Amazon S3<br/>artifacts · attachments · knowledge · skills")]
-    end
-
-    subgraph ops["운영 계층"]
-        CW["Amazon CloudWatch<br/>Metrics · Logs · Alarms"]
-        CE["AWS Cost Explorer<br/>· Price List"]
-    end
-
-    User --> ALB --> Web --> Server
-    Server --> Cognito & Entra
-    Server --> Registry
-    Server -->|팀 생성 시 Cedar 정책| Policy
-    Server -->|InvokeAgentRuntime| Runtime
-    Server -->|InvokeHarness| Harness
-    Server --> DDB & S3
-    Server --> Eval
-    Server -.-> CW & CE
-    Runtime --> Memory
-    Runtime -->|SigV4| Gateway
-    Harness -->|SigV4| Gateway
-    Gateway -.->|호출자 역할 판정| Policy
-    Gateway --> Lambda & CI & Browser & WebSearch & KB
-    Runtime --> FM
-    Harness --> FM
-    FM --- GR
-```
 
 플랫폼은 여섯 개 계층으로 나뉩니다.
 
@@ -160,16 +90,18 @@ flowchart TB
 | | **Amazon Bedrock AgentCore Memory** | Runtime 에이전트의 단기 대화 이벤트와 세션 요약(SUMMARIZATION 전략) |
 | | **Amazon Bedrock AgentCore Code Interpreter / Browser** | 대화별 샌드박스에서 코드 실행·파일 생성, 헤드리스 브라우징과 스크린샷 |
 | | **Amazon Bedrock AgentCore Evaluations** | 레코드 단위 Batch Evaluation(내장 평가자)과 실패 원인 분석(Insights, preview) |
+| | **Amazon Bedrock AgentCore Identity** | harness 가 쓰는 LLM 엔드포인트(LiteLLM·OpenAI 호환)의 API 키를 API key credential provider 로 보관 |
 | | **Amazon Bedrock AgentCore Observability** | 런타임 span·vended `USAGE_LOGS` 를 CloudWatch Logs 로 전달 |
 | 모델 | **Amazon Bedrock** | Anthropic Claude Sonnet 5.5 / Opus 5.5(global 추론 프로파일), 프롬프트 캐싱, 리즈닝 |
 | | **Amazon Bedrock Guardrails** | 콘텐츠 필터(HATE·INSULTS·SEXUAL·VIOLENCE·MISCONDUCT)와 프롬프트 공격 차단. 민감 정보 차단·마스킹과 금지 주제는 변수로 켬 |
 | | **Amazon Bedrock Knowledge Bases** | 사용자별 관리형(MANAGED) 지식 베이스, S3 데이터 소스 인덱싱 |
 | 컴퓨팅·네트워크 | **Amazon ECS on AWS Fargate**, **Amazon ECR** | `web`·`server` 컨테이너 실행과 이미지 저장 |
 | | **Elastic Load Balancing (ALB)**, **Amazon VPC** | 공개 진입점, 프라이빗 서브넷 + NAT 게이트웨이 |
+| | **Amazon CloudFront** (선택) | 앱 호스팅: 앱별 주소, 서명 쿠키, KeyValueStore 로 버전 전환 |
 | | **AWS Lambda** | 게이트웨이 툴, 내장 툴 브리지, 호출자 식별 인터셉터, 사용자 확인(검문) 인터셉터, harness 툴 실행 전 확인 훅 |
 | 인증 | **Amazon Cognito** | User Pool 로그인, `admin` 그룹 기반 역할, `team:<이름>` 그룹이 팀 소속. 조직 관리 화면이 사용자·그룹을 직접 씀 |
 | 데이터 | **Amazon DynamoDB** | 스레드·메시지, artifact 메타데이터, Knowledge Base 상태, 사용량 원장, 팀·감사 로그, 사용자 설정 (PITR·삭제 보호), 툴 실행 전 확인의 질문·답 (TTL) |
-| | **Amazon S3** | artifact·첨부 파일·지식 문서·스킬 번들 원본 |
+| | **Amazon S3** | artifact·첨부 파일·지식 문서·스킬 번들 원본, 호스팅하는 앱의 버전별 파일과 썸네일 |
 | 운영·비용 | **Amazon CloudWatch** | 지표·Logs Insights 드릴다운, ALB 5xx·헬스·DynamoDB 스로틀 알람 |
 | | **Amazon SNS** | 알람 알림 |
 | | **AWS Cost Explorer**, **AWS Price List API** | AgentCore 기능별 실제 청구 비용과 모델 토큰 가격 학습, `Platform` 비용 할당 태그로 스택 단위 스코핑 |
@@ -217,17 +149,17 @@ flowchart TB
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/chat-runtime-tools-reasoning.png" alt="툴 호출 박스와 리즈닝 블록"></td>
+    <td width="50%"><img src="docs/images/chat-runtime-tools.png" alt="Runtime 에이전트의 툴 호출 박스(웹 검색·create_artifact)와 artifact 카드"></td>
     <td width="50%"><img src="docs/images/chat-guardrail-blocked.png" alt="Bedrock Guardrail이 프롬프트 공격을 차단한 턴"></td>
   </tr>
   <tr>
-    <td align="center"><sub>툴 호출 박스와 리즈닝 블록</sub></td>
+    <td align="center"><sub>Runtime 에이전트의 툴 호출 박스(웹 검색·create_artifact)와 artifact 카드</sub></td>
     <td align="center"><sub>Bedrock Guardrail 이 프롬프트 공격을 차단한 턴</sub></td>
   </tr>
 </table>
 
 <p align="center">
-  <img src="docs/images/chat-thread-overrides.png" alt="이 대화만 덮어쓰기 — harness 의 기본 모델(Claude Opus 5.5)과 시스템 프롬프트를 보여 주고 이 스레드에서만 바꿉니다" width="900"><br>
+  <img src="docs/images/chat-thread-overrides.png" alt="이 대화만 덮어쓰기 — harness 의 기본 모델(Claude Haiku 5.5)과 시스템 프롬프트를 보여 주고 이 스레드에서만 바꿉니다" width="900"><br>
   <sub>이 대화만 덮어쓰기 — harness 의 기본 모델과 시스템 프롬프트를 보여 주고 이 스레드에서만 바꿉니다</sub>
 </p>
 
@@ -260,11 +192,11 @@ flowchart TB
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/registry-search.png" alt="자연어 하이브리드 검색 — 에이전트·스킬·MCP 레코드"></td>
-    <td width="50%"><img src="docs/images/registry-detail-usage.png" alt="MCP 레코드 상세 — 도달 에이전트 기준 사용량과 연결된 에이전트"></td>
+    <td width="50%"><img src="docs/images/registry-search.png" alt="자연어 하이브리드 검색 — 관련도순으로 나온 에이전트·스킬 레코드와 팀·소유자 메타데이터"></td>
+    <td width="50%"><img src="docs/images/registry-detail-usage.png" alt="MCP 레코드 상세 — 이 서버를 호출한 에이전트 기준의 턴·툴 호출과 연결된 에이전트"></td>
   </tr>
   <tr>
-    <td align="center"><sub>자연어 하이브리드 검색 — 에이전트·스킬·MCP 레코드</sub></td>
+    <td align="center"><sub>자연어 하이브리드 검색 — 관련도순으로 나온 에이전트·스킬 레코드와 팀·소유자 메타데이터</sub></td>
     <td align="center"><sub>MCP 레코드 상세 — 도달 에이전트 기준 사용량과 연결된 에이전트</sub></td>
   </tr>
 </table>
@@ -276,10 +208,19 @@ flowchart TB
   <sub>Harness 조합 — Registry 의 재료로 CreateHarness 를 호출하고, 결과를 A2A 레코드로 다시 등록합니다</sub>
 </p>
 
-- `/harness` 화면에서 Registry 의 MCP 서버·Agent Skills, AWS Agent Toolkit 스킬 카탈로그,
-  내장 툴(Code Interpreter·Browser), 사용자의 Knowledge Base 게이트웨이를 골라
-  `CreateHarness` 를 호출합니다. 만들어진 harness 는 A2A 레코드로 Registry 에 다시
-  등록되어 곧바로 채팅에서 선택됩니다.
+- `/harness` 화면은 네 단계(기본 정보 → 도구·스킬 → 고급 설정 → 검토)로 나뉩니다. Registry 의
+  MCP 서버·Agent Skills, AWS Agent Toolkit 스킬 카탈로그, 내장 툴(Code Interpreter·Browser),
+  사용자의 Knowledge Base 게이트웨이를 고르고, 출력 토큰·반복 횟수·제한 시간·팀·허용 툴·메모리
+  보존 기간을 정한 뒤 `CreateHarness` 를 호출합니다. 만들어진 harness 는 A2A 레코드로
+  Registry 에 다시 등록되어 곧바로 채팅에서 선택됩니다.
+- **모델 백엔드** — 모델은 Amazon Bedrock 또는 **LLM 엔드포인트**(LiteLLM 프록시, OpenAI 호환
+  게이트웨이)에서 가져옵니다. 엔드포인트는 admin 이 같은 단계의 **엔드포인트 관리**에서 URL·API
+  키·모델 목록으로 등록하고, 키는 AgentCore Identity 의 API key credential provider 에
+  둡니다. 조합 요청은 엔드포인트 이름만 싣고 URL 은 받지 않습니다. 일반 사용자는 엔드포인트가
+  나열한 모델만(목록이 없는 엔드포인트는 admin 만) 쓰고, 팀에 허용 모델이 있으면 거기에도
+  있어야 합니다. Bedrock Guardrail 은 엔드포인트 모델에 적용되지 않습니다. 엔드포인트
+  harness 는 프로세스 안에 API 키를 갖게 되므로 셸과 파일 쓰기 툴을 뺀 안전 목록
+  (`read`·`todo_write`·`retrieve_context`·`subagent`·`web_fetch` 와 붙인 툴)으로만 돕니다.
 - admin 은 `UpdateHarness` 로 기존 harness 를 제자리에서 수정합니다. AgentCore 가 새
   버전을 만들고 READY 가 되면 DEFAULT 엔드포인트를 옮기므로 ARN 과 Registry 레코드는
   그대로입니다.
@@ -296,10 +237,16 @@ flowchart TB
   채팅에서 시작하지 않은 호출(평가 등)에서는 지정한 툴이 바로 거부됩니다. Runtime 에이전트는
   대상이 아닙니다.
 
-<p align="center">
-  <img src="docs/images/harness-compose.png" alt="/harness 조합 폼 — Registry 스킬·Knowledge Base·내장 툴을 골라 에이전트를 만듭니다" width="900"><br>
-  <sub>/harness 조합 폼 — Registry 스킬·Knowledge Base·내장 툴을 골라 에이전트를 만듭니다</sub>
-</p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/harness-wizard-tools.png" alt="/harness 2단계 도구·스킬 — Registry 의 MCP 서버·스킬과 지식 베이스를 고릅니다"></td>
+    <td width="50%"><img src="docs/images/harness-llm-endpoint.png" alt="/harness 1단계 기본 정보 — 모델 백엔드로 LLM 엔드포인트를 고르고 모델 ID 를 적습니다"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>2단계 도구·스킬 — Registry 의 MCP 서버·스킬과 지식 베이스를 고릅니다</sub></td>
+    <td align="center"><sub>1단계 기본 정보 — 모델 백엔드로 LLM 엔드포인트를 고른 화면</sub></td>
+  </tr>
+</table>
 
 ### 4. 툴 — AgentCore Gateway
 
@@ -317,8 +264,10 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 - Code Interpreter 와 Browser 는 게이트웨이 타깃 타입이 없는 데이터 플레인 API 라서
   Lambda 가 MCP 툴로 감쌉니다. 리소스는 하나를 공유하고 **세션**이 격리 단위이며,
   게이트웨이의 REQUEST 인터셉터가 호출자 식별자를 실어 대화마다 별도 세션에 붙게 합니다.
-- Code Interpreter 가 만든 파일(pptx·docx·pdf·이미지)은 artifact 로, Browser 의
-  스크린샷은 툴 결과 박스 안의 이미지로 채팅에 뜹니다.
+- Code Interpreter 가 만든 파일(pptx·docx·pdf·이미지)은 artifact 로 채팅에 뜹니다.
+  게이트웨이의 `browser_screenshot` 이 찍은 화면은 툴 결과 박스 안의 이미지로 뜹니다.
+  Harness 의 내장 브라우저는 스크린샷을 샌드박스 파일로 저장하므로, 턴이 끝난 뒤
+  수거된 artifact 카드에 그림이 함께 보입니다.
 - 실행 역할의 툴 권한은 **AgentCore Policy** 로 강제합니다. 게이트웨이에 정책
   엔진을 붙이고 호출자(`principal is AgentCore::IamEntity`, 실행 역할 ARN)별로 허용 액션을
   Cedar 로 적습니다. 플랫폼 역할(런타임·기본 harness·서버)은 전체 허용, 팀 역할은 팀이
@@ -334,8 +283,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   공유한 도구만 쓸 수 있고, 조건부 도구는 지정 팀과 Cedar 조건을 함께 확인합니다. MCP Apps 버튼처럼 서버가 대신 부르는 호출도 누른 사람의 통행증으로 지나갑니다.
 
 <p align="center">
-  <img src="docs/images/chat-browser-screenshot.png" alt="게이트웨이 Browser 툴이 찍은 스크린샷이 채팅과 패널에 뜬 턴" width="900"><br>
-  <sub>게이트웨이 Browser 툴이 찍은 스크린샷이 채팅과 패널에 뜬 턴</sub>
+  <img src="docs/images/chat-browser-screenshot.png" alt="Browser 툴이 찍은 스크린샷이 툴 결과 박스 안에 이미지로 표시된 턴" width="900"><br>
+  <sub>Browser 툴이 찍은 스크린샷이 툴 결과 박스 안에 이미지로 표시된 턴</sub>
 </p>
 
 ### 5. 사내 문서 연결 — Amazon Bedrock Knowledge Bases
@@ -349,8 +298,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 - 지식 베이스는 소유자만 읽고 쓰며, `shared` 로 표시하면 모두 읽을 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/knowledge-detail.png" alt="Knowledge Base 상세 — 올린 문서와 인덱싱 상태" width="900"><br>
-  <sub>Knowledge Base 상세 — 올린 문서와 인덱싱 상태</sub>
+  <img src="docs/images/knowledge-detail.png" alt="Knowledge Base 상세 — 올린 문서와 색인 상태" width="900"><br>
+  <sub>Knowledge Base 상세 — 올린 문서와 색인 상태</sub>
 </p>
 
 ### 6. 산출물 — Artifacts (Amazon S3)
@@ -362,12 +311,12 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/chat-artifact-mermaid.png" alt="mermaid artifact — 버전(v1·v2)과 Preview/Source"></td>
-    <td width="50%"><img src="docs/images/chat-code-interpreter-svg.png" alt="Code Interpreter 로 계산하고 SVG 그래프를 패널에 띄운 턴"></td>
+    <td width="50%"><img src="docs/images/chat-artifact-markdown.png" alt="markdown artifact — 채팅 옆 패널의 미리보기·소스와 버전"></td>
+    <td width="50%"><img src="docs/images/chat-sandbox-files.png" alt="에이전트가 샌드박스에서 만든 파일(png·docx·xlsx·md) 카드와 패널의 이미지 미리보기"></td>
   </tr>
   <tr>
-    <td align="center"><sub>mermaid artifact — 버전(v1·v2)과 Preview/Source</sub></td>
-    <td align="center"><sub>Code Interpreter 로 계산하고 SVG 그래프를 패널에 띄운 턴</sub></td>
+    <td align="center"><sub>markdown artifact — 채팅 옆 패널의 미리보기·소스와 버전</sub></td>
+    <td align="center"><sub>에이전트가 샌드박스에서 만든 파일(png·docx·xlsx·md) 카드와 패널의 이미지 미리보기</sub></td>
   </tr>
 </table>
 
@@ -383,11 +332,11 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 <table>
   <tr>
     <td width="50%"><img src="docs/images/mcp-apps-sequence.png" alt="툴 호출에서 iframe 마운트까지의 메시지 흐름"></td>
-    <td width="50%"><img src="docs/images/chat-mcp-app-drawio.png" alt="채팅 안에 렌더링된 draw.io 앱"></td>
+    <td width="50%"><img src="docs/images/chat-mcp-app.png" alt="채팅 안에 렌더링된 Excalidraw 앱"></td>
   </tr>
   <tr>
     <td align="center"><sub>툴 호출에서 iframe 마운트까지의 메시지 흐름</sub></td>
-    <td align="center"><sub>채팅 안에 렌더링된 draw.io 앱</sub></td>
+    <td align="center"><sub>채팅 안에 렌더링된 Excalidraw 앱</sub></td>
   </tr>
 </table>
 
@@ -398,8 +347,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 순서로 놓이고, 관리자가 끌어서 순서와 표시 여부를 바꿀 수 있습니다.
 
 <p align="center">
-  <img src="docs/images/insights-overview.png" alt="/insights — 핵심 지표(앞 기간 대비 증감과 스파크라인)와 일별 추이" width="900"><br>
-  <sub>/insights — 핵심 지표(앞 기간 대비 증감과 스파크라인)와 일별 추이</sub>
+  <img src="docs/images/insights-overview.png" alt="/insights — 비용 이상치 알림, 핵심 지표와 스파크라인, 일별 추이" width="900"><br>
+  <sub>/insights — 비용 이상치 알림, 핵심 지표와 스파크라인, 일별 추이</sub>
 </p>
 
 - **사용량과 모델 비용** — 턴마다 토큰 사용량을 DynamoDB 원장에 멱등하게 기록하고,
@@ -427,8 +376,15 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   <sub>비용 위젯 — AgentCore 구성별 비용과 에이전트별 비용 트리맵</sub>
 </p>
 
-`/settings`(admin)에서는 일반 사용자에게 보일 메뉴와 모델 가격표를 관리합니다. 등록된 MCP
-서버의 툴은 레지스트리 패널에서 시험 호출합니다.
+`/settings`(admin)에서는 일반 사용자에게 보일 메뉴와 모델 토큰 가격을 관리합니다. 가격표는
+이 스택이 쓰는 모델의 1M 토큰당 입력·출력·캐시 읽기·캐시 쓰기 가격을 보여 주고, 값을 바꾸면
+적용 시작일 이후 대화의 비용이 다시 계산됩니다. 등록된 MCP 서버의 툴은 레지스트리
+패널에서 시험 호출합니다.
+
+<p align="center">
+  <img src="docs/images/settings-model-prices.png" alt="/settings 모델 토큰 가격 — 모델별 1M 토큰당 입력·출력·캐시 가격, 모델 추가와 AWS 공시 가격 확인" width="900"><br>
+  <sub>/settings 모델 토큰 가격 — 모델별 1M 토큰당 가격, 모델 추가와 AWS 공시 가격 확인</sub>
+</p>
 
 <p align="center">
   <img src="docs/images/registry-mcp-tool-tryout.png" alt="MCP 툴 시험 호출 — 스키마대로 인자를 채워 실행하고 원본 결과를 봅니다" width="900"><br>
@@ -449,7 +405,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 - 사용자 초대·역할·팀 배정·비활성화는 Cognito 풀에 직접 쓰고, 구성원은 복제하지 않고 풀을
   라이브로 읽습니다(콘솔에서 바꾼 것이 그대로 보임). Entra ID 사용자는 마지막 로그인
   스냅샷과 그룹 ID 매핑으로 읽기만 합니다.
-- 이 페이지에서 한 행위는 감사 로그 탭에, 콘솔에서 바꿔 어긋난 것은 드리프트 띠로 봅니다.
+- 왼쪽 목록 하나에 모든 팀·모든 사용자·팀별 항목과 기본 비용 한도·감사 로그가 놓입니다. 이
+  페이지에서 한 행위는 감사 로그에, 콘솔에서 바꿔 어긋난 것은 접히는 드리프트 띠로 봅니다.
 - **일일 비용 한도**는 경고와 달리 실제로 막습니다. 채팅 턴을 시작할 때 서버가 그 사람의
   한도(전사 기본값, 또는 사용자 시트에서 준 개인 한도·한도 없음)와 턴이 귀속되는 팀의 한도를
   오늘 사용량과 비교해, 하나라도 넘었으면 스트림을 열지 않고 429 로 거절합니다. 업무일
@@ -463,72 +420,64 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/org-teams.png" alt="/org 팀 탭 — 팀별 구성원·허용 모델·30일 비용·오늘 비용과 일일 경고"></td>
-    <td width="50%"><img src="docs/images/org-team-detail.png" alt="팀 상세 — 허용 모델·허용 툴·내장 툴·Entra 그룹과 구성원"></td>
+    <td width="50%"><img src="docs/images/org-teams.png" alt="/org 모든 팀 — 팀별 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고"></td>
+    <td width="50%"><img src="docs/images/org-team-detail.png" alt="팀 설정 — 일일 비용 경고와 한도, 허용 모델, 허용 툴"></td>
   </tr>
   <tr>
-    <td align="center"><sub>/org 팀 탭 — 구성원·허용 모델·30일 비용·오늘 비용과 일일 경고</sub></td>
-    <td align="center"><sub>팀 상세 — 허용 모델·허용 툴(공유·조건 정책 표시)·구성원</sub></td>
+    <td align="center"><sub>/org 모든 팀 — 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고</sub></td>
+    <td align="center"><sub>팀 설정 — 일일 비용 경고와 한도, 허용 모델, 허용 툴(공유 표시)</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/org-users.png" alt="/org 사용자 탭 — 공급자·역할·팀·상태와 30일 턴·비용, 초대"></td>
-    <td width="50%"><img src="docs/images/org-audit.png" alt="/org 감사 로그 탭 — 팀 생성·프로비저닝·사용자 초대의 행위자·대상·변경 내용"></td>
+    <td width="50%"><img src="docs/images/org-users.png" alt="/org 모든 사용자 — 역할·팀·상태와 30일 턴·비용, 초대"></td>
+    <td width="50%"><img src="docs/images/org-audit.png" alt="/org 감사 로그 — 앱 생성·열기·공개 범위 변경·중지의 행위자·대상·변경 내용·결과"></td>
   </tr>
   <tr>
-    <td align="center"><sub>사용자 탭 — Cognito 풀을 라이브로 읽은 공급자·역할·팀·상태와 30일 턴·비용</sub></td>
-    <td align="center"><sub>감사 로그 탭 — 이 페이지에서 한 팀 생성·프로비저닝·초대의 행위자와 변경 내용</sub></td>
+    <td align="center"><sub>모든 사용자 — Cognito 풀을 라이브로 읽은 역할·팀·상태와 30일 턴·비용</sub></td>
+    <td align="center"><sub>감사 로그 — 앱 생성·열기·공개 범위 변경·중지의 행위자·대상·변경 내용</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
     <td width="50%"><img src="docs/images/insights-teams.png" alt="Insights 팀별 사용량 — 일별 팀 모델 비용, 팀별 비용 점유, 1인당 턴, 턴당 모델 비용"></td>
-    <td width="50%"><img src="docs/images/insights-policy.png" alt="Insights 게이트웨이 정책 — ENFORCE 차단과 LOG_ONLY 판정, 팀별 거부"></td>
+    <td width="50%"><img src="docs/images/insights-policy.png" alt="Insights 게이트웨이 정책 — ENFORCE 차단·LOG_ONLY 거부 판정·허용 수와 팀·툴별 거부(이 기간에는 거부 없음)"></td>
   </tr>
   <tr>
     <td align="center"><sub>Insights 팀별 사용량 — 일별 팀 모델 비용·점유·1인당 턴·턴당 비용</sub></td>
-    <td align="center"><sub>Insights 게이트웨이 정책 — ENFORCE 차단과 LOG_ONLY 판정, 팀별 거부</sub></td>
+    <td align="center"><sub>Insights 게이트웨이 정책 — ENFORCE 차단·LOG_ONLY 거부 판정·허용 수와 팀·툴별 거부(이 기간에는 거부 없음)</sub></td>
   </tr>
 </table>
 
+### 10. 웹 앱 호스팅 — Amazon CloudFront + S3 (선택)
+
+`enable_app_hosting = true` 로 켜면 `/apps` 에서 정적 웹 앱(HTML 한 장, React·Vite 빌드
+결과)을 올려 앱별 주소로 띄웁니다. 구조와 준비물은 [docs/app-hosting.md](docs/app-hosting.md)에
+있습니다.
+
+- 앱마다 공개본과 미리보기 두 주소가 있고, 여는 순간마다 플랫폼 서버가 소유자·공개 범위
+  (본인·팀·조직 전체)·팀 구성원·중지 여부로 판단해 주소 하나에만 유효한 서명 쿠키를 줍니다.
+  조직 전체 공개는 admin 승인을 거칩니다.
+- 채팅의 artifact 패널에서 HTML artifact 를 **앱으로 게시**할 수 있습니다. 이렇게 만든
+  버전은 출처 artifact 와 대화를 기록하고, 관리 시트에서 그 대화로 돌아갑니다.
+- 관리 시트는 버전마다 올린 파일 이름과 번들에 든 파일 목록을 보여 줍니다.
+- 카드에는 앱의 첫 화면이 뜹니다. 버전이 서빙되는 것을 확인한 뒤 서버가 AgentCore Browser
+  세션으로 페이지를 열어 썸네일을 저장하므로 페이지의 코드는 서버 프로세스에서 실행되지
+  않습니다. 썸네일이 없으면 제목 첫 글자를 보여 줍니다(`APP_HOSTING_THUMBNAILS=false` 로 끔).
+
+<p align="center">
+  <img src="docs/images/apps-gallery.png" alt="/apps — 앱 카드의 첫 화면 썸네일, 상태, 공개 범위(조직 전체·본인)" width="900"><br>
+  <sub>/apps — 앱 카드의 첫 화면 썸네일, 상태, 공개 범위(조직 전체·본인)</sub>
+</p>
+
 ## 채팅 한 턴의 흐름
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as 사용자
-    participant W as web (Next.js)
-    participant S as server (FastAPI)
-    participant D as DynamoDB / S3
-    participant A as AgentCore Runtime / Harness
-    participant G as AgentCore Gateway
-    participant B as Bedrock (Claude + Guardrail)
-
-    U->>W: 메시지 전송
-    opt 새 채팅
-        W->>S: POST /threads (Bearer JWT)
-        S-->>W: thread_id
-    end
-    W->>S: POST /threads/{id}/runs/stream (Bearer JWT)
-    S->>S: JWT 검증 (iss 로 Cognito / Entra JWKS 선택)
-    S->>D: 스레드 소유권 확인, 고정된 Registry 레코드 조회
-    S->>D: 통행증 발급 (60초 수명, 20초마다 연장)
-    S->>A: InvokeAgentRuntime 또는 InvokeHarness (통행 키 전달)
-    loop 에이전트 루프
-        A->>B: 모델 호출 (Guardrail 적용)
-        B-->>A: 텍스트 · 리즈닝 · 툴 호출
-        A->>G: tools/call (실행 역할 SigV4 + 통행 키)
-        G->>D: 검문 Lambda 가 통행증 확인, 호출 기록
-        G-->>A: 툴 결과
-    end
-    A-->>S: 이벤트 스트림
-    S-->>W: 정규화된 SSE (텍스트 · 툴 · artifact · 가드레일)
-    S->>D: 통행증 삭제, 메시지 · artifact(S3) · 사용량 원장 저장
-    W-->>U: 답변과 artifact 패널 렌더링
-```
+<p align="center">
+  <img src="docs/images/chat-turn-sequence.png" alt="채팅 한 턴 — server 가 통행증을 쓰고 에이전트를 호출하며, 루프 안의 툴 호출은 Gateway 의 검문을 거칩니다" width="900"><br>
+  <sub>채팅 한 턴 — server 가 통행증을 쓰고 에이전트를 호출하며, 루프 안의 툴 호출은 Gateway 의 검문을 거칩니다</sub>
+</p>
 
 ## 보안 설계
 
@@ -596,7 +545,7 @@ sequenceDiagram
 
 | 경로 | 내용 | 스택 |
 | --- | --- | --- |
-| `web/` | 채팅 UI, Registry·Harness·Knowledge·Insights·Organization·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
+| `web/` | 채팅 UI, Registry·Harness·Knowledge·Apps·Insights·Organization·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
 | `server/` | 인증·권한, 스트리밍 정규화, Registry·Harness·Knowledge Base·MCP·Insights·조직(팀 프로비저닝) API | FastAPI, boto3 |
 | `agent-runtime/` | AgentCore Runtime 기본 에이전트와 배포 스크립트 | Strands Agents SDK |
 | `infra/` | 전체 AWS 인프라와 내장 툴 게이트웨이 배포 스크립트 | Terraform, boto3 |
