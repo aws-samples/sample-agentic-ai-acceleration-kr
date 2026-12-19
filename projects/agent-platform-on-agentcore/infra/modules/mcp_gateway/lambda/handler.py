@@ -111,6 +111,17 @@ def _lookup_salary(args):
     return {"employee_id": employee_id, "band": _SALARY_BANDS[index], "mock": True}
 
 
+def _create_ticket(args):
+    """A write-type demo: it opens nothing anywhere. The admin marks it as a
+    write tool on the Organization page to show the per-person grant flow."""
+    title = str(args.get("title") or "").strip()
+    if not title:
+        return {"error": "'title' is required."}
+    body = str(args.get("body") or "")
+    number = int(hashlib.sha256(f"{title}:{body}".encode()).hexdigest(), 16) % 1_000_000
+    return {"ticket_id": f"TCK-{number:06d}", "status": "open", "mock": True}
+
+
 class _TextExtractor(HTMLParser):
     """Collect visible text, dropping script/style content."""
 
@@ -341,6 +352,7 @@ TOOLS = {
     "update_artifact": _update_artifact,
     "approve_expense": _approve_expense,
     "lookup_salary": _lookup_salary,
+    "create_ticket": _create_ticket,
 }
 
 

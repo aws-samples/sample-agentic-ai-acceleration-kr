@@ -1,0 +1,100 @@
+"""One-time move of the Terraform team-only forbid to the server-written one.
+
+The script must leave the policy covering every requested tool before it
+reports success: removing the Terraform forbid afterwards is only safe then.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scripts.migrate_team_only_tools import migrate  # noqa: E402
+from services.tool_attribute_service import ToolAttributes  # noqa: E402
+
+
+class FakeAttrs:
+    def __init__(self, rows=None):
+        self.rows = dict(rows or {})
+        self.puts = []
+
+    def all(self, fresh=False):
+        return dict(self.rows)
+
+    def put(self, tool, *, write, team_only, by):
+        self.puts.append((tool, write, team_only, by))
+        self.rows[tool] = ToolAttributes(write=write, team_only=team_only, updated_by=by)
+
+
+class FakeProv:
+    def __init__(self, enabled=True, covers=True):
+        self.policies_enabled = enabled
+        self.covers = covers
+        self.synced = []
+        self.live = []
+
+    def sync_platform_forbid(self, actions):
+        self.synced.append(list(actions))
+        if self.covers:
+            self.live = sorted(actions)
+        return "pid"
+
+    def platform_forbid_actions(self):
+        return list(self.live)
+
+
+def run(tools, attrs, prov, dry_run=False, known=("a", "b", "c")):
+    lines = []
+    code = migrate(tools, attrs=attrs, provisioner=prov, known=set(known), dry_run=dry_run, out=lines.append)
+    return code, lines
+
+
+def test_migration_marks_tools_and_syncs_the_policy():
+    attrs, prov = FakeAttrs(), FakeProv()
+    code, lines = run(["a", "b"], attrs, prov)
+    assert code == 0
+    assert attrs.puts == [("a", False, True, "migration"), ("b", False, True, "migration")]
+    assert prov.synced == [["a", "b"]]
+    assert any("a" in line and "b" in line for line in lines)
+
+
+def test_migration_keeps_an_existing_write_flag():
+    attrs = FakeAttrs({"a": ToolAttributes(write=True, team_only=False)})
+    code, _ = run(["a"], attrs, FakeProv())
+    assert code == 0
+    assert attrs.puts == [("a", True, True, "migration")]
+
+
+def test_already_marked_tools_are_skipped_but_stay_in_the_policy():
+    attrs = FakeAttrs({"a": ToolAttributes(write=False, team_only=True)})
+    prov = FakeProv()
+    code, _ = run(["a", "b"], attrs, prov)
+    assert code == 0
+    assert [p[0] for p in attrs.puts] == ["b"]
+    assert prov.synced == [["a", "b"]]
+
+
+def test_dry_run_writes_nothing():
+    attrs, prov = FakeAttrs(), FakeProv()
+    code, lines = run(["a", "b"], attrs, prov, dry_run=True)
+    assert code == 0
+    assert attrs.puts == [] and prov.synced == []
+    assert any("a" in line for line in lines)
+
+
+def test_migration_fails_when_the_policy_does_not_cover_the_tools():
+    attrs, prov = FakeAttrs(), FakeProv(covers=False)
+    code, _ = run(["a", "b"], attrs, prov)
+    assert code == 1
+
+
+def test_without_a_policy_engine_nothing_is_written():
+    attrs, prov = FakeAttrs(), FakeProv(enabled=False)
+    code, lines = run(["a"], attrs, prov)
+    assert code == 1 and attrs.puts == [] and prov.synced == []
+    assert len(lines) == 1
+
+
+def test_a_tool_the_gateway_does_not_have_is_refused_before_any_write():
+    attrs, prov = FakeAttrs(), FakeProv()
+    code, _ = run(["a", "zzz"], attrs, prov)
+    assert code == 1 and attrs.puts == [] and prov.synced == []

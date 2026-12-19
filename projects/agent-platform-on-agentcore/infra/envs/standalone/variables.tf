@@ -441,9 +441,19 @@ variable "extra_platform_role_names" {
   default     = []
 }
 
+variable "tool_grant_max_days" {
+  type        = number
+  description = "Longest a personal grant of a write or team-only tool may last, in days (TOOL_GRANT_MAX_DAYS on the server)."
+  default     = 90
+  validation {
+    condition     = var.tool_grant_max_days >= 1
+    error_message = "tool_grant_max_days must be at least 1."
+  }
+}
+
 variable "demo_tools" {
   type        = bool
-  description = "Workshop mock tools (approve_expense, lookup_salary) on the Lambda tools target. They return canned results; leave off outside the workshop."
+  description = "Workshop mock tools (approve_expense, lookup_salary, create_ticket) on the Lambda tools target. They return canned results; leave off outside the workshop."
   default     = false
 }
 

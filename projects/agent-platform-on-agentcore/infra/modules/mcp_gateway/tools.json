@@ -124,5 +124,17 @@
       },
       "required": ["employee_id"]
     }
+  },
+  {
+    "name": "create_ticket",
+    "description": "Workshop demo (mock data): open a support ticket. A write-type example for the tool-access flow; it stores nothing and returns a ticket id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Short summary of the problem." },
+        "body": { "type": "string", "description": "Details of the problem." }
+      },
+      "required": ["title"]
+    }
   }
 ]

@@ -161,6 +161,21 @@ locals {
   # Workshop mock tools on the Lambda tools target (modules/mcp_gateway drops
   # them unless demo_tools); the policy wiring must not name them when absent.
   demo_tool_names = ["approve_expense", "lookup_salary"]
+
+  # One list for the gateway policies and the server task: the server writes the
+  # platform forbid and narrows personal grants with these same values, so a
+  # second copy could drift from what the Cedar permit recognises.
+  platform_role_names = concat([
+    "${var.project}-agent-runtime",
+    module.harness_role.role_name,
+    # The server itself lists and calls this gateway (MCP Apps discovery, the
+    # admin tool tester) with its task role; without a permit ENFORCE empties
+    # its tools/list.
+    "${var.project}-ecs-task",
+  ], var.extra_platform_role_names)
+  # Same condition as mcp_gateway's attach_registry: the forbid may only name
+  # tools the gateway actually has.
+  registry_target_name = var.enable_agent_registry && var.registry_tool_on_gateway ? "registry" : ""
 }
 
 # The activation status is account-global: two states declaring the same keys
@@ -284,27 +299,18 @@ module "gateway_policies" {
   source = "../../modules/gateway_policies"
   count  = var.enable_gateway_policy ? 1 : 0
   # A policy naming a tool fails validation until the target carries it.
-  depends_on       = [module.mcp_gateway.tools_ready]
-  project          = var.project
-  policy_engine_id = module.policy_engine[0].engine_id
-  gateway_arn      = module.mcp_gateway.gateway_arn
-  target_name      = "${var.project}-platform-tools"
-  account_id       = data.aws_caller_identity.current.account_id
-  platform_role_names = concat([
-    "${var.project}-agent-runtime",
-    module.harness_role.role_name,
-    # The server itself lists and calls this gateway (MCP Apps discovery, the
-    # admin tool tester) with its task role; without a permit ENFORCE empties
-    # its tools/list.
-    "${var.project}-ecs-task",
-  ], var.extra_platform_role_names)
+  depends_on          = [module.mcp_gateway.tools_ready]
+  project             = var.project
+  policy_engine_id    = module.policy_engine[0].engine_id
+  gateway_arn         = module.mcp_gateway.gateway_arn
+  target_name         = "${var.project}-platform-tools"
+  account_id          = data.aws_caller_identity.current.account_id
+  platform_role_names = local.platform_role_names
   # The mock tools exist on the target only with demo_tools. A policy naming an
   # action the gateway lacks fails validation, so the platform forbid drops
   # these names when the mocks are off.
-  team_only_actions = var.demo_tools ? local.demo_tool_names : []
-  # Same condition as mcp_gateway's attach_registry: the forbid may only name
-  # tools the gateway actually has.
-  registry_target_name = var.enable_agent_registry && var.registry_tool_on_gateway ? "registry" : ""
+  team_only_actions    = var.demo_tools ? local.demo_tool_names : []
+  registry_target_name = local.registry_target_name
   # Workshop demo: the amount cap on approve_expense, by role name. Team roles
   # themselves are the Organization page's (`<project>-harness-<team>`).
   demo_expense_role_names = var.demo_tools ? [for t in var.demo_expense_teams : "${var.project}-harness-${t}"] : []
@@ -487,12 +493,18 @@ module "ecs" {
     # because its generated policies have no conditions.
     TEAM_CONDITIONED_ACTIONS = var.demo_tools && length(var.demo_expense_teams) > 0 ? "${var.project}-platform-tools___approve_expense" : ""
     DEMO_EXPENSE_TEAMS       = join(",", var.demo_expense_teams)
-    MCP_GATEWAY_ID           = module.mcp_gateway.gateway_id
-    SKILLS_BUCKET            = module.s3_skills.bucket_name
-    ARTIFACTS_BUCKET         = module.s3_artifacts.bucket_name
-    ARTIFACTS_TABLE          = module.dynamodb.artifacts_table_name
-    USAGE_TABLE              = module.dynamodb.usage_table_name
-    PREFS_TABLE              = module.dynamodb.prefs_table_name
+    # Personal tool grants: the longest one an admin may give, and the two
+    # values the server needs to write the platform forbid and narrow a grant —
+    # the same ones the gateway policies above use.
+    TOOL_GRANT_MAX_DAYS     = tostring(var.tool_grant_max_days)
+    PLATFORM_ROLE_NAMES     = join(",", local.platform_role_names)
+    REGISTRY_GATEWAY_TARGET = local.registry_target_name
+    MCP_GATEWAY_ID          = module.mcp_gateway.gateway_id
+    SKILLS_BUCKET           = module.s3_skills.bucket_name
+    ARTIFACTS_BUCKET        = module.s3_artifacts.bucket_name
+    ARTIFACTS_TABLE         = module.dynamodb.artifacts_table_name
+    USAGE_TABLE             = module.dynamodb.usage_table_name
+    PREFS_TABLE             = module.dynamodb.prefs_table_name
     # The insights collector runs inside the server task (one per stack; a DDB
     # lease guards a second replica) and reads per-session usage from the
     # vended log group below.
