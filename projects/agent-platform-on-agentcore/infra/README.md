@@ -223,9 +223,9 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
    필요 없습니다.
 4. **검증**: `curl https://<public_host>/api/auth/config` 에 `kind: "oidc"` 항목이
    보이면 서버 설정은 끝. 브라우저에서 버튼을 눌러 Microsoft 로그인 → `/auth/callback`
-   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 Insights 가 보여야
+   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 운영이 보여야
    합니다. 로그인 직후 `POST /api/auth/session` 이 200 이면 사용자 레코드가 쌓였고,
-   Insights 의 사용자 표에 이메일이 붙습니다.
+   에이전트 현황의 사용자 표에 이메일이 붙습니다.
 
 알아둘 것:
 

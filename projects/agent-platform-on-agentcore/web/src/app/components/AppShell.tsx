@@ -12,7 +12,7 @@ import {
 import { SWRConfig } from "swr";
 import { usePathname } from "next/navigation";
 import { ChevronsUpDown, LogOut as LogOutIcon } from "lucide-react";
-import { NAV_ENTRIES } from "@/lib/navigation";
+import { NAV_ENTRIES, navEntryFor } from "@/lib/navigation";
 import {
   Popover,
   PopoverContent,
@@ -251,12 +251,8 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
       (role === "admin" || !(hiddenMenus ?? []).includes(item.key as MenuKey))
   );
 
-  // "Chats" is active for the root route (chat view).
-  const itemsWithActive = visibleItems.map((item) =>
-    item.href === "/"
-      ? { ...item, active: pathname === "/" }
-      : { ...item, active: !!item.href && pathname.startsWith(item.href) }
-  );
+  const activeKey = navEntryFor(pathname)?.key;
+  const itemsWithActive = visibleItems.map((item) => ({ ...item, active: item.key === activeKey }));
 
   const contextValue: AppShellContextValue = {
     appHostingEnabled,

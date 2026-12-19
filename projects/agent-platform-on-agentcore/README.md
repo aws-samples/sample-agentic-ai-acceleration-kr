@@ -44,7 +44,7 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
 | 밖에서 만든 웹 앱은 어디에 올리나 | 정적 번들을 올리면 앱별 주소(CloudFront + S3)로 띄우고, 플랫폼 로그인과 공개 범위(본인·팀·전사 승인)로 여는 사람을 통제 (선택 기능, [docs/app-hosting.md](docs/app-hosting.md)) |
 | 안전한가, 잘 동작하나, 얼마 드나 | Guardrails 개입 집계, AgentCore Evaluations 점수·실패 분석, 턴 단위 사용량 원장과 AgentCore 기능별 청구 비용 |
 | 누가 무엇을 할 수 있나 | Amazon Cognito 또는 Microsoft Entra ID 로 로그인, 서버에서 역할(admin/user)과 리소스 소유권 강제 |
-| 팀 단위로 어떻게 통제하나 | 조직 관리 화면에서 팀을 만들면 Cognito 그룹·팀 실행 역할·AgentCore Policy(Cedar)가 함께 생기고, 팀별 허용 모델·툴·일일 비용 경고를 Insights 에서 보고, 사용자·팀 일일 비용 한도를 넘으면 그날 새 턴을 막는다 |
+| 팀 단위로 어떻게 통제하나 | 조직 관리 화면에서 팀을 만들면 Cognito 그룹·팀 실행 역할·AgentCore Policy(Cedar)가 함께 생기고, 팀별 허용 모델·툴·일일 비용 경고를 에이전트 현황에서 보고, 사용자·팀 일일 비용 한도를 넘으면 그날 새 턴을 막는다 |
 
 ## 아키텍처
 
@@ -73,7 +73,7 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
   프로파일로 호출하고, 런타임의 모든 모델 호출에 Bedrock Guardrail 을 붙입니다.
 - **데이터·운영** — 대화·artifact 메타데이터·사용량 원장은 DynamoDB, 파일 바이트는
   S3 에 둡니다. 사용량·비용·품질 지표는 CloudWatch, Cost Explorer, AgentCore Evaluations
-  에서 읽어 관리자 화면(Insights)에 모읍니다.
+  에서 읽어 에이전트 현황 화면에 모읍니다.
 
 백엔드 내부 구조(routes → services → repositories + agents)는
 [`server/ARCHITECTURE.md`](server/ARCHITECTURE.md)에 있습니다.
@@ -278,7 +278,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   60초 수명)을 쓰고 턴이 끝나면 지웁니다. 위 세 종류 게이트웨이의 REQUEST 인터셉터(검문 Lambda)가
   `tools/call` 마다 통행증을 읽어 호출자 역할·게이트웨이·툴을 대조하고, 누가 어떤 툴을
   불렀는지 CloudWatch Logs 에 남깁니다. `identity_gate_mode` 가 `log_only` 면 기록만 하고
-  `enforce` 면 맞지 않는 호출을 거부합니다. 거부는 Insights 의 정책 거부 목록에 사유와 함께
+  `enforce` 면 맞지 않는 호출을 거부합니다. 거부는 에이전트 현황의 정책 거부 목록에 사유와 함께
   보입니다. 플랫폼 Lambda 툴 Gateway에서 일반 사용자는 소속 팀에 배정된 도구와 명시적으로
   공유한 도구만 쓸 수 있고, 조건부 도구는 지정 팀과 Cedar 조건을 함께 확인합니다. MCP Apps 버튼처럼 서버가 대신 부르는 호출도 누른 사람의 통행증으로 지나갑니다.
 
@@ -340,15 +340,18 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   </tr>
 </table>
 
-### 8. 거버넌스·관측 — Insights
+### 8. 운영 · 에이전트 현황
 
-`/insights`(admin)는 사용량·비용·안전·품질을 한 화면에 모읍니다. 위젯은 개요(핵심 지표·일별
-추이) → 비용과 조직(비용·팀·사용자) → 활용(에이전트·모델·구성 요소) → 거버넌스(정책·가드레일)
-순서로 놓이고, 관리자가 끌어서 순서와 표시 여부를 바꿀 수 있습니다.
+관리자는 사이드바에서 **운영**을 엽니다. **에이전트 현황**(`/insights`)에서는 사용량과 비용을 확인하고, **조직 관리**(`/org`)에서는 팀·사용자·비용 한도를 관리합니다.
+에이전트 현황의 첫 화면은 조직 전체의 핵심 지표와 일별 추이입니다.
+비용·모델, 팀·사용자, 구성 요소, 정책·가드레일은 조직 전체 메뉴에서 확인합니다.
+에이전트 분석에서는 사용량, 대화 추적, 품질 평가, 실패 분석 메뉴가 항상 보이며 선택한 에이전트가 메뉴 간에 유지됩니다.
+위젯 설정에서 표시 항목과 너비를 바꾸고, 위젯을 끌어 같은 메뉴 안에서 순서를 조정할 수 있습니다.
+운영 화면 캡처의 수치는 예시 데이터입니다.
 
 <p align="center">
-  <img src="docs/images/insights-overview.png" alt="/insights — 비용 이상치 알림, 핵심 지표와 스파크라인, 일별 추이" width="900"><br>
-  <sub>/insights — 비용 이상치 알림, 핵심 지표와 스파크라인, 일별 추이</sub>
+  <img src="docs/images/insights-overview.png" alt="에이전트 현황 개요 — 조직 전체·에이전트 분석 메뉴, 핵심 지표와 일별 추이" width="900"><br>
+  <sub>에이전트 현황 개요 — 조직 전체·에이전트 분석 메뉴, 핵심 지표와 일별 추이</sub>
 </p>
 
 - **사용량과 모델 비용** — 턴마다 토큰 사용량을 DynamoDB 원장에 멱등하게 기록하고,
@@ -372,8 +375,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   하루 비용이 평소 중앙값에서 크게 벗어난 날의 이상치 알림.
 
 <p align="center">
-  <img src="docs/images/insights-cost.png" alt="비용 위젯 — AgentCore 구성별 비용 도넛과 에이전트별 비용 트리맵" width="900"><br>
-  <sub>비용 위젯 — AgentCore 구성별 비용과 에이전트별 비용 트리맵</sub>
+  <img src="docs/images/insights-cost.png" alt="비용·모델 메뉴의 구성별 비용과 에이전트별 비용 분포" width="900"><br>
+  <sub>비용·모델 메뉴에서 본 구성별 비용과 에이전트별 비용</sub>
 </p>
 
 `/settings`(admin)에서는 일반 사용자에게 보일 메뉴와 모델 토큰 가격을 관리합니다. 가격표는
@@ -391,13 +394,13 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   <sub>MCP 툴 시험 호출 — 스키마대로 인자를 채워 실행하고 원본 결과를 봅니다</sub>
 </p>
 
-### 9. 조직과 팀 — Organization + AgentCore Policy
+### 9. 운영 · 조직 관리
 
 팀은 플랫폼의 1급 개념입니다. 사용자는 Cognito 그룹 `team:<이름>` 으로 팀에 속하고, 팀마다
 허용 모델·허용 툴·일일 비용 경고·일일 비용 한도가 있습니다. 레코드 가시성, harness 실행 역할, 턴별 모델
 오버라이드, 게이트웨이 툴 호출이 모두 이 팀 설정을 따릅니다.
 
-- `/org`(admin)에서 팀을 만들면 서버가 **Cognito 그룹 → 팀 실행 역할(IAM, 경로
+- **운영 → 조직 관리**(`/org`)에서 팀을 만들면 서버가 **Cognito 그룹 → 팀 실행 역할(IAM, 경로
   `/<project>/teams/`, harness boundary 부착) → 게이트웨이 Cedar 정책**을 멱등하게
   순서대로 만들고, 실패한 단계를 행에 남겨 그 단계부터 다시 시도합니다. 서버에 주는 IAM
   권한은 이 경로와 permissions boundary 조건으로 묶여 있어 서버가 자기보다 넓은 역할을
@@ -414,25 +417,25 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   않습니다. 알려진 한계: 비용은 턴이 끝날 때 기록되므로 진행 중인 턴은 끝까지 가고, 가격이
   등록되지 않은 모델의 턴은 0원으로 집계되며, 여러 팀에 속한 사람은 귀속 팀 하나만
   검사하고, 원장을 읽지 못하면 경고 로그를 남기고 통과시킵니다.
-- 팀의 오늘 비용은 사용량 원장에서 읽어 일일 경고와 비교해 표시하고, Insights 의 팀
+- 팀의 오늘 비용은 사용량 원장에서 읽어 일일 경고와 비교해 표시하고, 에이전트 현황의 팀
   위젯이 팀별 일별 비용·점유·1인당 턴·턴당 비용·경고 대비를, 정책 위젯이 ENFORCE 차단과
   LOG_ONLY 판정을 나눠서 그립니다.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/org-teams.png" alt="/org 모든 팀 — 팀별 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고"></td>
+    <td width="50%"><img src="docs/images/org-teams.png" alt="조직 관리의 모든 팀 — 팀별 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고"></td>
     <td width="50%"><img src="docs/images/org-team-detail.png" alt="팀 설정 — 일일 비용 경고와 한도, 허용 모델, 허용 툴"></td>
   </tr>
   <tr>
-    <td align="center"><sub>/org 모든 팀 — 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고</sub></td>
+    <td align="center"><sub>조직 관리의 모든 팀 — 구성원·허용 모델·정책 연결·30일 비용·오늘 비용과 일일 경고</sub></td>
     <td align="center"><sub>팀 설정 — 일일 비용 경고와 한도, 허용 모델, 허용 툴(공유 표시)</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/org-users.png" alt="/org 모든 사용자 — 역할·팀·상태와 30일 턴·비용, 초대"></td>
-    <td width="50%"><img src="docs/images/org-audit.png" alt="/org 감사 로그 — 앱 생성·열기·공개 범위 변경·중지의 행위자·대상·변경 내용·결과"></td>
+    <td width="50%"><img src="docs/images/org-users.png" alt="조직 관리의 모든 사용자 — 역할·팀·상태와 30일 턴·비용, 초대"></td>
+    <td width="50%"><img src="docs/images/org-audit.png" alt="조직 관리의 감사 로그 — 운영 작업의 행위자·대상·변경 내용·결과"></td>
   </tr>
   <tr>
     <td align="center"><sub>모든 사용자 — Cognito 풀을 라이브로 읽은 역할·팀·상태와 30일 턴·비용</sub></td>
@@ -442,12 +445,12 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/insights-teams.png" alt="Insights 팀별 사용량 — 일별 팀 모델 비용, 팀별 비용 점유, 1인당 턴, 턴당 모델 비용"></td>
-    <td width="50%"><img src="docs/images/insights-policy.png" alt="Insights 게이트웨이 정책 — ENFORCE 차단·LOG_ONLY 거부 판정·허용 수와 팀·툴별 거부(이 기간에는 거부 없음)"></td>
+    <td width="50%"><img src="docs/images/insights-teams.png" alt="팀·사용자 메뉴의 일별 팀 모델 비용, 팀별 비용 점유, 1인당 턴, 턴당 모델 비용"></td>
+    <td width="50%"><img src="docs/images/insights-policy.png" alt="정책·가드레일 메뉴의 ENFORCE 차단, LOG_ONLY 거부 판정, 허용 수와 팀·툴별 거부"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Insights 팀별 사용량 — 일별 팀 모델 비용·점유·1인당 턴·턴당 비용</sub></td>
-    <td align="center"><sub>Insights 게이트웨이 정책 — ENFORCE 차단·LOG_ONLY 거부 판정·허용 수와 팀·툴별 거부(이 기간에는 거부 없음)</sub></td>
+    <td align="center"><sub>팀·사용자 메뉴에서 본 팀별 비용과 사용량</sub></td>
+    <td align="center"><sub>정책·가드레일 메뉴에서 본 일별 정책 거부와 팀·툴별 차단</sub></td>
   </tr>
 </table>
 
@@ -484,7 +487,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 - **인증** — Amazon Cognito User Pool 또는 Microsoft Entra ID(OIDC, Authorization Code +
   PKCE). 서버는 토큰의 `iss` 로 공급자를 가려 각자의 JWKS 로 서명을 검증합니다.
 - **인가** — 역할(admin/user)과 리소스 소유권은 서버에서 강제합니다. 스레드·지식 베이스는
-  생성자만 읽고 쓰며, Registry 상태 변경·Harness 수정과 삭제·Insights·Organization·Settings
+  생성자만 읽고 쓰며, Registry 상태 변경·Harness 수정과 삭제·운영·Settings
   는 admin 입니다. 프론트의 역할 게이트는 화면 편의일 뿐입니다.
 - **실행 대상 고정** — 어떤 런타임·모델로 실행할지는 서버가 Registry 레코드와 허용 목록으로
   정합니다. 브라우저가 보낸 ARN 이나 모델 ID 는 쓰지 않습니다.
@@ -545,7 +548,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 
 | 경로 | 내용 | 스택 |
 | --- | --- | --- |
-| `web/` | 채팅 UI, Registry·Harness·Knowledge·Apps·Insights·Organization·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
+| `web/` | 채팅 UI, Registry·Harness·Knowledge·Apps·운영·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
 | `server/` | 인증·권한, 스트리밍 정규화, Registry·Harness·Knowledge Base·MCP·Insights·조직(팀 프로비저닝) API | FastAPI, boto3 |
 | `agent-runtime/` | AgentCore Runtime 기본 에이전트와 배포 스크립트 | Strands Agents SDK |
 | `infra/` | 전체 AWS 인프라와 내장 툴 게이트웨이 배포 스크립트 | Terraform, boto3 |
@@ -554,7 +557,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 ## 배포
 
 **[`DEPLOYMENT.md`](DEPLOYMENT.md)** 에 전체 절차가 있습니다. 기반 배포(state 백엔드 →
-인프라 → 이미지)만으로 Harness 에이전트·Registry·Gateway 툴·Knowledge Base·Insights 가
+인프라 → 이미지)만으로 Harness 에이전트·Registry·Gateway 툴·Knowledge Base·운영 화면이
 동작하고, Runtime 에이전트·내장 툴 게이트웨이·MCP 서버(MCP Apps 예제 포함)는 필요할 때 추가로
 배포합니다. 아래는 요약입니다.
 

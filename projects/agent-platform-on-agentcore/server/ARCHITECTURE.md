@@ -54,7 +54,7 @@ server/
 │   ├── mcp_apps_service.py
 │   ├── usage_service.py, collector_service.py, pricing_service.py, rate_card_service.py,
 │   │   billing_service.py, telemetry_service.py, trace_service.py, observability_service.py,
-│   │   evaluation_service.py        # Insights 대시보드: 사용량 원장, 가격, Cost Explorer, CloudWatch
+│   │   evaluation_service.py        # 에이전트 현황: 사용량 원장, 가격, Cost Explorer, CloudWatch
 │   ├── directory_service.py       # Cognito sub → email
 │   ├── layout_service.py, nav_service.py   # 대시보드 레이아웃, 사용자 메뉴 노출 설정
 │
@@ -120,7 +120,7 @@ server/
 - 서버가 직접 부르는 호출(MCP Apps 버튼, MCP 서버 점검)은 `server_call(user, gateway_id)` 가
   `srv-` 세션의 일회성 통행증을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
 - 검문이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
-  사용량 원장에 `kind="identity"` 로 남기고 Insights 정책 패널이 사유와 함께 보여 줍니다.
+  사용량 원장에 `kind="identity"` 로 남기고 에이전트 현황의 정책 패널이 사유와 함께 보여 줍니다.
 
 Harness 의 실행 전 확인 훅은 microVM 의 실행 역할로 호출되므로, 훅이 쓴 질문은 서버가
 스트림에서 같은 `toolUseId` 를 본 뒤에야(`verify`) 사용자에게 보이고 답할 수 있습니다.

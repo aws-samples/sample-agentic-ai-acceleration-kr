@@ -175,7 +175,7 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           {(view.kind === "users" || view.kind === "noteam") && (
             <div className="flex flex-col gap-3">
               <h3 className="text-base font-semibold">{view.kind === "users" ? "모든 사용자" : "팀 없음"}</h3>
-              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 인사이트에서 미귀속으로 집계됩니다.</p>}
+              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 에이전트 현황에서 미귀속으로 집계됩니다.</p>}
               {!users ? <p className="text-xs text-muted-foreground">불러오는 중…</p> : <UserList key={view.kind} users={users} teams={teamNames} scope={view.kind === "users" ? "all" : "none"}
                 showProvider={showProvider} onOpen={setPerson} onRefresh={() => void loadUsers(true)} />}
             </div>

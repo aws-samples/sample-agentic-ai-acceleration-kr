@@ -21,7 +21,7 @@ interface PageHeaderProps {
 /**
  * The route header.
  *
- * Two lines in 64px: where you are ("관리 › 인사이트") over what this page is
+ * Two lines in 64px: where you are ("관리 › 운영") over what this page is
  * for. The group comes from the shared menu table, so the header and the
  * sidebar can never disagree about where a page lives. It is the top of the
  * inset content panel, so it carries no fill of its own.

@@ -1193,18 +1193,8 @@ export function PlotCell({ children }: { children: ReactNode }) {
 /**
  * A `PlotCell` band that folds to its heading.
  *
- * The agent drill-down stacks seven bands. Open, they ran to several screens on
- * every click of the leaderboard, and the two metered admin tools — quality
- * scores and failure triage — were the tallest and the least often read. So
- * every band folds, and every one starts folded: the heading row is the index,
- * and the reader opens what they came for.
- *
- * Folded means *unmounted*, not hidden. The quality and triage panels fire their
- * reads on mount, so a hidden-but-mounted panel would still spend three requests
- * per agent click for a section nobody opened; and a recharts surface measured
- * inside a `display: none` box comes back at 0×0 and stays there. The trade is
- * that a band forgets its own state (an opened thread row, a running poll) when
- * it folds — acceptable, because reopening re-reads the same server state.
+ * Folded bands unmount their contents so tables and charts only render when
+ * opened, and chart surfaces can measure a visible container.
  *
  * `summary` is the one figure the folded row still states ("턴 37", "모델 2개"), so
  * a closed band is a fact rather than a blank label. The hint is shown only

@@ -1,7 +1,7 @@
 # web (Next.js 프론트엔드)
 
 agent-platform의 프론트엔드입니다. 채팅 UI와 Registry / Harness / Knowledge /
-Insights / Settings 페이지, 로그인 화면(Cognito 비밀번호 · Microsoft Entra ID)을
+운영 / Settings 페이지, 로그인 화면(Cognito 비밀번호 · Microsoft Entra ID)을
 제공합니다. 전체 구성·아키텍처는 루트 [`README.md`](../README.md) 참고.
 
 - Next.js 16 (App Router, Turbopack), React 19, TypeScript
@@ -31,7 +31,8 @@ yarn dev                     # http://localhost:3000
 | --- | --- |
 | `/` | 채팅. `?threadId=` 로 스레드를 연다. 에이전트 전환 메뉴 맨 위에는 기본 런타임을 가리키는 **기본 에이전트** 레코드(`is_default`)가 고정되고, 모델은 오버라이드 팝오버에서 서버 허용 목록(`/api/config` 의 `allowedModels`) 안에서 고른다 |
 | `/registry`, `/harness`, `/knowledge` | 일반 사용자 메뉴. admin 이 Settings 에서 숨길 수 있다 |
-| `/insights`, `/settings` | admin. Settings 는 `?tab=menus\|rates\|mcp` 세 탭 |
+| `/insights`, `/org` | 관리자 전용 운영 메뉴. 에이전트 현황과 조직 관리 사이를 상단 탭으로 이동 |
+| `/settings` | admin. Settings 는 `?tab=menus\|rates\|mcp` 세 탭 |
 | `/mcp` | `/settings?tab=mcp` 로 리다이렉트(옛 북마크용) |
 | `/auth/callback` | OIDC(Entra ID) 로그인 콜백 |
 | `/client-config`, `/sandbox` | Route Handler. 런타임 샌드박스 출처 조회, MCP Apps 샌드박스 문서(CSP 헤더 포함) |
