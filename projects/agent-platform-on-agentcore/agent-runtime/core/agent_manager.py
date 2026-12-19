@@ -24,6 +24,8 @@ class AgentManager:
         self.session_scope: Optional[str] = None
         self.actor_id: Optional[str] = None
         self.model_id: Optional[str] = None
+        self.region_name: Optional[str] = None
+        self.has_prompt_override = False
         # The pass key the cached runner's gateway connection presents.
         self.pass_key: Optional[str] = None
 
@@ -60,6 +62,8 @@ class AgentManager:
             self.session_scope = session_scope
             self.actor_id = actor_id
             self.model_id = model_id
+            self.region_name = region_name
+            self.has_prompt_override = bool(system_prompt)
             self.pass_key = pass_key
             self.logger.info(f"Agent module '{agent_module}' initialized successfully")
             return True
@@ -122,8 +126,8 @@ class AgentManager:
     ) -> bool:
         """Ensure the runner is initialized; reinitialize if a system_prompt is given."""
         # A per-request system_prompt override forces a rebuild.
-        if self.is_initialized() and system_prompt:
-            self.logger.info("System prompt provided, reinitializing agent...")
+        if self.is_initialized() and (system_prompt or self.has_prompt_override):
+            self.logger.info("Reinitializing agent with this turn's system prompt")
             self.runner = None
 
         # MCP tools are bound to the connection they were listed from, and that
@@ -152,10 +156,8 @@ class AgentManager:
         # The runner is built around one Bedrock model. A warm container serving
         # a basic-chat turn that picked another model must not answer with the
         # previous turn's model.
-        if self.is_initialized() and model_id != self.model_id:
-            self.logger.info(
-                f"Model changed ({self.model_id} -> {model_id}), reinitializing agent..."
-            )
+        if self.is_initialized() and (model_id != self.model_id or region_name != self.region_name):
+            self.logger.info("Model or region changed, reinitializing agent...")
             self.runner = None
 
         if self.is_initialized():

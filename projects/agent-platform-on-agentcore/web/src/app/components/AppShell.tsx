@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { SWRConfig } from "swr";
 import { usePathname } from "next/navigation";
 import { ChevronsUpDown, LogOut as LogOutIcon } from "lucide-react";
 import { NAV_ENTRIES } from "@/lib/navigation";
@@ -320,7 +321,11 @@ function ShellGate({ children }: { children: ReactNode }) {
     return <LoginScreen />;
   }
 
-  return <AuthenticatedShell>{children}</AuthenticatedShell>;
+  return (
+    <SWRConfig key={JSON.stringify([user.provider, user.sub ?? user.username])} value={{ provider: () => new Map() }}>
+      <AuthenticatedShell>{children}</AuthenticatedShell>
+    </SWRConfig>
+  );
 }
 
 export function AppShell({ children }: { children: ReactNode }) {

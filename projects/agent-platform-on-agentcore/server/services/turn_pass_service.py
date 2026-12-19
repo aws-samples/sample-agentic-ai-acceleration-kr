@@ -110,7 +110,7 @@ class TurnPassService:
     def pass_key(self, session_id: str) -> str:
         """The session's key: made on first use, the same on every later turn."""
         now = int(self._clock())
-        return self.repository.session_key(session_id, secrets.token_urlsafe(32), now + KEY_TTL_SECONDS)
+        return self.repository.session_key(session_id, secrets.token_urlsafe(32), now, now + KEY_TTL_SECONDS)
 
     # --- what the person may reach ---------------------------------------------
 
@@ -145,6 +145,11 @@ class TurnPassService:
 
     # --- one turn ---------------------------------------------------------------
 
+    @staticmethod
+    def _expires_at(user: AuthUser, now: int) -> int:
+        expiry = now + PASS_TTL_SECONDS
+        return min(expiry, user.token_expires_at) if user.token_expires_at is not None else expiry
+
     def issue(self, *, session_id: str, user: AuthUser, agent: Dict[str, str], principal_role: str,
               attached_gateway_ids: Iterable[str], thread_id: str, turn_id: str,
               pass_key: Optional[str] = None) -> str:
@@ -161,6 +166,9 @@ class TurnPassService:
                                else secrets.token_urlsafe(32))
             gateways, denied, grants = self.rights(user, attached_gateway_ids, include_platform=agent.get("kind") != "server")
             now = int(self._clock())
+            expires_at = self._expires_at(user, now)
+            if expires_at <= now:
+                raise PassUnavailable("The credential has expired")
             item = {
                 "pk": _pass_pk(session_id), "sk": "PASS",
                 "sub": user.sub, "idp": user.provider or "cognito",
@@ -170,7 +178,7 @@ class TurnPassService:
                 "agent": dict(agent),
                 "gateways": gateways, "denied_tools": denied, "tool_grants": grants,
                 "thread_id": thread_id, "turn_id": turn_id,
-                "issued_at": now, "expires_at": now + PASS_TTL_SECONDS,
+                "issued_at": now, "expires_at": expires_at,
             }
             if not self.repository.issue_if_idle(item):
                 raise PassUnavailable("The session already has a live turn pass")
@@ -192,13 +200,17 @@ class TurnPassService:
         if live is None:
             return False
         user, attached = live
+        if user.token_expires_at is not None and user.token_expires_at <= self._clock():
+            self.revoke(session_id, turn_id)
+            return False
         try:
             if self.revocations and self.revocations.revoked(user.sub, user.token_issued_at, fail_closed=True):
                 self.revoke(session_id, turn_id)
                 return False
             gateways, denied, grants = self.rights(user, attached)
-            return self.repository.renew_if(session_id, turn_id, int(self._clock()) + PASS_TTL_SECONDS,
-                                            gateways, denied, grants)
+            now = int(self._clock())
+            return self.repository.renew_if(session_id, turn_id, now, self._expires_at(user, now),
+                                           gateways, denied, grants)
         except Exception as exc:
             logger.warning("Could not renew the pass of session %s: %s", session_id, exc)
             return True

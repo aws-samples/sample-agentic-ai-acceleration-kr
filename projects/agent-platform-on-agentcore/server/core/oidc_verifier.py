@@ -42,6 +42,7 @@ class OIDCVerifier:
         jwks_cache_ttl_seconds: int = 3600,
         http_timeout_seconds: float = 5.0,
         discovery_url_override: Optional[str] = None,
+        client_id: Optional[str] = None,
     ) -> None:
         if not issuer_url:
             raise ValueError("issuer_url required")
@@ -57,9 +58,10 @@ class OIDCVerifier:
         self._issuer_url = issuer_url.rstrip("/")
         self._accepted_issuers = (self._issuer_url, self._issuer_url + "/")
         self._discovery_base = (discovery_url_override or issuer_url).rstrip("/")
-        # An empty audience skips the `aud` check. Entra id_tokens always carry
-        # the client id, so deployments fill it.
-        self._audience = audience or None
+        if not audience:
+            raise OIDCConfigError("OIDC audience or client ID is required")
+        self._audience = audience
+        self._client_id = client_id or audience
         self._jwks_ttl = jwks_cache_ttl_seconds
         self._http_timeout = http_timeout_seconds
 
@@ -79,11 +81,14 @@ class OIDCVerifier:
         except Exception as exc:  # noqa: BLE001 - network/parse failures are all config errors
             raise OIDCConfigError(f"OIDC discovery failed: {exc}") from exc
 
+        if not isinstance(data, dict):
+            raise OIDCConfigError("Invalid OIDC discovery document")
         jwks_uri = data.get("jwks_uri")
-        if not jwks_uri:
+        if not isinstance(jwks_uri, str) or not jwks_uri:
             raise OIDCConfigError("OIDC discovery response missing jwks_uri")
 
-        disc_issuer = (data.get("issuer") or "").rstrip("/")
+        issuer = data.get("issuer")
+        disc_issuer = issuer.rstrip("/") if isinstance(issuer, str) else ""
         if disc_issuer != self._issuer_url:
             raise OIDCConfigError(
                 f"OIDC issuer mismatch: configured={self._issuer_url} discovered={disc_issuer}"
@@ -120,6 +125,8 @@ class OIDCVerifier:
 
         try:
             signing_key = client.get_signing_key_from_jwt(token)
+        except jwt.PyJWKClientConnectionError as exc:
+            raise OIDCConfigError("OIDC signing keys unavailable") from exc
         except jwt.PyJWTError as exc:
             # Includes an unknown kid — treated as the token's fault (401).
             raise OIDCVerifyError(f"no signing key: {exc}") from exc
@@ -135,8 +142,8 @@ class OIDCVerifier:
                     "verify_signature": True,
                     "verify_exp": True,
                     "verify_iss": True,
-                    "verify_aud": self._audience is not None,
-                    "require": ["exp"],
+                    "verify_aud": True,
+                    "require": ["exp", "aud"],
                 },
             )
         except jwt.PyJWTError as exc:
@@ -144,17 +151,22 @@ class OIDCVerifier:
 
         if not claims.get("sub"):
             raise OIDCVerifyError("missing 'sub' claim")
+        audiences = claims["aud"]
+        if "azp" in claims or (isinstance(audiences, list) and len(audiences) > 1):
+            if claims.get("azp") != self._client_id:
+                raise OIDCVerifyError("ID token does not identify this client as its authorized party")
         return claims
 
 
 # ── per-issuer verifier registry ─────────────────────────────────────────────
-_registry: Dict[str, OIDCVerifier] = {}
+_registry: Dict[Tuple[str, str, str], OIDCVerifier] = {}
 _registry_lock = Lock()
 
 
 def _verifier_for(provider) -> OIDCVerifier:
-    """One cached verifier per provider issuer (core.config.OIDCProvider)."""
-    key = provider.issuer
+    """Cache verifiers with their issuer, audience and authorized party."""
+    audience = provider.audience or provider.client_id
+    key = (provider.issuer, audience, provider.client_id)
     existing = _registry.get(key)
     if existing is not None:
         return existing
@@ -166,7 +178,8 @@ def _verifier_for(provider) -> OIDCVerifier:
 
         verifier = OIDCVerifier(
             issuer_url=provider.issuer_url,
-            audience=provider.audience,
+            audience=audience,
+            client_id=provider.client_id,
             jwks_cache_ttl_seconds=config.OIDC_JWKS_CACHE_TTL_SECONDS,
             discovery_url_override=config.OIDC_DISCOVERY_URL_OVERRIDE or None,
         )
@@ -174,10 +187,8 @@ def _verifier_for(provider) -> OIDCVerifier:
         return verifier
 
 
-def unverified_issuer(token: str) -> str:
-    """The `iss` claim read without verifying the signature — only ever used to
-    pick which verifier to run. Nothing is trusted until that verifier has
-    checked signature, iss, aud and exp."""
+def _routing_claims(token: str) -> dict:
+    """Untrusted hints for selecting a verifier from the configured providers."""
     if not token or token.count(".") != 2:
         raise OIDCVerifyError("malformed token")
     try:
@@ -187,7 +198,14 @@ def unverified_issuer(token: str) -> str:
         )
     except jwt.PyJWTError as exc:
         raise OIDCVerifyError(f"malformed token: {exc}") from exc
-    return (payload.get("iss") or "").rstrip("/")
+    issuer = payload.get("iss")
+    if not isinstance(issuer, str) or not issuer:
+        raise OIDCVerifyError("missing or invalid issuer")
+    return payload
+
+
+def unverified_issuer(token: str) -> str:
+    return _routing_claims(token)["iss"].rstrip("/")
 
 
 def verify_any(token: str, providers: List) -> Tuple[dict, object]:
@@ -197,10 +215,18 @@ def verify_any(token: str, providers: List) -> Tuple[dict, object]:
     expiry and audience failures. Discovery/JWKS outages propagate as
     OIDCConfigError (503).
     """
-    iss = unverified_issuer(token)
-    provider = next((p for p in providers if p.issuer == iss), None)
-    if provider is None:
-        raise OIDCVerifyError(f"unknown issuer: {iss or '(none)'}")
+    hints = _routing_claims(token)
+    matches = [p for p in providers if p.issuer == hints["iss"].rstrip("/")]
+    if len(matches) > 1:
+        aud = hints.get("aud")
+        audiences = aud if isinstance(aud, list) else [aud]
+        matches = [
+            p for p in matches if (p.audience or p.client_id) in audiences
+            and ("azp" not in hints or hints["azp"] == (p.client_id or p.audience))
+        ]
+    if len(matches) != 1:
+        raise OIDCVerifyError("No unique OIDC provider for token issuer and client")
+    provider = matches[0]
     claims = _verifier_for(provider).verify(token)
     return claims, provider
 

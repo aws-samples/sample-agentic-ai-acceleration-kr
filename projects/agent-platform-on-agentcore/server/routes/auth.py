@@ -6,7 +6,7 @@ User authentication routes: Cognito password login and OIDC (Entra ID) session.
   button per OIDC provider (core/config.OIDC_PROVIDERS). Public, no secrets —
   the OIDC flow is PKCE in the browser, so there is no client secret anywhere.
 - `POST /login`, `POST /refresh` are the Cognito password flow
-  (USER_PASSWORD_AUTH / REFRESH_TOKEN_AUTH). The id_token carries
+  (USER_PASSWORD_AUTH / GetTokensFromRefreshToken). The id_token carries
   cognito:groups for the UI's role; the access token authorises API calls.
 - `POST /session` is called once after an OIDC login with the id_token as
   bearer. core/auth.py has already verified it and resolved the role; this
@@ -244,51 +244,34 @@ def login(request: LoginRequest):
 
 @router.post("/refresh", response_model=AuthResponse)
 def refresh(request: RefreshRequest):
-    """Refresh tokens with Cognito REFRESH_TOKEN_AUTH.
-
-    Cognito does not return a new refresh_token here; the client keeps the
-    existing one.
-    """
+    """Refresh the session with the app client that issued the token."""
     client_id, region, client_secret = _get_cognito_config()
 
     if not client_id:
-        return AuthResponse(
-            success=False,
-            error="서버에 COGNITO_USER_POOL_CLIENT_ID 환경변수가 설정되어 있지 않습니다.",
-        )
+        raise HTTPException(status_code=503, detail="Cognito 앱 클라이언트가 설정되지 않았습니다.")
 
     try:
         client = _cognito(region)
 
-        auth_params = {"REFRESH_TOKEN": request.refresh_token}
-        # For a client with a secret, REFRESH_TOKEN_AUTH still needs SECRET_HASH,
-        # computed from the app client id (username part is unused for refresh).
+        params = {"ClientId": client_id, "RefreshToken": request.refresh_token}
         if client_secret:
-            message = client_id
-            dig = hmac.new(
-                client_secret.encode("utf-8"),
-                message.encode("utf-8"),
-                hashlib.sha256,
-            ).digest()
-            auth_params["SECRET_HASH"] = base64.b64encode(dig).decode()
-
-        response = client.initiate_auth(
-            ClientId=client_id,
-            AuthFlow="REFRESH_TOKEN_AUTH",
-            AuthParameters=auth_params,
-        )
-
+            params["ClientSecret"] = client_secret
+        response = client.get_tokens_from_refresh_token(**params)
         result = response["AuthenticationResult"]
         return AuthResponse(
             success=True,
             access_token=result.get("AccessToken"),
             id_token=result.get("IdToken"),
+            refresh_token=result.get("RefreshToken"),
             expires_in=result.get("ExpiresIn"),
         )
     except Exception as exc:  # noqa: BLE001
         _raise_if_transient(exc)
-        logger.error(f"Token refresh failed: {exc}")
-        return AuthResponse(success=False, error="세션이 만료되었습니다. 다시 로그인해주세요.")
+        code = (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code")
+        if code in {"NotAuthorizedException", "RefreshTokenReuseException", "UserNotFoundException"}:
+            return AuthResponse(success=False, error="세션이 만료되었습니다. 다시 로그인해주세요.")
+        logger.error("Cognito refresh unavailable (%s)", code or type(exc).__name__)
+        raise HTTPException(status_code=503, detail="인증 서비스를 일시적으로 사용할 수 없습니다.") from exc
 
 
 class LogoutRequest(BaseModel):

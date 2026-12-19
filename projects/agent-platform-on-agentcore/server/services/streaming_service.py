@@ -1282,8 +1282,6 @@ class StreamingService:
                 raise PassUnavailable(PASS_UNAVAILABLE_MESSAGE)
             return None
         session_id = AgentCoreClient._session_id(thread_id)
-        # Ledger turn IDs may repeat on retries. Each running pass needs its own owner.
-        turn = f"{turn_id or thread_id}:{uuid.uuid4().hex}"
         record_id = config.get("registry_record_id") or ""
 
         def issue() -> str:
@@ -1299,9 +1297,9 @@ class StreamingService:
                 # one role every runtime agent runs as.
                 role, attached = IDENTITY_GATE_RUNTIME_ROLE, []
             return service.issue(session_id=session_id, user=caller, agent=agent, principal_role=role,
-                                 attached_gateway_ids=attached, thread_id=thread_id, turn_id=turn)
+                                 attached_gateway_ids=attached, thread_id=thread_id, turn_id=turn_id)
 
-        return _PassWatch(service, session_id=session_id, turn_id=turn, issue=issue,
+        return _PassWatch(service, session_id=session_id, turn_id=turn_id, issue=issue,
                           on_blocked=lambda: self.run_broker.cancel(thread_id))
 
     def _set_status_quietly(self, thread_id: str, status: ThreadStatusEnum) -> None:
@@ -1614,12 +1612,10 @@ class StreamingService:
             # blocked messaging (no assessment). Input redaction is the common path.
             turn_guardrail_stage: str = "input"
 
-            # The turn's identity for the ledger. The human message id names the
-            # request, so every flush of this request presents the same turn id
-            # and the ledger counts it once. Resolved (with the model) once the
-            # request's config is known, below.
+            # Every flush of this execution shares a ledger row. A new model
+            # invocation spends again even if the client reuses its message ID.
             turn_started_at = datetime.utcnow().isoformat() + "Z"
-            turn_id = ""
+            turn_id = f"{thread_id}:{reservation.run_id or uuid.uuid4().hex}"
             turn_model_id: Optional[str] = None
             long_threshold: Optional[int] = None
 
@@ -1692,13 +1688,6 @@ class StreamingService:
                 # model is read *now*, from the ARN this request names, because
                 # pricing at read time re-priced history at whatever the agent runs
                 # today. A lookup failure leaves the turn recorded but unpriced.
-                human_message_id = None
-                if request.values and isinstance(request.values.get("messages"), list):
-                    for msg in reversed(request.values["messages"]):
-                        if isinstance(msg, dict) and msg.get("type") == "human":
-                            human_message_id = msg.get("id")
-                            break
-                turn_id = f"{thread_id}:{human_message_id or uuid.uuid4()}"
                 # A thread-level override (`config.model_id`) is what InvokeHarness
                 # actually runs — the harness client sends it as-is — so it is what
                 # the turn is priced at. Only without one is the agent's default read.
@@ -2100,7 +2089,7 @@ class StreamingService:
                                     current_tool_uses[last_tool_use_id]["input"] += tool_input
                                     logger.debug(f"Updated tool use input for {last_tool_use_id} (no current ID set, using last tool)")
                                 else:
-                                    logger.warning(f"Received tool use delta but no tool uses tracked: {tool_input[:50]}")
+                                    logger.warning("Received tool use delta without a tracked tool call")
                         
                         # Handle reasoning content
                         if isinstance(reasoning_content, dict):

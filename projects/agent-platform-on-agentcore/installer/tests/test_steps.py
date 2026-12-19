@@ -15,6 +15,7 @@ wrong:
 """
 import os
 import re
+import shlex
 import sys
 
 import pytest
@@ -217,6 +218,17 @@ def test_bootstrap_initialises_before_it_applies():
     assert init < apply
     assert "&&" in shown, "apply must not run if init failed"
     assert shown.count("-chdir=") == 2
+
+
+def test_bootstrap_preserves_paths_and_settings_as_single_arguments(tmp_path, monkeypatch):
+    stack = tmp_path / "my checkout" / "infra" / "envs" / "standalone"
+    monkeypatch.setattr(envmod.Env, "tf_dir", property(lambda _: stack))
+    monkeypatch.setattr(stepsmod, "resolve_project", lambda _: ("example project", ""))
+    script = stepsmod._bootstrap_command(FULL).argv[2]
+    init, apply = script.split(" && ")
+    chdir = "-chdir=" + str(stack.parents[1] / "bootstrap")
+    assert shlex.split(init) == ["terraform", chdir, "init", "-input=false"]
+    assert shlex.split(apply) == ["terraform", chdir, "apply", "-auto-approve", "-var", "project=example project"]
 
 
 

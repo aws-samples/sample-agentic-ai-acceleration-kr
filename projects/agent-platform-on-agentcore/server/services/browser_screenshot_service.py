@@ -19,16 +19,18 @@ that needs its images to outlive the week wants an artifact, not a screenshot.
 
 Nothing here takes a key from the caller. The route addresses a screenshot by
 (thread_id, tool_call_id) and the key is looked up in that thread's own stored
-messages, so thread ownership is the whole authorisation story — a screenshot
-cannot be pulled out of a thread the caller may not open. That matters more than
-it looks: the key embeds the gateway session label, which is derived from the
-caller's identity, and those labels are short enough to guess.
+messages. The route verifies ownership and checks the capture's S3 prefix against
+that thread's runtime session. Legacy captures without a conversation scope can
+still be opened through their original signed URL until it expires.
 """
+import hashlib
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 from core.config import AWS_REGION, BROWSER_SCREENSHOT_BUCKET, BROWSER_SCREENSHOT_TOOLS
 
@@ -50,6 +52,10 @@ class ScreenshotsNotConfigured(Exception):
 
 class ScreenshotNotFound(Exception):
     """Raised when a thread holds no such screenshot, or its object has gone."""
+
+
+class ScreenshotUnavailable(Exception):
+    """The configured storage could not complete the read."""
 
 
 def screenshot_key(result: Any) -> Optional[str]:
@@ -132,6 +138,21 @@ def find_screenshot_key(
     return None
 
 
+def _belongs_to_session(key: str, session_id: str) -> bool:
+    """Check the capture's gateway-assigned scope, including older UUID threads."""
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    if re.fullmatch(rf"screenshots/by-session/{digest}/[0-9a-f]{{32}}\.png", key):
+        return True
+    # Older scoped captures embed the first 24 characters of the thread UUID
+    # and the first 8 of its digest in the gateway label. An unscoped label
+    # carries no conversation identity and is usable only via its signed URL.
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", session_id):
+        return False
+    return bool(re.fullmatch(
+        rf"screenshots/[A-Za-z0-9_-]+-{session_id[:24]}-{digest[:8]}/[0-9]+\.png", key
+    ))
+
+
 class BrowserScreenshotService:
     def __init__(self, bucket: Optional[str] = None, region: Optional[str] = None):
         self.bucket = bucket if bucket is not None else BROWSER_SCREENSHOT_BUCKET
@@ -159,7 +180,7 @@ class BrowserScreenshotService:
     def enabled(self) -> bool:
         return bool(self.buckets)
 
-    def fetch(self, messages: List[Dict[str, Any]], tool_call_id: str) -> bytes:
+    def fetch(self, messages: List[Dict[str, Any]], tool_call_id: str, session_id: str) -> bytes:
         """The PNG one tool call captured, read out of the screenshot bucket."""
         if not self.enabled:
             raise ScreenshotsNotConfigured(
@@ -169,17 +190,26 @@ class BrowserScreenshotService:
             )
 
         key = find_screenshot_key(messages, tool_call_id)
-        if not key:
+        if not key or not _belongs_to_session(key, session_id):
             raise ScreenshotNotFound(
                 f"No browser screenshot stored for tool call {tool_call_id}"
             )
 
+        unavailable = False
         for bucket in self.buckets:
             try:
                 return self.s3.get_object(Bucket=bucket, Key=key)["Body"].read()
-            except Exception as exc:
-                # Lifecycle rules and manual cleanups both reach these objects,
-                # and with several buckets all but one are expected to miss.
-                logger.warning("Screenshot %s unreadable in %s: %s", key, bucket, exc)
+            except ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code")
+                # The reader has GetObject only. S3 may return AccessDenied
+                # for a missing key when the role has no ListBucket grant.
+                if code in {"NoSuchKey", "NotFound", "404", "AccessDenied", "403"}:
+                    continue
+                logger.warning("Screenshot bucket %s returned %s", bucket, code)
+            except BotoCoreError as exc:
+                logger.warning("Screenshot read in %s failed (%s)", bucket, type(exc).__name__)
+            unavailable = True
 
-        raise ScreenshotNotFound(f"Screenshot {key} is no longer available")
+        if unavailable:
+            raise ScreenshotUnavailable("스크린샷 저장소를 일시적으로 읽을 수 없습니다.")
+        raise ScreenshotNotFound("Screenshot is no longer available")

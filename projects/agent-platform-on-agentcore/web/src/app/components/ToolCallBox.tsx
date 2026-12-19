@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useState, useMemo, useCallback, useEffect } from "react";
+import useSWR from "swr";
 import { ChevronDown, ChevronUp, Terminal, Copy, Check, Type, CircleExclamationPoint, LoaderCircle, CircleCheckBig, CircleStop, Braces, FileBraces, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ToolCall } from "@/app/types/types";
 import { cn, copyText } from "@/lib/utils";
-import { parseBrowserScreenshot } from "@/hooks/browserScreenshot.mjs";
-import { fetchBrowserScreenshot } from "@/lib/browserScreenshots";
+import { parseBrowserScreenshot, screenshotUrl } from "@/hooks/browserScreenshot.mjs";
+import { fetchBrowserScreenshot, getScreenshotSettings } from "@/lib/browserScreenshots";
 import { JsonTree } from "@/app/components/JsonTree";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { looksLikeMarkdown, resultView } from "@/lib/mcp-tools";
@@ -45,17 +46,17 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     const [copied, setCopied] = useState(false);
     /* The presigned URL is tried first and this switches to the fetched copy
        when it fails — see the img below. */
-    const [screenshotFellBack, setScreenshotFellBack] = useState(false);
+    const [failedUrl, setFailedUrl] = useState<string | null>(null);
     /* Object URL for a screenshot re-fetched through the platform's own route. */
-    const [refetched, setRefetched] = useState<string | null>(null);
+    const [refetched, setRefetched] = useState<{ key: string; url: string } | null>(null);
 
     const { name, args, result, status } = useMemo(() => {
       const toolName = toolCall.name || "Unknown Tool";
       const toolArgs = toolCall.args || "{}";
       let parsedArgs: Record<string, unknown>;
       try {
-        parsedArgs =
-          typeof toolArgs === "string" ? JSON.parse(toolArgs) : toolArgs;
+        const value = typeof toolArgs === "string" ? JSON.parse(toolArgs) : toolArgs;
+        parsedArgs = value && typeof value === "object" ? value : { raw: value };
       } catch {
         parsedArgs = { raw: toolArgs };
       }
@@ -82,7 +83,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       () =>
         Object.entries(args).map(([key, value]) => {
           const text =
-            typeof value === "string" ? value : JSON.stringify(value, null, 2);
+            typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "";
           const oneLine = text.trim().replace(/\s+/g, " ");
           return {
             key,
@@ -149,10 +150,12 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
      * invisible. The JSON stays below — it says which session and how large —
      * but the image goes on top.
      */
-    const screenshot = useMemo(
+    const candidate = useMemo(
       () => parseBrowserScreenshot(result),
       [result]
     );
+    const { data: settings } = useSWR(candidate ? "/api/config/browser-screenshots" : null, getScreenshotSettings);
+    const screenshot = settings?.tools.includes(name) ? candidate : null;
 
     /*
      * The presigned URL first: it works the instant the call lands, including
@@ -165,15 +168,12 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
      * fetchBrowserScreenshot. The bytes are fetched instead and shown as an
      * object URL.
      */
-    const canRefetch = !!(screenshot?.s3Key && threadId);
-    const screenshotSrc = screenshotFellBack
-      ? refetched
-      : screenshot?.url ?? refetched;
-
-    /* A new capture in the same box gets a fresh chance at its own URL. */
-    useEffect(() => {
-      setScreenshotFellBack(false);
-    }, [screenshot?.url, screenshot?.s3Key]);
+    const trustedUrl = screenshotUrl(screenshot?.url, screenshot?.s3Key, settings?.buckets);
+    const liveUrl = trustedUrl !== failedUrl ? trustedUrl : null;
+    const fetchKey = !liveUrl && screenshot?.s3Key && threadId
+      ? JSON.stringify([threadId, toolCall.id, screenshot.s3Key])
+      : null;
+    const screenshotSrc = liveUrl || (fetchKey && refetched?.key === fetchKey ? refetched.url : null);
 
     /*
      * Fetched only once the presigned URL has actually failed, or when there was
@@ -181,10 +181,8 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
      * same PNG. The object URL is revoked on the way out; without that a long
      * thread leaks one screenshot per render.
      */
-    const needsRefetch =
-      canRefetch && !refetched && (screenshotFellBack || !screenshot?.url);
     useEffect(() => {
-      if (!needsRefetch || !threadId) return;
+      if (!fetchKey || !threadId) return;
       let objectUrl: string | null = null;
       let cancelled = false;
 
@@ -195,14 +193,14 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
           return;
         }
         objectUrl = url;
-        setRefetched(url);
+        setRefetched({ key: fetchKey, url });
       });
 
       return () => {
         cancelled = true;
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       };
-    }, [needsRefetch, threadId, toolCall.id]);
+    }, [fetchKey, threadId, toolCall.id]);
 
     /* A one-line result like `1048576` is shown outright; anything longer
        collapses behind a row previewing its first line. */
@@ -335,6 +333,11 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
 
         {isExpanded && hasContent && (
           <div className="space-y-3 border-t border-border p-2.5">
+            {!screenshotSrc && screenshot?.url && !trustedUrl && (
+              <a href={screenshot.url} target="_blank" rel="noreferrer" className="underline">
+                S3 스크린샷 열기
+              </a>
+            )}
             {screenshotSrc && (
               <div>
                 <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
@@ -350,7 +353,8 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
                   src={screenshotSrc}
                   alt="브라우저 세션 화면"
                   className="w-full rounded-sm border border-border"
-                  onError={() => setScreenshotFellBack(true)}
+                  referrerPolicy="no-referrer"
+                  onError={() => { if (liveUrl) setFailedUrl(liveUrl); }}
                 />
               </div>
             )}

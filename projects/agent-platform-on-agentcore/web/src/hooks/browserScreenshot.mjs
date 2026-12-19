@@ -20,6 +20,33 @@
 const SCREENSHOT_PREFIX = "screenshots/";
 
 /**
+ * @param {unknown} value
+ * @param {string | null | undefined} key
+ * @param {string[]} [buckets] restrict automatic loads to the deployment
+ * @returns {string | null}
+ */
+export function screenshotUrl(value, key, buckets) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    // boto3 uses virtual-hosted and path-style endpoints (including dotted buckets).
+    const host = /^(?:([a-z0-9.-]+)\.)?s3(?:\.dualstack)?(?:[.-][a-z]{2}(?:-[a-z0-9]+)+-\d+)?\.amazonaws\.com(?:\.cn)?$/.exec(url.hostname);
+    if (!host) return null;
+    if (!url.searchParams.get("X-Amz-Signature") && !url.searchParams.get("Signature")) return null;
+    const path = decodeURIComponent(url.pathname.slice(1));
+    const bucket = host[1] || path.split("/", 1)[0];
+    if (buckets && !buckets.includes(bucket)) return null;
+    const objectKey = host[1] ? path : path.slice(path.indexOf("/") + 1);
+    if (!objectKey.startsWith(SCREENSHOT_PREFIX) || !objectKey.endsWith(".png") || objectKey.includes("..")) return null;
+    if (key && objectKey !== key) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The screenshot a tool result describes, or null if it does not describe one.
  *
  * Returns both references because they fail in opposite ways. `url` is presigned
@@ -70,8 +97,7 @@ export function parseBrowserScreenshot(result) {
   if (parsed.error) return null;
 
   const key = typeof parsed.s3_key === "string" ? parsed.s3_key : null;
-  const url = typeof parsed.url === "string" ? parsed.url : null;
-  if (!url && !key) return null;
+  const url = screenshotUrl(parsed.url, key);
 
   // The prefix is the contract with the server route, which refuses anything
   // else. Checking it here too keeps the two from disagreeing about what is

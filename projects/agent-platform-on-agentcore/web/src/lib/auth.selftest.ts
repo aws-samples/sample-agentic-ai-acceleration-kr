@@ -1,0 +1,78 @@
+/** Session transitions across asynchronous refresh and HTTP responses (run with tsx). */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { clearTokens, loadTokens, refreshSession, saveTokens } from "./auth";
+import { authedFetch } from "./http";
+import { refreshTokens } from "./oidc";
+
+const items = new Map<string, string>();
+Object.defineProperty(globalThis, "window", { value: { location: { origin: "https://console.example" } } });
+Object.defineProperty(globalThis, "localStorage", { value: {
+  getItem: (key: string) => items.get(key) ?? null,
+  setItem: (key: string, value: string) => items.set(key, value),
+  removeItem: (key: string) => items.delete(key),
+} });
+function login(name: string) {
+  return saveTokens({ accessToken: name, idToken: name, refreshToken: name, expiresAt: Date.now() + 3600000 });
+}
+function pendingResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+const rotated = () => Response.json({ success: true, id_token: "new-id", access_token: "new-access", refresh_token: "rotated" });
+
+test("a late refresh neither restores a logout nor clears a replacement login", async () => {
+  for (const signOut of [true, false]) {
+    const original = login("alice");
+    const response = pendingResponse();
+    globalThis.fetch = () => response.promise;
+    const pending = refreshSession(original);
+    if (signOut) clearTokens(); else login("bob");
+    response.resolve(signOut ? rotated() : new Response(null, { status: 401 }));
+    assert.equal(await pending, null);
+    assert.equal(loadTokens()?.idToken, signOut ? undefined : "bob");
+  }
+});
+
+test("concurrent and late 401s share the same rotation; 503 preserves the credential", async () => {
+  const original = login("alice");
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return rotated(); };
+  const [a, b] = await Promise.all([refreshSession(original), refreshSession(original)]);
+  assert.equal(a?.refreshToken, "rotated");
+  assert.equal(a?.sessionId, original.sessionId);
+  assert.deepEqual(a, b);
+  assert.deepEqual(await refreshSession(original), a);
+  assert.equal(calls, 1);
+  globalThis.fetch = async () => new Response(null, { status: 503 });
+  assert.equal(await refreshSession(), null);
+  assert.deepEqual(loadTokens(), a);
+});
+
+test("a write refused after an account switch is never replayed as the next user", async () => {
+  login("alice");
+  const response = pendingResponse();
+  const sent: (string | null)[] = [];
+  globalThis.fetch = (_, init) => {
+    sent.push(new Headers(init?.headers).get("authorization"));
+    return response.promise;
+  };
+  const pending = authedFetch("/api/test", { method: "POST" });
+  login("bob");
+  response.resolve(new Response(null, { status: 401 }));
+  assert.equal((await pending).status, 401);
+  assert.deepEqual(sent, ["Bearer alice"]);
+});
+
+test("a removed OIDC provider never falls back to another provider", async () => {
+  const requests: string[] = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return Response.json({ providers: [{ kind: "oidc", id: "other", issuer_url: "https://idp.example",
+      client_id: "other-client", redirect_uri: "https://console.example/callback" }] });
+  };
+  await assert.rejects(refreshTokens("test-refresh", "removed"));
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].includes("/api/auth/config"));
+});

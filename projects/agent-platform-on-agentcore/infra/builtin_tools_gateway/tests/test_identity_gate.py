@@ -5,6 +5,7 @@ labeller, so the labeller runs the gate first (infra/modules/identity_gate/lambd
 and only labels a call the gate let through.
 """
 import io
+import hashlib
 import json
 import os
 import sys
@@ -96,6 +97,20 @@ def test_with_the_gate_off_the_interceptor_behaves_as_before(gated, monkeypatch)
     monkeypatch.setattr(handler, "_pass_reader", lambda settings: pytest.fail("the gate must not run"))
     out = handler.lambda_handler(_event(), CONTEXT)
     assert "__session" in out["mcp"]["transformedGatewayRequest"]["body"]["params"]["arguments"]
+
+
+@pytest.mark.parametrize("mode", [None, "enforce"])
+def test_a_screenshot_without_arguments_gets_the_harness_session_scope(gated, mode):
+    gated(mode, _row(agent={"kind": "harness", "id": "h1"}))
+    event = _event(tool="builtin-tools___browser_screenshot")
+    request = event["mcp"]["gatewayRequest"]
+    del request["headers"]["X-Agent-Session-Scope"]
+    request["headers"]["baggage"] = "harness.id=h1,session.id=conversation"
+    del request["body"]["params"]["arguments"]
+    out = handler.lambda_handler(event, CONTEXT)
+    args = out["mcp"]["transformedGatewayRequest"]["body"]["params"]["arguments"]
+    assert args["__capture_scope"] == hashlib.sha256(b"conversation").hexdigest()
+    assert "conversation" in args["__session"]
 
 
 def test_a_gate_that_cannot_start_refuses_under_enforce_and_passes_under_log_only(gated, monkeypatch):

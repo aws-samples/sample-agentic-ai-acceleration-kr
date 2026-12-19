@@ -78,6 +78,7 @@ def _entra_token(**claims) -> str:
 def _reset(monkeypatch):
     """Each test picks its own configuration; never inherit the process env."""
     monkeypatch.setattr(config, "COGNITO_USER_POOL_ID", POOL, raising=False)
+    monkeypatch.setattr(config, "COGNITO_USER_POOL_CLIENT_ID", "test-client")
     monkeypatch.setattr(config, "COGNITO_REGION", "us-east-1", raising=False)
     monkeypatch.setattr(config, "AUTH_ENFORCED", True, raising=False)
     monkeypatch.setattr(config, "OIDC_PROVIDERS", [], raising=False)
@@ -91,7 +92,7 @@ def _stub_cognito(monkeypatch, claims):
     def fake_decode(token: str):
         if jwt.decode(token, options={"verify_signature": False}).get("bad") == "signature":
             raise auth.TokenInvalid("signature verification failed")
-        return claims
+        return {"client_id": "test-client", "exp": int(time.time()) + 3600, **claims}
 
     monkeypatch.setattr(auth, "_decode_token", fake_decode)
 
@@ -100,7 +101,7 @@ def _stub_oidc(monkeypatch, claims=None, error=None, provider=ENTRA):
     def fake(token, providers):
         if error is not None:
             raise error
-        return claims, provider
+        return {"exp": int(time.time()) + 3600, **claims}, provider
 
     monkeypatch.setattr(ov, "verify_any", fake)
 
@@ -142,6 +143,14 @@ def test_an_id_token_is_rejected(monkeypatch):
     })
     res = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
     assert res.status_code == 401
+
+
+def test_cognito_requires_a_configured_and_matching_app_client(monkeypatch):
+    _stub_cognito(monkeypatch, {"token_use": "access", "sub": "alice", "client_id": "another-client"})
+    headers = {"Authorization": f"Bearer {_cognito_token()}"}
+    assert _app().get("/who", headers=headers).status_code == 401
+    monkeypatch.setattr(config, "COGNITO_USER_POOL_CLIENT_ID", "")
+    assert _app().get("/who", headers=headers).status_code == 503
 
 
 def test_bad_signature_is_401(monkeypatch):
@@ -403,3 +412,12 @@ def test_the_cognito_path_still_refuses_a_blocked_token(monkeypatch):
                                 "cognito:groups": [], "iat": 999, "exp": int(time.time()) + 3600})
     res = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
     assert res.status_code == 401 and res.json()["detail"] == "다시 로그인해 주세요."
+
+
+def test_cognito_signing_key_outage_is_retryable(monkeypatch):
+    class UnavailableKeys:
+        def get_signing_key_from_jwt(self, token):
+            raise jwt.PyJWKClientConnectionError("test outage")
+    monkeypatch.setattr(auth, "_jwks", lambda: UnavailableKeys())
+    response = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
+    assert response.status_code == 503

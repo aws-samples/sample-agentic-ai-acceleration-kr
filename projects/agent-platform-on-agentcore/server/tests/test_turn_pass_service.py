@@ -49,9 +49,11 @@ class FakePassRepository:
         self.rows[key] = dict(item)
         return True
 
-    def session_key(self, session_id, candidate, expires_at):
+    def session_key(self, session_id, candidate, now, expires_at):
         pk = (f"KEY#{session_id}", "KEY")
-        row = self.rows.setdefault(pk, {"key": candidate})
+        if pk not in self.rows or self.rows[pk]["expires_at"] <= now:
+            self.rows[pk] = {"key": candidate}
+        row = self.rows[pk]
         row["expires_at"] = expires_at
         return row["key"]
 
@@ -63,10 +65,10 @@ class FakePassRepository:
         del self.rows[(pk, sk)]
         return True
 
-    def renew_if(self, session_id, turn_id, expires_at, gateways, denied_tools, tool_grants):
+    def renew_if(self, session_id, turn_id, now, expires_at, gateways, denied_tools, tool_grants):
         self._maybe_fail("renew_if")
         row = self.rows.get((f"PASS#{session_id}", "PASS"))
-        if not row or row["turn_id"] != turn_id:
+        if not row or row["turn_id"] != turn_id or row["expires_at"] <= now:
             return False
         row.update(expires_at=expires_at, gateways=gateways, denied_tools=denied_tools, tool_grants=tool_grants)
         return True
@@ -197,6 +199,23 @@ def test_a_failed_write_is_PassUnavailable():
         issue(service(repo))
 
 
+def test_a_concurrent_key_rotation_uses_the_winning_key():
+    from unittest.mock import Mock
+    from botocore.exceptions import ClientError
+    from repositories.pass_repository import PassRepository
+
+    repo = object.__new__(PassRepository)
+    repo.table = Mock()
+    conflict = ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+    repo.table.update_item.side_effect = [conflict, {"Attributes": {"key": "winning-key"}}]
+    repo.table.put_item.side_effect = conflict
+    assert repo.session_key(SID, "candidate", 120, 180) == "winning-key"
+    for call in repo.table.update_item.call_args_list:
+        assert "expires_at > :now" in call.kwargs["ConditionExpression"]
+        assert call.kwargs["ExpressionAttributeValues"][":now"] == 120
+    assert "expires_at <= :now" in repo.table.put_item.call_args.kwargs["ConditionExpression"]
+
+
 def test_renewing_extends_the_pass_by_sixty_seconds():
     repo, clock = FakePassRepository(), Clock()
     svc = service(repo, clock=clock, revocations=Revocations())
@@ -214,6 +233,29 @@ def test_renewing_a_blocked_person_removes_the_pass_and_says_so():
     assert svc.renew(SID, "t1") is False
     assert (f"PASS#{SID}", "PASS") not in repo.rows
     assert revocations.asked[-1] == ("u1", DX_USER.token_issued_at, True)
+
+
+def test_pass_deadlines_follow_the_login_credential():
+    repo, clock = FakePassRepository(), Clock()
+    svc = service(repo, clock=clock)
+    user = DX_USER.model_copy(update={"token_expires_at": 1030})
+    issue(svc, user=user)
+    assert repo.rows[(f"PASS#{SID}", "PASS")]["expires_at"] == 1030
+    clock.now = 1020
+    assert svc.renew(SID, "t1")
+    assert repo.rows[(f"PASS#{SID}", "PASS")]["expires_at"] == 1030
+    clock.now = 1030
+    assert not svc.renew(SID, "t1")
+    with pytest.raises(PassUnavailable):
+        issue(svc, user=user)
+
+
+def test_renewal_cannot_revive_a_pass_waiting_for_dynamodb_ttl_deletion():
+    repo, clock = FakePassRepository(), Clock()
+    svc = service(repo, clock=clock)
+    issue(svc)
+    clock.now += PASS_TTL_SECONDS
+    assert not svc.renew(SID, "t1")
 
 
 def test_one_failed_renewal_write_is_not_a_block():

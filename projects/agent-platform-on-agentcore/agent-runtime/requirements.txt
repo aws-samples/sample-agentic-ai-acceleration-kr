@@ -3,6 +3,8 @@
 pip>=26.2
 strands-agents>=1.69.0  # 1.52 fixed a thinking signature leaking into the next block, which the API rejects
 strands-agents-tools>=0.9.0
+# Security floor for Beautiful Soup's selector dependency.
+soupsieve>=4.0
 boto3>=1.44.23
 bedrock-agentcore>=1.30.0
 bedrock-agentcore-starter-toolkit>=0.3.15

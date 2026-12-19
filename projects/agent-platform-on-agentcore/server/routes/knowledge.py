@@ -34,6 +34,7 @@ from models.knowledge import (
     SyncJob,
 )
 from services.knowledge_service import (
+    MAX_UPLOAD_BYTES,
     KnowledgeForbidden,
     KnowledgeNotConfigured,
     KnowledgeNotFound,
@@ -198,7 +199,7 @@ def upload_document(
     user: AuthUser = Depends(current_user),
 ):
     try:
-        body = file.file.read()
+        body = file.file.read(MAX_UPLOAD_BYTES + 1)
         return _service().add_document(
             user,
             kb_key,
