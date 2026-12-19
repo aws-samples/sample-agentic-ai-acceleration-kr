@@ -158,10 +158,6 @@ locals {
   registry_mcp_endpoint = var.enable_agent_registry && var.registry_tool_on_gateway ? module.agent_registry[0].mcp_endpoint : ""
   registry_arn          = var.enable_agent_registry ? module.agent_registry[0].registry_arn : ""
   registry_sync_role    = var.enable_agent_registry ? module.agent_registry[0].sync_role_arn : ""
-  # Workshop mock tools on the Lambda tools target (modules/mcp_gateway drops
-  # them unless demo_tools); the policy wiring must not name them when absent.
-  demo_tool_names = ["approve_expense", "lookup_salary"]
-
   # One list for the gateway policies and the server task: the server writes the
   # platform forbid and narrows personal grants with these same values, so a
   # second copy could drift from what the Cedar permit recognises.
@@ -299,17 +295,13 @@ module "gateway_policies" {
   source = "../../modules/gateway_policies"
   count  = var.enable_gateway_policy ? 1 : 0
   # A policy naming a tool fails validation until the target carries it.
-  depends_on          = [module.mcp_gateway.tools_ready]
-  project             = var.project
-  policy_engine_id    = module.policy_engine[0].engine_id
-  gateway_arn         = module.mcp_gateway.gateway_arn
-  target_name         = "${var.project}-platform-tools"
-  account_id          = data.aws_caller_identity.current.account_id
-  platform_role_names = local.platform_role_names
-  # The mock tools exist on the target only with demo_tools. A policy naming an
-  # action the gateway lacks fails validation, so the platform forbid drops
-  # these names when the mocks are off.
-  team_only_actions    = var.demo_tools ? local.demo_tool_names : []
+  depends_on           = [module.mcp_gateway.tools_ready]
+  project              = var.project
+  policy_engine_id     = module.policy_engine[0].engine_id
+  gateway_arn          = module.mcp_gateway.gateway_arn
+  target_name          = "${var.project}-platform-tools"
+  account_id           = data.aws_caller_identity.current.account_id
+  platform_role_names  = local.platform_role_names
   registry_target_name = local.registry_target_name
   # Workshop demo: the amount cap on approve_expense, by role name. Team roles
   # themselves are the Organization page's (`<project>-harness-<team>`).

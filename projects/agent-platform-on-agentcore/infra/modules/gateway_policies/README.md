@@ -6,8 +6,15 @@ attaches it).
 
 Creates:
 - `<project>_platform_all_tools` — platform roles (agent runtime, default harness, server task role, `extra_platform_role_names`) may call every tool.
-- `<project>_platform_team_only_forbid` — platform roles may not call `team_only_actions` (the workshop mock tools `approve_expense`, `lookup_salary` when `demo_tools`). Forbid wins over the permit above, so these tools are reachable only through a team policy.
 - `<project>_demo_expense_limit` — `approve_expense` for `demo_expense_role_names`, only when `context.input.amount` is below `expense_limit_usd` (workshop demo; matches roles by name).
+
+The forbid that keeps team-only tools away from the platform roles is not
+terraform's either: an admin marks tools team-only on the Organization page and
+the server writes `<project>_platform_restricted` (`sync_platform_forbid`). It
+needs `platform_role_names`, which the server task also gets as
+`PLATFORM_ROLE_NAMES`. The old `team_only_actions` variable and its
+`<project>_platform_team_only_forbid` policy were removed; see DEPLOYMENT.md for
+the order to retire it on a stack that has it.
 
 Team policies are not terraform's. The Organization page (`/org`) creates each
 team's execution role and its Cedar permits at runtime
