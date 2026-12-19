@@ -37,6 +37,7 @@ from core import config as _config
 from services.team_service import TeamService
 from services.gateway_tool_catalog import GatewayToolCatalog
 from services.tool_attribute_service import ToolAttributeService
+from services.tool_grant_service import ToolGrantService
 from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
 from services.directory_service import DirectoryService
@@ -276,6 +277,14 @@ def _fetch_gateway_tools():
 # Gateway tool names (cached) and the admin's per-tool write / team-only marks.
 gateway_tool_catalog = GatewayToolCatalog(fetch=_fetch_gateway_tools)
 tool_attribute_service = ToolAttributeService(team_repository)
+# Personal, time-limited grants of write / team-only tools. Shared and
+# argument-conditioned tools never go through it (their rights come from Cedar).
+tool_grant_service = ToolGrantService(
+    team_repository, gateway_tool_catalog,
+    shared_actions=TEAM_SHARED_ACTIONS,
+    conditioned_actions=_config.TEAM_CONDITIONED_ACTIONS,
+    max_days=_config.TOOL_GRANT_MAX_DAYS,
+)
 # Attached here because streaming_service is built above, before teams exist (module order).
 streaming_service.team_service = team_service
 # Daily cost limits (per person and per team), checked at the start of each

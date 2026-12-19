@@ -25,6 +25,7 @@ from core.dependencies import (
     team_provisioner, team_service, tool_attribute_service, usage_service,
 )
 from mcp_core.app_session import list_tools
+from routes import tool_grants
 from services.mcp_apps_service import gateway_mcp_url
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
 from services.budget_service import MODES as BUDGET_MODES, validate_limit
@@ -747,7 +748,14 @@ def _person_or_404(sub: str):
 
 @router.get("/users/{sub}")
 def get_user(sub: str, user: AuthUser = Depends(require_admin)) -> dict:
-    return _user_detail(_person_or_404(sub))
+    detail = _user_detail(_person_or_404(sub))
+    try:
+        detail["tool_grants"] = [g.model_dump() for g in tool_grants.service().list_for(sub)]
+    except Exception:
+        # Display only: the rest of the sheet is still worth showing.
+        logger.warning("Tool grants of %s unavailable", sub, exc_info=True)
+        detail["tool_grants"] = []
+    return detail
 
 
 def _apps_people_changed(why: str) -> None:
@@ -885,6 +893,10 @@ def delete_user(sub: str, user: AuthUser = Depends(require_admin)) -> None:
         raise HTTPException(status_code=400, detail="자기 자신은 지울 수 없습니다.")
     if person.role == "admin" and _admins_left_without(sub) == 0:
         raise HTTPException(status_code=400, detail="마지막 관리자는 지울 수 없습니다.")
+    # Before the account goes: a failure here must surface, and while the person
+    # still exists the admin can retry. A leftover grant would come back to life
+    # if the same sub ever reappeared. Removing grants never widens rights.
+    tool_grants.service().delete_for(sub)
     try:
         _directory().delete(person)
     except NotCognitoUser as exc:
@@ -1056,3 +1068,73 @@ def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(requi
                     before={"write": bool(before and before.write), "team_only": bool(before and before.team_only)},
                     after={"write": body.write, "team_only": body.team_only})
     return _tools_view()
+
+
+# ── personal tool grants ───────────────────────────────────────────────────
+class ApproveBody(BaseModel):
+    days: int
+    note: str = ""
+
+
+class NoteBody(BaseModel):
+    note: str = ""
+
+
+class DirectGrantBody(BaseModel):
+    reason: str
+    days: int
+
+
+@router.get("/grants")
+def list_grants(status: str = Query(""), user: AuthUser = Depends(require_admin)) -> dict:
+    """Everyone's grants with the person joined in. `pending` counts every
+    request awaiting a decision, whatever `status` filters the list to."""
+    rows = tool_grants.run(lambda: tool_grants.service().list_all())
+    try:
+        live = set(known_gateway_tools())
+    except Exception as exc:
+        logger.warning("Gateway tool listing failed", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"게이트웨이 툴 목록을 읽지 못했습니다: {exc}")
+    try:
+        people = {p.sub: p for p in _directory().list_users()}
+    except Exception:
+        logger.warning("People unavailable for the grant list", exc_info=True)
+        people = {}
+    out = []
+    for g in rows:
+        if status and g.status != status:
+            continue
+        person = people.get(g.sub)
+        out.append({**g.model_dump(), "name": person.name if person else "",
+                    "email": person.email if person else "", "stale": g.tool not in live})
+    return {"grants": out, "pending": sum(1 for g in rows if g.status == "requested")}
+
+
+@router.post("/grants/{sub}/{tool}/approve")
+def approve_grant(sub: str, tool: str, body: ApproveBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().approve(user, sub, tool, body.days, body.note))
+    tool_grants.audit_grant(user, "tool_grant.approve", grant, days=body.days, note=body.note,
+                            expires_at=grant.expires_at)
+    return grant.model_dump()
+
+
+@router.post("/grants/{sub}/{tool}/reject")
+def reject_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().reject(user, sub, tool, body.note))
+    tool_grants.audit_grant(user, "tool_grant.reject", grant, note=body.note)
+    return grant.model_dump()
+
+
+@router.post("/grants/{sub}/{tool}/revoke")
+def revoke_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().revoke(user, sub, tool, body.note))
+    tool_grants.audit_grant(user, "tool_grant.revoke", grant, note=body.note)
+    return grant.model_dump()
+
+
+@router.put("/grants/{sub}/{tool}")
+def put_grant(sub: str, tool: str, body: DirectGrantBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().grant(user, sub, tool, body.reason, body.days))
+    tool_grants.audit_grant(user, "tool_grant.grant", grant, reason=grant.reason, days=body.days,
+                            expires_at=grant.expires_at)
+    return grant.model_dump()

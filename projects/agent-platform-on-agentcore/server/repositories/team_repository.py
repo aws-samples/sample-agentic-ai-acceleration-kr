@@ -20,6 +20,10 @@ person's override). See services/budget_service.py.
 (`write`, `team_only`, `updated_by`, `updated_at`). A tool with neither mark has
 no row. See services/tool_attribute_service.py.
 
+`pk = "GRANT"`, `sk = "<sub>#<tool>"`: one person's time-limited right to one
+write / team-only tool (status, reason, expires_at, purge_at TTL). One person's
+rows are a `begins_with("<sub>#")` Query. See services/tool_grant_service.py.
+
 Membership is NOT stored here (see services/org_directory_service.py).
 """
 import json
@@ -111,10 +115,14 @@ class TeamRepository(DynamoDBRepository):
     def delete_item(self, pk: str, sk: str) -> None:
         self.table.delete_item(Key={"pk": pk, "sk": sk})
 
-    def list_items(self, pk: str) -> Dict[str, Dict[str, Any]]:
-        """Every row of one partition, keyed by sort key."""
+    def list_items(self, pk: str, prefix: str = "") -> Dict[str, Dict[str, Any]]:
+        """Every row of one partition (or only those whose sort key starts with
+        `prefix`), keyed by sort key."""
         items: Dict[str, Dict[str, Any]] = {}
-        kwargs: Dict[str, Any] = {"KeyConditionExpression": Key("pk").eq(pk)}
+        condition = Key("pk").eq(pk)
+        if prefix:
+            condition = condition & Key("sk").begins_with(prefix)
+        kwargs: Dict[str, Any] = {"KeyConditionExpression": condition}
         while True:
             resp = self.table.query(**kwargs)
             for item in resp.get("Items") or []:

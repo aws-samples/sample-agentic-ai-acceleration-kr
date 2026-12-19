@@ -299,6 +299,9 @@ TEAM_SHARED_ACTIONS = _csv("TEAM_SHARED_ACTIONS")
 # carries an argument condition. The server refuses them in a team's list: its
 # generated policies have none.
 TEAM_CONDITIONED_ACTIONS = _csv("TEAM_CONDITIONED_ACTIONS")
+# Longest a personal grant of a write / team-only tool may last, in days
+# (services/tool_grant_service.py).
+TOOL_GRANT_MAX_DAYS = int(os.getenv("TOOL_GRANT_MAX_DAYS", "90") or "90")
 # Role names (not ARNs) of the platform callers the gateway policy engine
 # recognises — the same list Terraform's gateway_policies module gets. The
 # platform forbid policy the server writes is conditioned on them.
