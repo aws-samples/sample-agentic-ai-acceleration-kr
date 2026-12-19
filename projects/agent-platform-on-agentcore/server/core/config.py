@@ -299,6 +299,10 @@ TEAM_SHARED_ACTIONS = _csv("TEAM_SHARED_ACTIONS")
 # carries an argument condition. The server refuses them in a team's list: its
 # generated policies have none.
 TEAM_CONDITIONED_ACTIONS = _csv("TEAM_CONDITIONED_ACTIONS")
+# Role names (not ARNs) of the platform callers the gateway policy engine
+# recognises — the same list Terraform's gateway_policies module gets. The
+# platform forbid policy the server writes is conditioned on them.
+PLATFORM_ROLE_NAMES = _csv("PLATFORM_ROLE_NAMES")
 DEMO_EXPENSE_TEAMS = _csv("DEMO_EXPENSE_TEAMS")
 
 # AgentCore Agent Registry (created by infra/modules/agent_registry)

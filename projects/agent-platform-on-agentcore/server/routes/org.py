@@ -21,8 +21,8 @@ from core import clock
 from core.auth import AuthUser, require_admin
 from core.config import MCP_GATEWAY_ARN, TEAM_CONDITIONED_ACTIONS, TEAM_SHARED_ACTIONS
 from core.dependencies import (
-    app_hosting_service, audit_service, budget_service, org_directory_service, team_provisioner, team_service,
-    usage_service,
+    app_hosting_service, audit_service, budget_service, gateway_tool_catalog, org_directory_service,
+    team_provisioner, team_service, tool_attribute_service, usage_service,
 )
 from mcp_core.app_session import list_tools
 from services.mcp_apps_service import gateway_mcp_url
@@ -34,13 +34,14 @@ from services.registry_service import ReadThroughCache, RegistryNotConfigured
 from services.team_access import team_of
 from services.team_provisioner import ProvisionError
 from services.team_service import PROVISION_STALE_SECONDS, TeamStorageUnavailable, is_stale
+from services.tool_attribute_service import ToolAttributesUnavailable
 
 logger = logging.getLogger(__name__)
 
 COST_WINDOW_DAYS = 30
 
 _teams_override = _provisioner_override = _directory_override = _audit_override = None
-_usage_override = _registry_override = _known_tools_override = _budget_override = None
+_usage_override = _registry_override = _known_tools_override = _budget_override = _tool_attributes_override = None
 
 
 def _teams():
@@ -65,6 +66,10 @@ def _usage():
 
 def _budget():
     return _budget_override or budget_service
+
+
+def _tool_attributes():
+    return _tool_attributes_override or tool_attribute_service
 
 
 _registry_singleton = None
@@ -120,10 +125,15 @@ def _actor(user: AuthUser) -> str:
 
 # ── gateway tools (the allow-list the UI picks from) ───────────────────────
 def known_gateway_tools() -> List[str]:
-    """Inline schemas include tools hidden from the server role by Cedar. For
-    targets without inline schemas, query the gateway's paginated catalog."""
+    """Always fetched fresh: the admin screens must show what the gateway has now."""
     if _known_tools_override is not None:
         return _known_tools_override()
+    return gateway_tool_catalog.names(fresh=True)
+
+
+def fetch_gateway_tools() -> List[str]:
+    """Inline schemas include tools hidden from the server role by Cedar. For
+    targets without inline schemas, query the gateway's paginated catalog."""
     names: List[str] = []
     if MCP_GATEWAY_ARN:
         control = _harness_control()
@@ -906,6 +916,22 @@ def _probe(team: TeamConfig) -> Dict[str, Any]:
         return {}
 
 
+def _forbid_probe() -> Optional[Dict[str, List[str]]]:
+    """`{"live", "wanted"}` for the platform forbid policy, or None when it
+    cannot be compared (no policy engine, or a read failed: logged, not raised)."""
+    prov = _provisioner()
+    if not prov.policies_enabled:
+        return None
+    try:
+        live = prov.platform_forbid_actions()
+        attrs = _tool_attributes().all()
+        names = set(known_gateway_tools())
+    except Exception:
+        logger.warning("Platform forbid drift check skipped", exc_info=True)
+        return None
+    return {"live": live or [], "wanted": sorted(t for t, a in attrs.items() if a.team_only and t in names)}
+
+
 @router.get("/drift")
 def drift(user: AuthUser = Depends(require_admin)) -> dict:
     teams = _teams().list()
@@ -922,7 +948,7 @@ def drift(user: AuthUser = Depends(require_admin)) -> dict:
     probes = {t.name: _probe(t) for t in teams if t.managed_by == "platform" and t.status == "ready"}
     now = datetime.now(timezone.utc)
     items = compute_drift(groups, teams, probes, now=now,
-                          stale_after_seconds=PROVISION_STALE_SECONDS)
+                          stale_after_seconds=PROVISION_STALE_SECONDS, forbid=_forbid_probe())
     return {"items": items, "checked_at": now.isoformat()}
 
 
@@ -935,12 +961,69 @@ def audit(from_: str = Query("", alias="from"), to: str = Query(""), actor: str 
     return {"entries": _audit().list(start, end, actor=actor, target=target), "from": start, "to": end}
 
 
-@router.get("/tools")
-def tools(user: AuthUser = Depends(require_admin)) -> dict:
+def _tools_view() -> dict:
+    """The tool list plus the admin's marks. Marks on tools the gateway no longer
+    has are `stale`: kept visible so they can be cleared, never enforced."""
     try:
         names = known_gateway_tools()
     except Exception as exc:
         logger.warning("Gateway tool listing failed", exc_info=True)
         raise HTTPException(status_code=502, detail=f"게이트웨이 툴 목록을 읽지 못했습니다: {exc}")
+    try:
+        attrs = _tool_attributes().all(fresh=True)
+    except ToolAttributesUnavailable as exc:
+        raise HTTPException(status_code=502, detail=f"툴 속성을 읽지 못했습니다: {exc}")
+    live = set(names)
+    using: Dict[str, List[str]] = {}
+    for team in sorted(_teams().list(), key=lambda t: t.name):
+        for tool in team.allowed_tools:
+            if tool in live or tool in attrs:
+                using.setdefault(tool, []).append(team.name)
     return {"tools": names, "shared": [a for a in TEAM_SHARED_ACTIONS if a in names],
-            "conditioned": [a for a in TEAM_CONDITIONED_ACTIONS if a in names]}
+            "conditioned": [a for a in TEAM_CONDITIONED_ACTIONS if a in names],
+            "write": sorted(t for t, a in attrs.items() if a.write and t in live),
+            "team_only": sorted(t for t, a in attrs.items() if a.team_only and t in live),
+            "stale": sorted(t for t in attrs if t not in live),
+            "teams_using": using}
+
+
+@router.get("/tools")
+def tools(user: AuthUser = Depends(require_admin)) -> dict:
+    return _tools_view()
+
+
+class ToolAttributesBody(BaseModel):
+    write: bool
+    team_only: bool
+
+
+@router.put("/tools/{tool}")
+def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(require_admin)) -> dict:
+    """Set a tool's marks. The platform forbid policy is rewritten first and on
+    every call, even when `team_only` is unchanged, so saving again is how the
+    drift band re-applies it; the row is saved only once the policy is."""
+    view = _tools_view()
+    live = set(view["tools"])
+    marking = body.write or body.team_only
+    if marking and tool not in live:
+        raise HTTPException(status_code=400, detail="게이트웨이에 없는 툴입니다")
+    if marking and tool in TEAM_SHARED_ACTIONS:
+        raise HTTPException(status_code=400, detail="모든 팀이 함께 쓰는 툴에는 속성을 지정할 수 없습니다")
+    if body.team_only and not _provisioner().policies_enabled:
+        # Team-only means the Cedar forbid exists; without an engine nothing would enforce it.
+        raise HTTPException(status_code=400, detail="정책 엔진이 없어 팀 전용을 적용할 수 없습니다.")
+    before = _tool_attributes().all().get(tool)
+    # Stale rows (not in `view["team_only"]`) stay out of the policy: Cedar rejects unknown actions.
+    forbidden = set(view["team_only"]) - {tool}
+    if body.team_only:
+        forbidden.add(tool)
+    try:
+        _provisioner().sync_platform_forbid(sorted(forbidden))
+    except ProvisionError as exc:
+        logger.warning("Platform forbid sync failed", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"{exc.step}: {exc.message}")
+    _tool_attributes().put(tool, write=body.write, team_only=body.team_only, by=_actor(user))
+    _audit().record(user, "tool.attributes", tool,
+                    before={"write": bool(before and before.write), "team_only": bool(before and before.team_only)},
+                    after={"write": body.write, "team_only": body.team_only})
+    return _tools_view()

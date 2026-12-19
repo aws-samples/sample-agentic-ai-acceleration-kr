@@ -16,6 +16,10 @@ stale (services/org_directory_service.py).
 `sk = "default"` (org-wide per-person default) and `sk = "U#<sub>"` (one
 person's override). See services/budget_service.py.
 
+`pk = "TOOL"`, `sk = <gateway tool name>`: the marks an admin put on a tool
+(`write`, `team_only`, `updated_by`, `updated_at`). A tool with neither mark has
+no row. See services/tool_attribute_service.py.
+
 Membership is NOT stored here (see services/org_directory_service.py).
 """
 import json

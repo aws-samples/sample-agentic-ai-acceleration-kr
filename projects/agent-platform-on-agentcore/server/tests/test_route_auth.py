@@ -203,6 +203,7 @@ GATED_ELSEWHERE = [
     Route("GET", "/api/org/drift", True),
     Route("GET", "/api/org/audit", True),
     Route("GET", "/api/org/tools", True),
+    Route("PUT", "/api/org/tools/{tool}", True, body={"write": False, "team_only": False}),
     # Called once after an OIDC login with the fresh id_token (test_auth_routes.py).
     Route("POST", "/api/auth/session", False),
     Route("GET", "/api/registry/info", False),

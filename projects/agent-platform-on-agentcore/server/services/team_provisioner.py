@@ -207,12 +207,44 @@ def cedar_statement(gateway_arn: str, account_id: str, role_name_: str, actions:
             f'resource == AgentCore::Gateway::"{gateway_arn}") when {{ {cond} }};')
 
 
+def platform_forbid_name(project: str) -> str:
+    """Not Terraform's `<project>_platform_team_only_forbid`: both may exist side
+    by side while the Terraform one is retired, and neither may adopt the other."""
+    return f"{project.replace('-', '_')}_platform_restricted"
+
+
+def platform_forbid_statement(gateway_arn: str, account_id: str, role_names: List[str], actions: List[str]) -> str:
+    """The forbid that keeps the platform roles off team-only tools — same shape
+    as `platform_team_only` in infra/modules/gateway_policies. Cedar forbid beats
+    the platform permit, so the tools stay reachable only through team permits.
+    Actions are sorted: the same set always yields the same text."""
+    if not role_names:
+        raise ValueError("a platform forbid policy needs at least one platform role")
+    if not actions:
+        raise ValueError("a platform forbid policy needs at least one action")
+    for r in role_names:
+        if not SAFE_ROLE_RE.fullmatch(r or ""):
+            raise ValueError(f"unsafe role name for a Cedar policy: {r!r}")
+    for a in actions:
+        if not SAFE_ACTION_RE.fullmatch(a or ""):
+            raise ValueError(f"unsafe action name for a Cedar policy: {a!r}")
+    if not gateway_arn or '"' in gateway_arn or "\\" in gateway_arn or "\n" in gateway_arn:
+        raise ValueError("unsafe gateway ARN for a Cedar policy")
+    conds = []
+    for r in role_names:
+        sts = f"arn:aws:sts::{account_id}:assumed-role/{r}"
+        conds.append(f'(principal.id == "{sts}" || principal.id like "{sts}/*")')
+    action_list = ", ".join(f'AgentCore::Action::"{a}"' for a in sorted(set(actions)))
+    return (f"forbid(principal is AgentCore::IamEntity, action in [{action_list}], "
+            f'resource == AgentCore::Gateway::"{gateway_arn}") when {{ {" || ".join(conds)} }};')
+
+
 # ── the provisioner ────────────────────────────────────────────────────────
 class TeamProvisioner:
     def __init__(self, cognito, iam, agentcore, *, user_pool_id: str, project: str, region: str,
                  account_id: str, boundary_arn: str, skills_bucket: str, policy_engine_id: str,
                  gateway_arn: str, shared_actions: List[str], propagation_seconds: int = 10,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, platform_role_names: List[str] = ()):
         self._cognito, self._iam, self._agentcore = cognito, iam, agentcore
         self._pool = user_pool_id
         self._project, self._region, self._account = project, region, account_id
@@ -220,6 +252,7 @@ class TeamProvisioner:
         self._engine, self._gateway = policy_engine_id, gateway_arn
         self._shared = [a for a in shared_actions if a]
         self._wait, self._sleep = propagation_seconds, sleep
+        self._platform_roles = [r for r in platform_role_names if r]
 
     @property
     def enabled(self) -> bool:
@@ -454,6 +487,62 @@ class TeamProvisioner:
         except ClientError as exc:
             if _code(exc) not in _MISSING:
                 raise ProvisionError(STEP_GROUP, f"{_code(exc)}: {exc}") from exc
+
+    def sync_platform_forbid(self, actions: List[str]) -> Optional[str]:
+        """Make the platform forbid policy forbid exactly `actions`. Empty
+        deletes it (returns None); otherwise creates or updates it by name and
+        returns its policyId. No policy engine: nothing to do."""
+        if not self.policies_enabled:
+            return None
+        name = platform_forbid_name(self._project)
+        try:
+            existing = self._find_policy_id(name)
+            if not actions:
+                if existing:
+                    self._delete_policy(existing)
+                return None
+            statement = platform_forbid_statement(self._gateway, self._account, self._platform_roles, actions)
+            definition = {"cedar": {"statement": statement}}
+            if existing:
+                self._agentcore.update_policy(policyEngineId=self._engine, policyId=existing, definition=definition,
+                                              validationMode="FAIL_ON_ANY_FINDINGS")
+                return existing
+            try:
+                resp = self._agentcore.create_policy(
+                    policyEngineId=self._engine, name=name, description="Platform roles: team-only tools forbidden",
+                    definition=definition, validationMode="FAIL_ON_ANY_FINDINGS", enforcementMode="ACTIVE")
+                return str(resp["policyId"])
+            except ClientError as exc:
+                if _code(exc) not in _EXISTS:
+                    raise
+            # Another server task created it between our lookup and create: adopt it by name.
+            found = self._find_policy_id(name)
+            if not found:
+                raise ProvisionError(STEP_POLICY, f"policy {name} already exists but could not be found in the engine")
+            self._agentcore.update_policy(policyEngineId=self._engine, policyId=found, definition=definition,
+                                          validationMode="FAIL_ON_ANY_FINDINGS")
+            return found
+        except ValueError as exc:
+            raise ProvisionError(STEP_POLICY, str(exc)) from exc
+        except ClientError as exc:
+            raise ProvisionError(STEP_POLICY, f"{_code(exc)}: {exc}") from exc
+
+    def platform_forbid_actions(self) -> Optional[List[str]]:
+        """What the live platform forbid policy forbids, sorted; None when the
+        policy (or the engine) is absent. For drift comparison."""
+        if not self.policies_enabled:
+            return None
+        try:
+            pid = self._find_policy_id(platform_forbid_name(self._project))
+            if not pid:
+                return None
+            got = self._agentcore.get_policy(policyEngineId=self._engine, policyId=pid)
+        except ClientError as exc:
+            if _code(exc) in _MISSING:
+                return None
+            raise ProvisionError(STEP_POLICY, f"{_code(exc)}: {exc}") from exc
+        statement = str(((got.get("definition") or {}).get("cedar") or {}).get("statement", ""))
+        return sorted(set(re.findall(r'AgentCore::Action::"([^"]+)"', statement)))
 
     # ── probes (drift) ─────────────────────────────────────────────────────
     def group_exists(self, team_name: str) -> bool:
