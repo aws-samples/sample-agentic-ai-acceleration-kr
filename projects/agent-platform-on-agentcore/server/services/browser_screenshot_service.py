@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional
 
 import boto3
 
-from core.config import AWS_REGION, BROWSER_SCREENSHOT_BUCKET
+from core.config import AWS_REGION, BROWSER_SCREENSHOT_BUCKET, BROWSER_SCREENSHOT_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +38,10 @@ logger = logging.getLogger(__name__)
 # tampered tool result cannot address an unrelated object in the same bucket.
 SCREENSHOT_PREFIX = "screenshots/"
 
-# The tool whose result may name an object under that prefix.
-SCREENSHOT_TOOL = "browser_screenshot"
+# The tools whose result may name an object under that prefix, by full stored name.
+SCREENSHOT_TOOLS = frozenset(
+    name.strip() for name in BROWSER_SCREENSHOT_TOOLS.split(",") if name.strip()
+)
 
 
 class ScreenshotsNotConfigured(Exception):
@@ -91,18 +93,17 @@ def screenshot_key(result: Any) -> Optional[str]:
 
 
 def _is_screenshot_tool(name: Any) -> bool:
-    """Whether a stored tool call is the gateway's `browser_screenshot`.
+    """Whether a stored tool call is the built-in-tools gateway's screenshot tool.
 
     Every tool's result is stored in the same field, and any of them can return
-    JSON with an `s3_key` in it — an MCP server someone registered, say. Reading
-    the key from those would let the thread's owner fetch whatever object the
-    tool named. A gateway prefixes the tool with its target
-    (`builtin-tools___browser_screenshot`), and the target differs per gateway,
-    so the tool's own name is what is matched.
+    JSON with an `s3_key` in it — an MCP server someone registered, say, and it
+    can call its tool `browser_screenshot` as well. Reading the key from those
+    would let the thread's owner fetch whatever object the tool named, so the
+    whole name is matched against BROWSER_SCREENSHOT_TOOLS: the gateway target
+    the bridge Lambda is deployed under and the tool, exactly as the gateway
+    joins them.
     """
-    if not isinstance(name, str):
-        return False
-    return name.rsplit("___", 1)[-1] == SCREENSHOT_TOOL
+    return isinstance(name, str) and name in SCREENSHOT_TOOLS
 
 
 def find_screenshot_key(

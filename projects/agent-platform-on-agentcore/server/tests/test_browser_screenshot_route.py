@@ -137,7 +137,18 @@ def test_the_newest_matching_tool_call_wins():
 
 
 @pytest.mark.parametrize(
-    "name", ["my-server___fetch_page", "notes___save", "", None, "browser_screenshot_evil"]
+    "name",
+    [
+        "my-server___fetch_page",
+        "notes___save",
+        "",
+        None,
+        "browser_screenshot_evil",
+        # Another server can call its tool `browser_screenshot` too.
+        "my-server___browser_screenshot",
+        "browser_screenshot",
+        "x___builtin-tools___browser_screenshot",
+    ],
 )
 def test_a_key_in_another_tools_result_is_not_read(name):
     # Any tool can return JSON with an `s3_key` in it. Only the screenshot tool's
@@ -145,13 +156,6 @@ def test_a_key_in_another_tools_result_is_not_read(name):
     messages = _messages()
     messages[1]["tool_calls"][0]["name"] = name
     assert find_screenshot_key(messages, TOOL_CALL_ID) is None
-
-
-@pytest.mark.parametrize("name", ["browser_screenshot", "bapr-builtin___browser_screenshot"])
-def test_the_screenshot_tool_is_recognised_under_any_gateway_target(name):
-    messages = _messages()
-    messages[1]["tool_calls"][0]["name"] = name
-    assert find_screenshot_key(messages, TOOL_CALL_ID) == KEY
 
 
 def test_an_unknown_tool_call_id_yields_no_key():
