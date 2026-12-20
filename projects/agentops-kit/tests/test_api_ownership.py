@@ -71,6 +71,9 @@ def test_chat_and_history_follow_the_verified_owner(app, endpoint):
     assert bob.post(endpoint, json={"prompt": "Hello", "session_id": sid}).status_code == 404
     assert bob.post(endpoint, json={"prompt": "Hello", "session_id": "unknown"}).status_code == 404
     assert alice.post(endpoint, json={"prompt": "Hello", "budget_usd": 1}).status_code == 403
+    assert alice.post(endpoint, json={"prompt": "Hello", "enable_guardrails": False}).status_code == 403
+    assert alice.post(endpoint, json={"prompt": "Hello", "enable_guardrails": True}).status_code == 200
+    assert admin.post(endpoint, json={"prompt": "Hello", "enable_guardrails": False}).status_code == 200
 
 
 def test_legacy_history_and_sessions_are_admin_read_only(app):

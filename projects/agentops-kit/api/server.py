@@ -354,6 +354,8 @@ def health():
 def _chat_session(req: ChatRequest, ctx: UserCtx) -> SessionState:
     if req.budget_usd is not None and ctx.role != "admin":
         raise HTTPException(status_code=403, detail="admin role required to set a session budget")
+    if not req.enable_guardrails and ctx.role != "admin":
+        raise HTTPException(status_code=403, detail="admin role required to disable guardrails")
     store = get_session_store()
     enforce_budget(ctx)
     if req.session_id is None:
