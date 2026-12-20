@@ -1,7 +1,7 @@
 # 배포 가이드
 
 빈 AWS 계정에 이 플랫폼을 올리는 절차입니다. **기반 배포**만으로 로그인, Harness 에이전트,
-Registry, Gateway 툴, Knowledge Base, Insights 가 동작합니다. 코드로 만든 Runtime 에이전트,
+Registry, Gateway 툴, Knowledge Base, 운영 메뉴를 사용할 수 있습니다. 코드로 만든 Runtime 에이전트,
 내장 툴 게이트웨이 같은 나머지는 필요할 때 **추가 배포**로 붙입니다.
 
 **기반 배포** (필수)
@@ -23,7 +23,7 @@ Registry, Gateway 툴, Knowledge Base, Insights 가 동작합니다. 코드로 �
 | [MCP 서버 연결](#mcp-서버-연결-mcp-apps) | Runtime 에 올린 MCP 서버의 툴, MCP Apps 앱을 채팅 안에 | agentcore CLI, Terraform 변수 |
 | [팀과 게이트웨이 정책](#팀과-게이트웨이-정책) | 팀별 실행 역할·허용 모델·툴, Cedar 정책으로 툴 권한 강제 | Terraform 변수 |
 | [Entra ID 로그인](#microsoft-entra-id-로그인) | Microsoft 계정 로그인 | Terraform 변수 |
-| [데모 사용자](#데모-사용자) | Insights 용 다중 사용자 데이터 | 스크립트 |
+| [데모 사용자](#데모-사용자) | 에이전트 현황에 표시할 다중 사용자 데이터 | 스크립트 |
 
 기반 배포는 인스톨러 TUI(`./install.sh`)로도 진행할 수 있습니다. 이 문서는 인스톨러가
 하는 일을 손으로 하는 절차이기도 합니다. 화면 캡처와 함께 단계별로 따라가는 안내는
@@ -110,7 +110,7 @@ ALB, NAT 게이트웨이, Fargate 태스크 2개는 사용량과 관계없이 �
 
 ### Transaction Search
 
-Insights 의 Trace 드릴다운은 CloudWatch Logs 에서 스팬을 읽습니다. AgentCore 는
+에이전트 현황의 대화 추적은 CloudWatch Logs 에서 스팬을 읽습니다. AgentCore 는
 Transaction Search 를 켜기 전까지 에이전트·게이트웨이 스팬을 내보내지 않으므로, 이
 설정이 없으면 Trace 패널이 계속 비어 있습니다.
 
@@ -187,7 +187,7 @@ terraform init -backend-config=backend.hcl
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(Insights·
+필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(운영·
 Settings·레지스트리 승인 권한), `user_email` 은 일반 사용자로 만들어집니다. 비밀번호는
 Cognito 정책상 대문자·소문자·숫자를 포함해 8자 이상이어야 합니다.
 
@@ -246,7 +246,7 @@ terraform apply -var desired_count=0
 > **빈 계정에서는 `cost_allocation_tags` 모듈이 실패할 수 있습니다.** Billing 은 태그
 > 키가 청구된 사용량에서 관측된 뒤(최대 24시간)에야 활성화를 받아 줍니다. 이 경우
 > `-var activate_cost_allocation_tags=false` 를 붙여 진행하고, 플랫폼을 하루 정도 쓴 뒤
-> 기본값으로 다시 apply 합니다. 이 태그가 없는 동안에는 Insights 의 에이전트별 청구
+> 기본값으로 다시 apply 합니다. 이 태그가 없는 동안에는 에이전트 현황의 에이전트별 청구
 > 비용만 `집계 중` 으로 남습니다.
 
 ---
@@ -299,7 +299,7 @@ ALB 타깃이 healthy 가 되면(보통 2~3분) `alb_url` 로 접속해 3단계�
 | 서버 | `curl $(terraform output -raw alb_url)/api/auth/config` | JSON 응답 |
 | Harness | Harness 화면에서 에이전트를 만들고 채팅 | 스트리밍 응답, 툴 호출 카드 |
 | Registry | Registry 화면 | 방금 만든 Harness 레코드 |
-| Insights | admin 으로 로그인 → Insights | 턴 수·토큰·비용, Trace 드릴다운 |
+| 에이전트 현황 | 관리자로 로그인 → 운영 → 에이전트 현황 | 턴 수·토큰·비용, Trace 드릴다운 |
 | 사용자 확인 | 툴을 쓰는 턴을 한 번 돌린 뒤 `identity_gate_log_group` 로그 | 그 사용자의 `sub` 와 `decision: allow` |
 
 문제가 생기면 먼저 서버 로그를 봅니다.
@@ -552,7 +552,7 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
   `ENFORCE` 에서는 허용되지 않은 툴이 `tools/list` 에서 아예 사라집니다.
   정책 목록과 Cedar 형식은 [`infra/modules/gateway_policies/README.md`](infra/modules/gateway_policies/README.md)
   에 있습니다.
-- **Insights 팀·정책 뷰.** 턴 원장에 팀이 기록되어 팀별 일별 비용·점유·1인당 턴·경고 대비를,
+- **에이전트 현황의 팀·정책 메뉴.** 턴 원장에 팀이 기록되어 팀별 일별 비용·점유·1인당 턴·경고 대비를,
   정책 위젯이 ENFORCE 차단과 LOG_ONLY 판정을 팀별로 그립니다.
 
 `demo_tools = true` 는 워크숍용 모의 툴(`approve_expense`, `lookup_salary`, `create_ticket`)을 Gateway 에
@@ -717,6 +717,8 @@ aws logs start-query --region <region> \
 
 거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, Insights
 의 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
+거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, 에이전트 현황의
+정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
 [README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
 
 ## Microsoft Entra ID 로그인
@@ -727,7 +729,7 @@ tfvars 값은 [`infra/README.md` 의 Entra ID 로그인](infra/README.md#entra-i
 
 ## 데모 사용자
 
-Insights 화면을 여러 사용자의 데이터로 확인하려면 Cognito 에 데모 사용자를 만듭니다.
+에이전트 현황 화면을 여러 사용자의 데이터로 확인하려면 Cognito 에 데모 사용자를 만듭니다.
 
 ```bash
 cd server
@@ -811,7 +813,7 @@ Terraform 밖에서 만든 리소스를 먼저 지웁니다. 붙이지 않은 �
 3. keep-warm 스케줄: `./agent-runtime/scripts/keepwarm.sh down`
 4. 배포한 Runtime(`bap_default`, 직접 올린 MCP 서버가 있다면 그것도)과
    `bap_conversations_*` Memory 를 AgentCore 콘솔이나 CLI 로 삭제합니다.
-5. Insights 가 Runtime 사용량 로그를 모으기 위해 만든 CloudWatch Logs delivery 를 지웁니다.
+5. Runtime 사용량 로그를 수집하기 위해 생성한 CloudWatch Logs delivery 를 지웁니다.
    서버가 떠 있는 동안 리전의 Runtime 마다 `<project>-usage-<runtime>` 이름으로 자동 생성되며,
    Terraform 밖의 리소스라 남아 있으면 destroy 가 `DeleteDeliveryDestination` 400 오류로 멈춥니다.
 

@@ -108,7 +108,7 @@ function MenuVisibility() {
         })}
       </ul>
       <p className="text-xs text-muted-foreground">
-        대화는 항상 보이고, 인사이트·조직·설정은 관리자 전용이라 여기 없습니다. 숨긴 메뉴는 사이드바에서만 사라집니다.
+        대화는 항상 보이고, 운영·설정은 관리자 전용이라 여기 없습니다. 숨긴 메뉴는 사이드바에서만 사라집니다.
         {!state.persisted && " 저장소가 연결되지 않아 이 설정은 저장되지 않습니다."}
       </p>
       {error && <p className="text-xs text-destructive">{error}</p>}

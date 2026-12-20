@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { RotateCcw, EllipsisVertical } from "lucide-react";
+import { RotateCcw, SlidersHorizontal } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -13,7 +13,6 @@ import {
   DEFAULT_LAYOUT,
   toggleWidget,
   setSpan,
-  WIDGET_IDS,
 } from "../layoutModel.mjs";
 import type { WidgetId, WidgetConfig } from "../widgetRegistry";
 
@@ -45,7 +44,7 @@ export function WidgetCatalog({
   };
 
   const handleReset = () => {
-    onLayoutChange([...DEFAULT_LAYOUT.widgets]);
+    onLayoutChange(DEFAULT_LAYOUT.widgets.filter((entry) => widgets.some((widget) => widget.id === entry.id)));
     setOpen(false);
   };
 
@@ -53,7 +52,7 @@ export function WidgetCatalog({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" size="sm" className="px-2" aria-label="위젯 설정">
-          <EllipsisVertical className="size-3.5" />
+          <SlidersHorizontal className="size-3.5" /> 위젯 설정
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64" align="end">
@@ -61,10 +60,9 @@ export function WidgetCatalog({
           <div className="text-sm font-semibold">위젯 설정</div>
 
           <div className="space-y-2 max-h-64 overflow-y-auto">
-            {WIDGET_IDS.map((id) => {
-              const widget = widgets.find((w) => w.id === id);
+            {widgets.map((widget) => {
+              const id = widget.id;
               const config = registry[id as WidgetId];
-              if (!widget) return null;
 
               return (
                 <div key={id} className="space-y-1.5 border-b pb-2">
@@ -89,10 +87,10 @@ export function WidgetCatalog({
                       >
                         <TabsList className="h-6 p-px">
                           <TabsTrigger value="half" className="h-full px-2 text-xs">
-                            반
+                            절반 너비
                           </TabsTrigger>
                           <TabsTrigger value="full" className="h-full px-2 text-xs">
-                            전
+                            전체 너비
                           </TabsTrigger>
                         </TabsList>
                       </Tabs>
@@ -110,7 +108,7 @@ export function WidgetCatalog({
             className="w-full"
           >
             <RotateCcw className="size-3.5 mr-2" />
-            기본값으로
+            이 화면 기본값으로
           </Button>
         </div>
       </PopoverContent>

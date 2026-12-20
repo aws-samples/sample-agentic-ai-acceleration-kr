@@ -148,6 +148,13 @@ export function moveWidget(widgets, fromId, toId) {
   return newWidgets;
 }
 
+/** Replace this view's slots in display order, preserving every other view's settings. */
+export function replaceViewWidgets(widgets, viewWidgets) {
+  const ids = new Set(viewWidgets.map((widget) => widget.id));
+  let next = 0;
+  return widgets.map((widget) => ids.has(widget.id) ? viewWidgets[next++] : widget);
+}
+
 /**
  * Toggle visibility of a widget without reordering.
  */

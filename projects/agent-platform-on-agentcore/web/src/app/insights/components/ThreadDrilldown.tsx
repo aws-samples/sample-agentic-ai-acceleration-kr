@@ -406,8 +406,6 @@ export function ThreadDrilldown({ recordId }: { recordId: string }) {
     };
   }, [recordId]);
 
-  // The heading and its cost warning live on the `FoldBand` in the registry,
-  // which is what lets the whole section fold to one line.
   return (
     <>
       {error ? (
