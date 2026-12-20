@@ -75,7 +75,8 @@ class GuardrailResult:
 # --- PII Patterns ---
 
 _EMAIL_LOCAL_CHARS = frozenset(ascii_letters + digits + "._%+-")
-_EMAIL_DOMAIN = re.compile(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+_EMAIL_DOMAIN_CHARS = re.compile(r"[a-zA-Z0-9.-]+")
+_EMAIL_SUFFIX = re.compile(r"\.[a-zA-Z]{2,}")
 
 PII_PATTERNS = {
     "credit_card": re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
@@ -133,9 +134,15 @@ def _email_spans(text: str) -> Iterator[tuple[int, int]]:
             start -= 1
         if start == at:
             continue
-        domain = _EMAIL_DOMAIN.match(text, at + 1)
-        if domain is not None:
-            previous_end = domain.end()
+        domain = _EMAIL_DOMAIN_CHARS.match(text, at + 1)
+        if domain is None:
+            continue
+        # 첫 도메인 문자 뒤의 마지막 유효 접미사까지만 포함한다 (예: example.co.kr.).
+        end = None
+        for suffix in _EMAIL_SUFFIX.finditer(text, domain.start() + 1, domain.end()):
+            end = suffix.end()
+        if end is not None:
+            previous_end = end
             yield start, previous_end
 
 

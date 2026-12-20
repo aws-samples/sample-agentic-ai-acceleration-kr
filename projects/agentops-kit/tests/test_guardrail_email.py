@@ -11,6 +11,8 @@ from api.guardrails import check_pii, redact_pii
 @pytest.mark.parametrize(("text", "emails", "redacted"), [
     ("문의 <ops+qa%kr@example.co.kr>.", ["ops+qa%kr@example.co.kr"], "문의 <[EMAIL_REDACTED]>."),
     ("invalid@host and @example.org", [], "invalid@host and @example.org"),
+    ("문의: ops@api.example.co.kr.", ["ops@api.example.co.kr"], "문의: [EMAIL_REDACTED]."),
+    ("a@.org", [], "a@.org"),
     ("a@example.org@other.net", ["a@example.org"], "[EMAIL_REDACTED]@other.net"),
     ("a@b.co1@c.net", ["a@b.co", "1@c.net"], "[EMAIL_REDACTED][EMAIL_REDACTED]"),
     ("a@b.co, c@d.co, e@f.co, g@h.co", ["a@b.co", "c@d.co", "e@f.co"],
