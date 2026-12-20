@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from models.llm_endpoint import LlmEndpoint
 from models.registry import RegistryRecordSummary
 from models.skill import DiscoveredSkill
+from models.team import GATEWAY_TOOL_SEPARATOR
 from core import config as cfg
 
 # HarnessTool.type values this platform composes from the UI.
@@ -165,9 +166,14 @@ def endpoint_until(tags: Optional[Dict[str, str]]) -> float:
 def session_max_lifetime(harness: Dict[str, Any]) -> int:
     env = ((harness.get("environment") or {}).get("agentCoreRuntimeEnvironment") or {})
     return int((env.get("lifecycleConfiguration") or {}).get("maxLifetime") or DEFAULT_SESSION_MAX_LIFETIME)
+
+
 _GLOB_CHARS = set("*?[]")
-# A gateway tool's full name, `<target>___<tool>`, and nothing else.
-_GATEWAY_TOOL_RE = re.compile(r"[A-Za-z0-9_-]+___[A-Za-z0-9_-]+")
+
+
+def _is_gateway_tool_name(name: str) -> bool:
+    # Both sides need a character and may themselves contain underscores.
+    return GATEWAY_TOOL_SEPARATOR in name[1:-1] and re.fullmatch(r"[A-Za-z0-9_-]+", name) is not None
 
 
 def _is_glob(text: str) -> bool:
@@ -217,7 +223,7 @@ def allowed_tools_without_shell(allowed_tools: Optional[List[str]], tool_names: 
             elif server in configured:
                 add(entry)
             elif _is_glob(server):
-                if tool and _GATEWAY_TOOL_RE.fullmatch(tool):
+                if _is_gateway_tool_name(tool):
                     add(entry)
                     continue
                 if fnmatchcase(_BUILTIN_SERVER, server):
