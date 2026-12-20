@@ -89,6 +89,16 @@ Resources:
         - http://localhost:3000/logout
       SupportedIdentityProviders:
         - COGNITO
+      # Users may only edit their own profile fields. custom:role is admin-managed
+      # (omitted from WriteAttributes) so users cannot change their own role.
+      ReadAttributes:
+        - email
+        - email_verified
+        - name
+        - custom:role
+      WriteAttributes:
+        - email
+        - name
       PreventUserExistenceErrors: ENABLED
       RefreshTokenValidity: 30
       AccessTokenValidity: 1

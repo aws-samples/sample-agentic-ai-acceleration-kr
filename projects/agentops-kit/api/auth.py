@@ -2,7 +2,7 @@
 Cognito JWT 인증 모듈.
 
 JWKS를 캐싱하여 id_token 서명을 검증하고 UserCtx를 반환한다.
-AUTH_MODE=header일 때는 이 모듈을 사용하지 않음.
+AUTH_MODE=jwt|cognito(기본)에서 사용. AUTH_MODE=header(로컬 개발 전용)에서는 사용하지 않음.
 """
 
 import os
@@ -71,8 +71,16 @@ def verify_jwt(token: str) -> UserCtx:
         raise HTTPException(status_code=401, detail="Not an id_token")
 
     groups = claims.get("cognito:groups") or []
-    team_id = groups[0] if groups else "default"
-    role = claims.get("custom:role", "member")
+    # admin 권한은 사용자가 스스로 바꿀 수 없는 Cognito 그룹 멤버십으로만 부여한다.
+    # custom:role은 표시/팀 내 역할 용도이며 'admin'으로 승격하는 데 사용하지 않는다.
+    if "admin" in groups:
+        role = "admin"
+    else:
+        role = claims.get("custom:role", "member")
+        if role not in ("member", "team_admin"):
+            role = "member"
+    team_groups = [g for g in groups if g != "admin"]
+    team_id = team_groups[0] if team_groups else ("admin" if "admin" in groups else "default")
 
     return UserCtx(
         user_id=claims["sub"],

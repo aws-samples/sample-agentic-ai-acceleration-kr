@@ -488,6 +488,25 @@ flowchart LR
 | Guardrails / Cost / Session | `POST /guardrails/test`, `GET /cost`, `GET /session/{id}`, `POST /circuit/{id}/reset` |
 | System Prompt | `GET/PUT /system-prompt`, `GET /system-prompt/versions` |
 
+### API Authentication & Authorization
+
+Every BFF route except `GET /health` requires authentication. The policy lives in `api/users.py` (`authorize_request`).
+
+| Request | Requirement |
+|---|---|
+| `GET /health` | Public |
+| Any other `GET` | Authenticated user |
+| `POST /chat`, `POST /chat/stream`, `POST /guardrails/test` | Authenticated user |
+| Any other `POST` / `PUT` / `DELETE` (optimization, registry, evaluations, budgets, system prompt, ...) | `admin` role — membership in the Cognito `admin` group |
+
+`AUTH_MODE` controls how callers are identified:
+
+- `jwt` (default; `cognito` is accepted as an alias): verifies the Cognito `id_token` (RS256, issuer, audience) from `Authorization: Bearer <token>`. `COGNITO_USER_POOL_ID` and `COGNITO_APP_CLIENT_ID` are required, or the API refuses to start.
+- `header`: trusts `X-User-Id` / `X-Team-Id` / `X-User-Role` without verification. Anyone can forge these headers, so use it only for local development on `127.0.0.1`.
+- Any other value: the API refuses to start.
+
+The API binds to `127.0.0.1` by default (`scripts/backend-run.sh` uses `HOST`, the `Makefile` uses `API_HOST`). If you deploy the BFF beyond localhost (for example ECS/Fargate), keep `AUTH_MODE=jwt` and put it behind HTTPS.
+
 ---
 
 ## Dashboard Panels
@@ -552,6 +571,7 @@ COGNITO_CLIENT_SECRET=...
 COGNITO_TOKEN_ENDPOINT=https://....auth.us-east-1.amazoncognito.com/oauth2/token
 COGNITO_USER_POOL_ID=...
 COGNITO_APP_CLIENT_ID=...
+AUTH_MODE=jwt                    # jwt (default) | header (local dev only)
 
 # Optional
 LANGFUSE_PUBLIC_KEY=...

@@ -8,7 +8,7 @@ FastAPI 백엔드 서버 (프로덕션 검증 패턴 통합).
 - analytics: 이벤트 큐 + sink (PII 레덕션)
 
 Usage:
-    uvicorn api.server:app --host 0.0.0.0 --port 8000 --reload
+    uvicorn api.server:app --host 127.0.0.1 --port 8000 --reload
 """
 
 import os
@@ -71,15 +71,22 @@ from api.errors import classify_error, get_retry_delay_ms
 from api.session import get_session_store, CircuitState
 from api.analytics import get_queue, get_memory_sink, Events, emit, _ensure_cw_sink
 from api.users import (
-    UserCtx, UsageRecord, get_user_ctx, record_usage, enforce_budget,
+    UserCtx, UsageRecord, record_usage, enforce_budget,
+    authorize_request, current_user, validate_auth_config,
     get_budget_state, set_budget, list_users, list_teams, get_directory_entry,
     get_user_usage, get_team_usage, top_users, top_teams,
 )
 from api.telemetry import publish_span_event, subscribe_span_events, unsubscribe_span_events
 from fastapi import Depends
 
+# 인증 설정 검증 — 잘못되거나 불완전하면 서버 시작을 거부한다 (fail-closed).
+AUTH_MODE = validate_auth_config()
+
 app = FastAPI(
     title="AgentOps E-commerce Analytics API",
+    # 모든 라우트에 인증 적용 (/health 제외). 쓰기 요청은 /chat 등 일부를 제외하고 admin 역할 필요.
+    # 정책은 api/users.py의 PUBLIC_PATHS / MEMBER_WRITE_PATHS 참고.
+    dependencies=[Depends(authorize_request)],
     version="2.0.0",
     # 운영에서는 OpenAPI 노출 여부를 제어
     docs_url="/docs" if os.getenv("ENABLE_DOCS", "true").lower() == "true" else None,
@@ -341,7 +348,7 @@ def health():
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
+async def chat(req: ChatRequest, ctx: UserCtx = Depends(current_user)):
     """
     에이전트 호출 (프로덕션 검증 파이프라인 통합):
     1. 세션/서킷 브레이커 확인
@@ -651,7 +658,7 @@ def _match_chat_for_trace(trace: dict) -> dict | None:
 
 
 @app.post("/chat/stream")
-async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
+async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(current_user)):
     """Streaming 변형 /chat — AgentCore Runtime의 async generator 응답을 SSE로 프록시.
 
     프런트엔드는 EventSource 또는 fetch ReadableStream으로 다음 이벤트를 받음:

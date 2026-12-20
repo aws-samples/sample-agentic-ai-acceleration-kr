@@ -151,20 +151,44 @@ export const api = {
   getTrace: (traceId: string) => request<any>(`/traces/${traceId}`),
 
   connectTraceStream: (onEvent: (event: TraceSSEEvent) => void): (() => void) => {
-    const es = new EventSource(`${API_BASE}/traces/stream`);
+    // EventSource는 Authorization 헤더를 보낼 수 없으므로 fetch 스트리밍으로 SSE를 읽는다.
+    const controller = new AbortController();
+    const types: TraceSSEEventType[] = ["trace_start", "span_start", "span_end", "trace_end"];
 
-    const handleEvent = (type: TraceSSEEventType) => (e: MessageEvent) => {
-      try {
-        onEvent({ type, data: JSON.parse(e.data) });
-      } catch {}
-    };
+    (async () => {
+      const token = await getIdToken();
+      const headers: Record<string, string> = { Accept: "text/event-stream" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
 
-    es.addEventListener("trace_start", handleEvent("trace_start"));
-    es.addEventListener("span_start", handleEvent("span_start"));
-    es.addEventListener("span_end", handleEvent("span_end"));
-    es.addEventListener("trace_end", handleEvent("trace_end"));
+      const res = await fetch(`${API_BASE}/traces/stream`, { headers, signal: controller.signal });
+      if (!res.ok || !res.body) return;
 
-    return () => es.close();
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const frame = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          let type = "";
+          let data = "";
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) type = line.slice(6).trim();
+            else if (line.startsWith("data:")) data += line.slice(5).trim();
+          }
+          if (!types.includes(type as TraceSSEEventType) || !data) continue;
+          try {
+            onEvent({ type: type as TraceSSEEventType, data: JSON.parse(data) });
+          } catch {}
+        }
+      }
+    })().catch(() => { /* aborted or network error */ });
+
+    return () => controller.abort();
   },
 
   getAgents: () => request<{ agents: { agent_id: string; name: string; resource_arn: string }[]; count: number }>("/agents"),

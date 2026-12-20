@@ -1,5 +1,13 @@
 .PHONY: setup install data demo-start demo-stop demo-eval demo-optimize demo-recommend demo-ab-status demo-deploy cognito-deploy cognito-env cognito-outputs eval-role-setup clean
 
+# API bind address — loopback by default. Override only behind an authenticated proxy.
+API_HOST ?= 127.0.0.1
+# Cognito id_token for the demo-* curl targets (AUTH_MODE=jwt). Admin role is required for POST routes.
+#   make demo-recommend API_TOKEN=$$(aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH \
+#     --client-id $$COGNITO_APP_CLIENT_ID --auth-parameters USERNAME=admin@demo.local,PASSWORD=... \
+#     --query AuthenticationResult.IdToken --output text)
+API_AUTH = $(if $(API_TOKEN),-H "Authorization: Bearer $(API_TOKEN)",)
+
 # === Setup ===
 setup: install data
 	@echo "Setup complete. Run 'make demo-start' to start the demo."
@@ -31,13 +39,13 @@ demo-start: demo-stop
 	OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
 	OTEL_RESOURCE_ATTRIBUTES=service.name=agentops-api \
 	OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true \
-	python -m uvicorn api.server:app --host 0.0.0.0 --port 8000 --reload &
+	python -m uvicorn api.server:app --host $(API_HOST) --port 8000 --reload &
 	@echo "Demo started. Traces → CloudWatch GenAI Observability."
 
 demo-start-prod: demo-stop
 	@echo "Starting production demo..."
 	cd frontend && npm run build && npm run preview -- --port 3000 &
-	python -m uvicorn api.server:app --host 0.0.0.0 --port 8000 &
+	python -m uvicorn api.server:app --host $(API_HOST) --port 8000 &
 	@echo "Production demo started."
 
 demo-stop:
@@ -55,17 +63,17 @@ demo-eval-full:
 
 demo-recommend:
 	@echo "Generating recommendation via AgentCore Optimization..."
-	curl -s -X POST http://localhost:8000/optimization/recommendations \
+	curl -s -X POST http://localhost:8000/optimization/recommendations $(API_AUTH) \
 		-H "Content-Type: application/json" \
 		-d '{"evaluator_id": "Builtin.GoalSuccessRate", "lookback_days": 7}' | python -m json.tool
 
 demo-ab-status:
 	@echo "A/B test status..."
-	curl -s http://localhost:8000/optimization/ab-tests | python -m json.tool
+	curl -s $(API_AUTH) http://localhost:8000/optimization/ab-tests | python -m json.tool
 
 demo-deploy:
 	@echo "Optimization status..."
-	curl -s http://localhost:8000/optimization/status | python -m json.tool
+	curl -s $(API_AUTH) http://localhost:8000/optimization/status | python -m json.tool
 
 demo-optimize:
 	@echo "Full optimization loop: recommend → evaluate..."
@@ -79,7 +87,7 @@ demo-compare:
 
 demo-reset:
 	@echo "Resetting optimization pipeline..."
-	curl -s -X POST http://localhost:8000/optimization/reset \
+	curl -s -X POST http://localhost:8000/optimization/reset $(API_AUTH) \
 		-H "Content-Type: application/json" | python -m json.tool
 
 # === Gateway ===
@@ -103,7 +111,7 @@ api-dev:
 	OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
 	OTEL_RESOURCE_ATTRIBUTES=service.name=agentops-api \
 	OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true \
-	opentelemetry-instrument uvicorn api.server:app --host 0.0.0.0 --port 8000 --reload
+	opentelemetry-instrument uvicorn api.server:app --host $(API_HOST) --port 8000 --reload
 
 agent-invoke:
 	agentcore invoke '{"prompt": "What was total revenue in 2017?", "prompt_version": "v1"}'

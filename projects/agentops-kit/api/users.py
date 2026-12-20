@@ -2,7 +2,7 @@
 User/Team 사용량 추적 (1,000+ 유저 프로덕션 스케일).
 
 핵심:
-- 인증: header 기반 (X-User-Id, X-Team-Id) — 데모용. AUTH_MODE=jwt 시 Cognito JWT 검증 가능.
+- 인증: AUTH_MODE=jwt(기본)는 Cognito JWT 검증, AUTH_MODE=header는 로컬 개발 전용 헤더 신뢰 모드.
 - 저장소: DynamoDB 3 테이블 (Usage / Directory / BudgetState)
 - 비동기 write: FastAPI BackgroundTasks → DynamoDB put_item
 - 예산 enforcement: BudgetState atomic counter, 초과 시 HTTP 429
@@ -20,7 +20,7 @@ from typing import Optional, Iterable
 
 import boto3
 from boto3.dynamodb.conditions import Key
-from fastapi import HTTPException, Header
+from fastapi import HTTPException, Header, Request
 from pydantic import BaseModel, Field
 
 
@@ -127,6 +127,51 @@ def _ttl_epoch(days: int = TTL_DAYS) -> int:
 
 # --- 인증 미들웨어 ---
 
+# AUTH_MODE 값 → 내부 모드. 알 수 없는 값은 fail-closed(시작 시 에러)로 처리한다.
+#   jwt / cognito : Cognito id_token(RS256) 검증 (기본값)
+#   header        : X-User-Id/X-Team-Id/X-User-Role 헤더를 그대로 신뢰 — 로컬 개발 전용.
+#                   누구나 헤더를 위조할 수 있으므로 loopback 바인드에서만 사용할 것.
+_AUTH_MODE_ALIASES = {"jwt": "jwt", "cognito": "jwt", "header": "header"}
+
+# 인증 없이 접근 가능한 경로 (헬스체크만)
+PUBLIC_PATHS = frozenset({"/health"})
+
+# admin 역할 없이 호출 가능한 상태 변경(POST/PUT/DELETE/PATCH) 경로.
+# 이 목록에 없는 모든 쓰기 요청은 admin 역할이 필요하다 (새 라우트도 기본적으로 admin 전용).
+MEMBER_WRITE_PATHS = frozenset({"/chat", "/chat/stream", "/guardrails/test"})
+
+_WRITE_METHODS = frozenset({"POST", "PUT", "DELETE", "PATCH"})
+
+
+def resolve_auth_mode() -> str:
+    """AUTH_MODE 환경변수를 검증해 'jwt' 또는 'header'를 반환한다. 알 수 없는 값이면 RuntimeError."""
+    raw = os.getenv("AUTH_MODE", "jwt").strip().lower()
+    mode = _AUTH_MODE_ALIASES.get(raw)
+    if mode is None:
+        raise RuntimeError(
+            f"Unsupported AUTH_MODE={raw!r}. Use 'jwt' (Cognito) or 'header' (local dev only)."
+        )
+    return mode
+
+
+def validate_auth_config() -> str:
+    """서버 시작 시 호출 — 인증 설정이 불완전하면 시작을 거부한다 (fail-closed)."""
+    mode = resolve_auth_mode()
+    if mode == "jwt":
+        missing = [k for k in ("COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID") if not os.getenv(k)]
+        if missing:
+            raise RuntimeError(
+                f"AUTH_MODE=jwt requires {', '.join(missing)}. "
+                "Run `bash infra/deploy.sh cognito-env`, or set AUTH_MODE=header for local-only development."
+            )
+    else:
+        import logging
+        logging.getLogger(__name__).warning(
+            "AUTH_MODE=header: client-supplied X-User-* headers are trusted without verification. "
+            "Local development only — never expose this server beyond 127.0.0.1."
+        )
+    return mode
+
 
 def get_user_ctx(
     authorization: Optional[str] = Header(default=None),
@@ -135,27 +180,50 @@ def get_user_ctx(
     x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
 ) -> UserCtx:
     """
-    AUTH_MODE=jwt (기본): Cognito JWT 검증.
-    AUTH_MODE=header: 기존 헤더 기반 (개발/테스트 폴백).
+    AUTH_MODE=jwt|cognito (기본): Cognito JWT 검증. 토큰이 없거나 유효하지 않으면 401.
+    AUTH_MODE=header: 헤더 기반 (로컬 개발 전용). X-User-Id가 없으면 401.
     """
-    auth_mode = os.getenv("AUTH_MODE", "jwt")
-
-    if auth_mode == "jwt":
+    if resolve_auth_mode() == "jwt":
         from api.auth import get_authenticated_user
         return get_authenticated_user(authorization)
 
-    # Legacy header mode
+    # Header mode (local dev only) — 신원 헤더가 없으면 익명 허용 대신 거부
     if not x_user_id:
-        x_user_id = "anonymous"
-        x_team_id = x_team_id or "default"
-    if not x_team_id:
-        x_team_id = "default"
+        raise HTTPException(status_code=401, detail="Missing X-User-Id header (AUTH_MODE=header)")
 
     return UserCtx(
         user_id=x_user_id,
-        team_id=x_team_id,
+        team_id=x_team_id or "default",
         role=x_user_role or "member",
     )
+
+
+def authorize_request(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    x_team_id: Optional[str] = Header(default=None, alias="X-Team-Id"),
+    x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
+) -> Optional[UserCtx]:
+    """
+    앱 전역 dependency — 모든 라우트에 적용된다.
+    - PUBLIC_PATHS: 인증 없이 통과
+    - 그 외: 인증 필수 (401)
+    - 쓰기 메서드이면서 MEMBER_WRITE_PATHS에 없는 경로: admin 역할 필수 (403)
+    """
+    path = request.url.path
+    root_path = request.scope.get("root_path", "")
+    if root_path and path.startswith(root_path):
+        path = path[len(root_path):] or "/"
+    if path in PUBLIC_PATHS:
+        return None
+
+    ctx = get_user_ctx(authorization, x_user_id, x_team_id, x_user_role)
+    request.state.user = ctx
+
+    if request.method in _WRITE_METHODS and path not in MEMBER_WRITE_PATHS and ctx.role != "admin":
+        raise HTTPException(status_code=403, detail="admin role required")
+    return ctx
 
 
 # --- Usage 기록 (비동기) ---
@@ -465,3 +533,11 @@ def set_budget(entity_type: str, entity_id: str, budget_usd: float):
         UpdateExpression="SET budget_usd = :b",
         ExpressionAttributeValues={":b": Decimal(str(budget_usd))},
     )
+
+
+def current_user(request: Request) -> UserCtx:
+    """라우트용 dependency — authorize_request가 이미 검증한 UserCtx를 반환 (재검증 없음)."""
+    ctx = getattr(request.state, "user", None)
+    if ctx is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return ctx
