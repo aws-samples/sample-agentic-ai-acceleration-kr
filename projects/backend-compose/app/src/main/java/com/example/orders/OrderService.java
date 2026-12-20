@@ -40,12 +40,21 @@ public final class OrderService {
         }
         String orderId = UUID.randomUUID().toString();
         String key = idempotencyKey == null ? null : "idem:" + idempotencyKey;
-        while (key != null && redis.set(key, orderId, SetParams.setParams().nx().ex(3600)) == null) {
-            // A request with this key placed (or is still placing) the order: return the same order. If that request
-            // failed and released the key in between, claim it again.
+        String pending = PENDING + orderId;
+        // The key holds "pending:<id>" while the order is being written and "<id>" once it is placed. A duplicate
+        // request returns the id only after the order is placed; while it is pending it waits, and if the first
+        // request failed and released the key, it places the order itself.
+        long deadline = System.nanoTime() + IN_PROGRESS_WAIT.toNanos();
+        while (key != null && redis.set(key, pending, SetParams.setParams().nx().ex(3600)) == null) {
             String existing = redis.get(key);
-            if (existing != null) {
+            if (existing != null && !existing.startsWith(PENDING)) {
                 return new Placed(existing, true);
+            }
+            if (existing != null && System.nanoTime() > deadline) {
+                throw new InProgressException("an order with this idempotency key is still being placed");
+            }
+            if (existing != null) {
+                Thread.sleep(50);
             }
         }
         try {
@@ -58,14 +67,29 @@ public final class OrderService {
             // order id from the key.
             if (key != null) {
                 try {
-                    redis.eval(RELEASE, List.of(key), List.of(orderId));
+                    redis.eval(RELEASE, List.of(key), List.of(pending));
                 } catch (RuntimeException releaseFailed) {
                     e.addSuppressed(releaseFailed); // the key expires after an hour; report the original failure
                 }
             }
             throw e;
         }
+        if (key != null) {
+            redis.eval(COMPLETE, List.of(key), List.of(pending, orderId));
+        }
         return new Placed(orderId, false);
+    }
+
+    static final String PENDING = "pending:";
+    static final java.time.Duration IN_PROGRESS_WAIT = java.time.Duration.ofSeconds(10);
+    private static final String COMPLETE = "if redis.call('get', KEYS[1]) == ARGV[1] then"
+            + " return redis.call('set', KEYS[1], ARGV[2], 'KEEPTTL') end return 0";
+
+    /** A request with the same idempotency key is still placing the order; the client should retry later. */
+    public static final class InProgressException extends Exception {
+        InProgressException(String m) {
+            super(m);
+        }
     }
 
     private static final String RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";

@@ -321,6 +321,57 @@ class EndToEndTest {
         w.close();
     }
 
+    /**
+     * A batch with records on several partitions fails on its first record: every partition must be re-read, not only
+     * the one that failed. All three orders carry a fresh claim by another worker, so whichever is handled first fails.
+     */
+    @Test
+    @Order(10)
+    void failedBatchIsRetriedOnEveryPartition() throws Exception {
+        drainNotifications(Duration.ofSeconds(2));
+        Config cfg = with(app.config.bucket(), "orders-batch-" + UUID.randomUUID());
+        try (Admin admin = Admin.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, cfg.kafkaBootstrap()))) {
+            admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic(cfg.topic(), 3, (short) 1))).all().get();
+        }
+        List<String> ids = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        try (var producer = Main.producer(cfg)) {
+            for (int p = 0; p < 3; p++) {
+                String id = UUID.randomUUID().toString();
+                ids.add(id);
+                app.aws.ddb.putItem(r -> r.tableName(cfg.table()).item(Map.of("orderId", AttributeValue.fromS(id),
+                        "status", AttributeValue.fromS("FULFILLED"), "claimedAt", AttributeValue.fromN(Long.toString(now)),
+                        "claimedBy", AttributeValue.fromS("other-worker"))));
+                producer.send(new ProducerRecord<>(cfg.topic(), p, id, "{}")).get();
+            }
+        }
+        String group = "batch-" + UUID.randomUUID();
+        try (var w = new FulfillmentWorker(cfg, app.aws, app.redis, app.queueUrl, group, 2_000).start()) {
+            awaitCaughtUp(cfg.topic(), group, Duration.ofSeconds(30));
+            assertTrue(w.alive());
+        }
+        var notes = drainNotifications(Duration.ofSeconds(5));
+        for (String id : ids) {
+            assertEquals(1, notes.stream().filter(m -> m.body().contains(id)).count(), "one notification for " + id + ": " + notes);
+        }
+    }
+
+    /** A duplicate request while the first is still placing the order waits for it instead of returning an unplaced id. */
+    @Test
+    @Order(11)
+    void duplicateWhileTheFirstIsPendingWaitsForIt() throws Exception {
+        String key = UUID.randomUUID().toString();
+        app.redis.setex("idem:" + key, 60, OrderService.PENDING + "first");
+        var second = Executors.newSingleThreadExecutor().submit(() -> app.orders.place("cust-pending", "SKU-4", 1, key));
+        Thread.sleep(500);
+        assertFalse(second.isDone(), "must wait while the first request is pending");
+        app.redis.del("idem:" + key); // the first request failed and released the key
+        var placed = second.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(placed.duplicate(), "the waiting request places the order itself");
+        assertEquals(placed.orderId(), app.redis.get("idem:" + key));
+        assertEquals("FULFILLED", awaitStatus(placed.orderId(), "FULFILLED", Duration.ofSeconds(60)));
+    }
+
     static String statusInTable(String id) {
         var item = app.aws.ddb.getItem(r -> r.tableName(app.config.table()).key(Map.of("orderId", AttributeValue.fromS(id))).consistentRead(true)).item();
         return item == null || item.isEmpty() ? null : item.get("status").s();

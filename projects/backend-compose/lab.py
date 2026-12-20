@@ -53,7 +53,9 @@ def load():
 def save(st):
     with LOCK:
         LAB.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps(st, indent=1))
+        tmp = STATE.with_suffix(".json.tmp")  # written whole, then renamed: an interrupted save never leaves half a file
+        tmp.write_text(json.dumps(st, indent=1))
+        os.replace(tmp, STATE)
 
 
 def say(*a):
@@ -325,7 +327,8 @@ def new_session(tag):
 
 
 def call(st, rt, action, session, **extra):
-    """InvokeAgentRuntime with a 120 s read timeout (every action answers in well under a second) and one retry."""
+    """InvokeAgentRuntime with a 120 s read timeout and one retry. Long work (up, test, down) runs as a job and answers
+    at once; engine can take up to about 90 s while dockerd starts, registry_login up to 60 s."""
     c = client(st, "bedrock-agentcore", config=Config(read_timeout=120, connect_timeout=30, retries={"max_attempts": 1}))
     with LOCK:
         sessions = st.setdefault("sessions", {})
@@ -522,7 +525,7 @@ GONE = {"ResourceNotFoundException", "NoSuchEntity", "RepositoryNotFoundExceptio
         "InvalidInternetGatewayID.NotFound", "Gateway.NotAttached", "InvalidSubnetID.NotFound", "InvalidRouteTableID.NotFound",
         "InvalidGroup.NotFound", "InvalidVpcID.NotFound", "NatGatewayNotFound", "InvalidNatGatewayID.NotFound"}
 RETRY = {"DependencyViolation", "InvalidIPAddress.InUse", "ConflictException", "RetryableConflictException", "DeleteConflict",
-         "ThrottlingException", "Throttling"}  # ENIs and runtimes take a while to go; a dependent resource is still there
+         "ThrottlingException", "Throttling", "RequestLimitExceeded"}  # ENIs and runtimes take a while to go; a dependent resource is still there
 
 
 def delete(what, fn, limit=900, retry=RETRY, **kw):

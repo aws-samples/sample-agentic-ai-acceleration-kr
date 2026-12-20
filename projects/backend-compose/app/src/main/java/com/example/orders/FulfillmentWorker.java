@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -67,14 +68,28 @@ public final class FulfillmentWorker implements Runnable, AutoCloseable {
         while (running.get()) {
             Map<TopicPartition, Long> batchStart = new HashMap<>();
             try {
-                for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofMillis(250))) {
-                    batchStart.putIfAbsent(new TopicPartition(rec.topic(), rec.partition()), rec.offset());
+                ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(250));
+                // poll() has moved every partition in the batch forward: remember where each one started before
+                // handling anything, so a failure rewinds them all, not only the ones handled so far.
+                for (TopicPartition tp : records.partitions()) {
+                    batchStart.put(tp, records.records(tp).get(0).offset());
+                }
+                for (ConsumerRecord<String, String> rec : records) {
                     handle(rec.key());
                 }
                 consumer.commitSync();
             } catch (RuntimeException e) {
                 System.err.println("fulfillment: " + e + "; retrying the batch");
-                batchStart.forEach(consumer::seek);
+                try {
+                    var assigned = consumer.assignment(); // a partition lost in a rebalance is re-read by its new owner
+                    batchStart.forEach((tp, offset) -> {
+                        if (assigned.contains(tp)) {
+                            consumer.seek(tp, offset);
+                        }
+                    });
+                } catch (RuntimeException seekFailed) {
+                    System.err.println("fulfillment: rewind failed: " + seekFailed);
+                }
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException ie) {

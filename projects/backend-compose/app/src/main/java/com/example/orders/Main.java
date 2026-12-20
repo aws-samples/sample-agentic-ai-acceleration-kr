@@ -74,6 +74,8 @@ public final class Main implements AutoCloseable {
             } else {
                 send(ex, 404, Map.of("error", "not found"));
             }
+        } catch (OrderService.InProgressException e) {
+            send(ex, 409, Map.of("error", e.getMessage()));
         } catch (IllegalArgumentException | com.fasterxml.jackson.core.JsonProcessingException e) {
             send(ex, 400, Map.of("error", e.getMessage()));
         } catch (Exception e) {

@@ -254,3 +254,17 @@ def test_end_session_retries_a_conflict_and_reports_other_errors(state, monkeypa
     st["sessions"]["s2"] = "main"
     with pytest.raises(SystemExit, match="AccessDeniedException"):
         lab.end_session(st, "s2")
+
+
+def test_state_is_saved_whole(state):
+    """Re-review: a crash in the middle of a save must not leave invalid JSON that cleanup cannot load."""
+    lab.save({"a": 1})
+    lab.save({"a": 2, "b": "x" * 10000})
+    assert json.loads(state.read_text())["a"] == 2 and not list(state.parent.glob("*.tmp"))
+
+
+def test_cleanup_retries_ec2_throttling(state, monkeypatch):
+    calls = []
+    fn = Fake(calls, {"delete_vpc": [err("RequestLimitExceeded"), {}]}).delete_vpc
+    lab.delete("VPC", fn, VpcId="vpc-1")
+    assert len(calls) == 2
