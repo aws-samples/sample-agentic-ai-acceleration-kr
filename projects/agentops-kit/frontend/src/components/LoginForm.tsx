@@ -1,12 +1,15 @@
 import { useState, FormEvent } from "react";
-import { signIn } from "../auth";
+import { completeNewPassword, signIn } from "../auth";
 
 interface Props {
-  onSuccess: () => void;
+  onSuccess: () => Promise<void>;
 }
 
 export default function LoginForm({ onSuccess }: Props) {
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [requiredAttributes, setRequiredAttributes] = useState<string[] | null>(null);
+  const [attributes, setAttributes] = useState<Record<string, string>>({});
+  const needsNewPassword = requiredAttributes !== null;
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -16,11 +19,16 @@ export default function LoginForm({ onSuccess }: Props) {
     setError("");
     setLoading(true);
     try {
-      const ok = await signIn(email, password);
-      if (ok) {
-        onSuccess();
+      const result = needsNewPassword
+        ? await completeNewPassword(password, attributes)
+        : await signIn(username.trim(), password);
+      if (result.isSignedIn) {
+        await onSuccess();
+      } else if (result.nextStep.signInStep === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED") {
+        setRequiredAttributes(result.nextStep.missingAttributes || []);
+        setPassword("");
       } else {
-        setError("Login failed. Please try again.");
+        setError(`Additional sign-in step required: ${result.nextStep.signInStep}`);
       }
     } catch (err: any) {
       const msg = err?.message || "Authentication failed";
@@ -40,7 +48,7 @@ export default function LoginForm({ onSuccess }: Props) {
         padding: 32, width: 360, boxShadow: "0 4px 24px rgba(0,0,0,0.4)",
       }}>
         <h2 style={{ color: "var(--gray-100, #f0f0f0)", marginBottom: 24, textAlign: "center" }}>
-          AgentOps Login
+          {needsNewPassword ? "Choose a new password" : "AgentOps Login"}
         </h2>
 
         {error && (
@@ -54,11 +62,13 @@ export default function LoginForm({ onSuccess }: Props) {
         )}
 
         <label style={{ display: "block", marginBottom: 12 }}>
-          <span style={{ color: "var(--gray-400, #999)", fontSize: 12, display: "block", marginBottom: 4 }}>Email</span>
+          <span style={{ color: "var(--gray-400, #999)", fontSize: 12, display: "block", marginBottom: 4 }}>Username or email</span>
           <input
-            type="email"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
+            type="text"
+            autoComplete="username"
+            value={username}
+            readOnly={needsNewPassword}
+            onChange={e => setUsername(e.target.value)}
             required
             autoFocus
             style={{
@@ -66,14 +76,26 @@ export default function LoginForm({ onSuccess }: Props) {
               border: "1px solid var(--gray-700, #333)", background: "var(--bg-primary, #0a0a0f)",
               color: "var(--gray-100, #f0f0f0)", fontSize: 14, outline: "none",
             }}
-            placeholder="alice@demo.local"
           />
         </label>
 
+        {requiredAttributes?.map(name => (
+          <label key={name} style={{ display: "block", marginBottom: 12 }}>
+            {name}
+            <input
+              type={name === "email" ? "email" : "text"}
+              required
+              value={attributes[name] || ""}
+              onChange={e => setAttributes({ ...attributes, [name]: e.target.value })}
+            />
+          </label>
+        ))}
+
         <label style={{ display: "block", marginBottom: 20 }}>
-          <span style={{ color: "var(--gray-400, #999)", fontSize: 12, display: "block", marginBottom: 4 }}>Password</span>
+          <span style={{ color: "var(--gray-400, #999)", fontSize: 12, display: "block", marginBottom: 4 }}>{needsNewPassword ? "New password" : "Password"}</span>
           <input
             type="password"
+            autoComplete={needsNewPassword ? "new-password" : "current-password"}
             value={password}
             onChange={e => setPassword(e.target.value)}
             required
@@ -82,7 +104,6 @@ export default function LoginForm({ onSuccess }: Props) {
               border: "1px solid var(--gray-700, #333)", background: "var(--bg-primary, #0a0a0f)",
               color: "var(--gray-100, #f0f0f0)", fontSize: 14, outline: "none",
             }}
-            placeholder="Demo1234!"
           />
         </label>
 
@@ -96,12 +117,8 @@ export default function LoginForm({ onSuccess }: Props) {
             border: "none", cursor: loading ? "wait" : "pointer",
           }}
         >
-          {loading ? "Signing in..." : "Sign In"}
+          {loading ? "Signing in..." : needsNewPassword ? "Set password and sign in" : "Sign In"}
         </button>
-
-        <p style={{ color: "var(--gray-500, #666)", fontSize: 11, textAlign: "center", marginTop: 16 }}>
-          Test: alice@demo.local / Demo1234!
-        </p>
       </form>
     </div>
   );

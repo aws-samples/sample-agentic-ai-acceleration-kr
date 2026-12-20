@@ -24,7 +24,7 @@ langfuse>=2.0.0
 aws-opentelemetry-distro>=0.7.0
 
 # JWT verification (Cognito)
-python-jose[cryptography]>=3.3.0
+python-jose[cryptography]>=3.4.0
 
 # Gateway setup (optional)
 # bedrock-agentcore-starter-toolkit

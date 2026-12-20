@@ -13,10 +13,13 @@
 
 import time
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
 from enum import Enum
+
+from api.persistence import SESSIONS_TABLE, get_persistence
 
 
 class CircuitState(str, Enum):
@@ -103,6 +106,8 @@ class SessionState:
     # 최근 대화 (간단한 메모리)
     recent_messages: list[dict] = field(default_factory=list)
     max_recent_messages: int = 10
+    # Rows written before authentication have no verified owner.
+    owner_id: Optional[str] = None
 
     def add_message(self, role: str, content: str, metadata: Optional[dict] = None):
         self.recent_messages.append({
@@ -157,32 +162,36 @@ class SessionStore:
         self._lock = threading.Lock()
         self._last_cleanup = time.time()
 
-    def get_or_create(self, session_id: str) -> SessionState:
+    def create(self, owner_id: str) -> SessionState:
+        session = SessionState(session_id=str(uuid.uuid4()), owner_id=owner_id)
+        if SESSIONS_TABLE:
+            # Make the owner durable before returning the ID or invoking the runtime.
+            get_persistence().create_session(session)
         with self._lock:
-            session = self._sessions.get(session_id)
-            if not session:
-                session = SessionState(session_id=session_id)
-                self._sessions[session_id] = session
             self._maybe_cleanup()
-            return session
+            self._sessions[session.session_id] = session
+        return session
 
     def get(self, session_id: str) -> Optional[SessionState]:
-        return self._sessions.get(session_id)
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None and SESSIONS_TABLE:
+            session = get_persistence().load_session(session_id)
+            if session is not None:
+                with self._lock:
+                    session = self._sessions.setdefault(session_id, session)
+        return session
 
-    def list_sessions(self, limit: int = 20) -> list[SessionState]:
-        sessions = sorted(
-            self._sessions.values(),
-            key=lambda s: s.last_activity,
-            reverse=True,
-        )
-        return sessions[:limit]
+    def list_sessions(self, limit: int = 20, owner_id: Optional[str] = None) -> list[SessionState]:
+        with self._lock:
+            sessions = [s for s in self._sessions.values() if owner_id is None or s.owner_id == owner_id]
+        return sorted(sessions, key=lambda s: s.last_activity, reverse=True)[:limit]
 
     def persist(self, session_id: str):
         """Persist a specific session's current state to DynamoDB."""
         session = self._sessions.get(session_id)
-        if session:
+        if session and SESSIONS_TABLE:
             try:
-                from api.persistence import get_persistence
                 get_persistence().persist_session(session)
             except Exception:
                 pass

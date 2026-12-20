@@ -294,7 +294,8 @@ make install
 # 3. Provision infra
 bash infra/deploy.sh cognito       # Cognito user pool
 bash infra/deploy.sh deploy        # Aurora Serverless v2 + Secrets + KMS
-bash infra/deploy.sh env           # print .env → save at project root
+bash infra/deploy.sh env           # write database settings to .env
+make cognito-env                   # append the printed BFF and frontend settings to their respective .env files
 
 # 4. Load data (via Aurora Data API)
 make data-migrate
@@ -313,6 +314,8 @@ make demo-start
 #   Frontend  → http://localhost:3000
 #   API       → http://localhost:8000  (ADOT auto-instrumented)
 ```
+
+Provision a named Cognito user before signing in. For upgrades, retire the previous demo accounts before reopening access. [Account provisioning and migration](infra/cognito-migration.md)
 
 ---
 
@@ -488,6 +491,22 @@ flowchart LR
 | Guardrails / Cost / Session | `POST /guardrails/test`, `GET /cost`, `GET /session/{id}`, `POST /circuit/{id}/reset` |
 | System Prompt | `GET/PUT /system-prompt`, `GET /system-prompt/versions` |
 
+### API Authentication & Authorization
+
+All BFF endpoints use a Cognito ID token except the public liveness probe. Set `AUTH_MODE=jwt` (or `cognito`), `COGNITO_USER_POOL_ID`, and `COGNITO_APP_CLIENT_ID`. The API refuses to start with header authentication or an unknown mode. Clients send the ID token in the `Authorization: Bearer` header. Export `API_TOKEN` in the shell for the demo Make targets.
+
+| Request | Access |
+|---|---|
+| `GET /health` | Public liveness status |
+| Chat and streaming chat, guardrail tests, registry search for approved records | Signed-in user |
+| Chat history, sessions, turns, session cost and circuit state | Owner or administrator |
+| User and team detail, user and team budgets | Own user ID or assigned team, or administrator |
+| Global dashboards, registry administration, changes to prompts, evaluations and budgets, all other routes | Cognito `admin` group |
+
+To start a chat, omit `session_id`. For later turns, pass the server-issued ID from the first response. An identity can continue only its own sessions. Historical records without a verified owner are available to administrators for inspection. Start a new session after upgrading from an ownerless session. Setting `budget_usd` or `enable_guardrails: false` on a chat also requires administrator access. Configure the DynamoDB tables printed by `infra/deploy.sh env` before enabling chat. The API returns HTTP 503 if it cannot read the directory or budget state. The historical `default` team contains unattributed records and is visible only to administrators. Assign users a named team for team-level access.
+
+The BFF binds to `127.0.0.1` by default. For remote deployments set the bind address explicitly (`HOST` for the script or `API_HOST` for Make) and serve the API over HTTPS. Interactive API documentation and the schema are disabled by default. If `ENABLE_DOCS=true`, both documentation routes require an administrator ID token. To use the browser UI, the proxy must supply the administrator’s authorization header on both requests.
+
 ---
 
 ## Dashboard Panels
@@ -552,6 +571,7 @@ COGNITO_CLIENT_SECRET=...
 COGNITO_TOKEN_ENDPOINT=https://....auth.us-east-1.amazoncognito.com/oauth2/token
 COGNITO_USER_POOL_ID=...
 COGNITO_APP_CLIENT_ID=...
+AUTH_MODE=jwt                    # jwt (default) or cognito
 
 # Optional
 LANGFUSE_PUBLIC_KEY=...

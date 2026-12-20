@@ -104,7 +104,7 @@ export default function ChatPanel({ messages, onSend, loading, compact }: Props)
                 )}
               </div>
             ))}
-            {loading && (
+            {loading && !messages[messages.length - 1]?.content && (
               <div className="chat-msg assistant">
                 <span className="loading-dots">
                   <span /><span /><span />
