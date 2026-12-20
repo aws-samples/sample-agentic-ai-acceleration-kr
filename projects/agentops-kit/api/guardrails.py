@@ -13,7 +13,10 @@ LLM 응답을 프로덕션 공개 전 검증하는 규칙 기반 레이어. 모�
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
+from string import ascii_letters, digits
 from typing import Optional
 from enum import Enum
 
@@ -71,8 +74,10 @@ class GuardrailResult:
 
 # --- PII Patterns ---
 
+_EMAIL_LOCAL_CHARS = frozenset(ascii_letters + digits + "._%+-")
+_EMAIL_DOMAIN = re.compile(r"[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+
 PII_PATTERNS = {
-    "email": re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"),
     "credit_card": re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
     "phone_kr": re.compile(r"\b01[016789][-. ]?\d{3,4}[-. ]?\d{4}\b"),
     "ssn_kr": re.compile(r"\b\d{6}[-]\d{7}\b"),
@@ -118,19 +123,41 @@ VALID_BR_STATES = {
 # --- Individual Check Functions ---
 
 
+def _email_spans(text: str) -> Iterator[tuple[int, int]]:
+    """각 @의 양쪽만 검사해 겹치지 않는 이메일의 시작·끝 위치를 반환한다."""
+    previous_end = 0
+    for separator in re.finditer("@", text):
+        at = separator.start()
+        start = at
+        while start > previous_end and text[start - 1] in _EMAIL_LOCAL_CHARS:
+            start -= 1
+        if start == at:
+            continue
+        domain = _EMAIL_DOMAIN.match(text, at + 1)
+        if domain is not None:
+            previous_end = domain.end()
+            yield start, previous_end
+
+
+def _pii_matches(text: str) -> Iterator[tuple[str, str]]:
+    for start, end in islice(_email_spans(text), 3):
+        yield "email", text[start:end]
+    for name, pattern in PII_PATTERNS.items():
+        for match in islice(pattern.finditer(text), 3):
+            yield name, match.group()
+
+
 def check_pii(text: str) -> list[GuardrailViolation]:
     """PII 패턴 감지."""
     violations = []
-    for name, pattern in PII_PATTERNS.items():
-        for match in pattern.findall(text)[:3]:  # 최대 3개까지만
-            matched = match if isinstance(match, str) else match[0]
-            violations.append(GuardrailViolation(
-                rule_id=f"pii.{name}",
-                severity=Severity.CRITICAL if name in ("credit_card", "ssn_kr", "aws_key") else Severity.WARN,
-                message=f"Possible {name} detected in response",
-                matched_text=matched,
-                suggestion=f"Mask or remove {name} before showing to user",
-            ))
+    for name, matched in _pii_matches(text):
+        violations.append(GuardrailViolation(
+            rule_id=f"pii.{name}",
+            severity=Severity.CRITICAL if name in ("credit_card", "ssn_kr", "aws_key") else Severity.WARN,
+            message=f"Possible {name} detected in response",
+            matched_text=matched,
+            suggestion=f"Mask or remove {name} before showing to user",
+        ))
     return violations
 
 
@@ -360,8 +387,13 @@ def validate_response(
 
 def redact_pii(text: str) -> str:
     """PII를 마스킹된 형태로 치환."""
-    redacted = text
-    redacted = PII_PATTERNS["email"].sub("[EMAIL_REDACTED]", redacted)
+    pieces = []
+    previous_end = 0
+    for start, end in _email_spans(text):
+        pieces.extend((text[previous_end:start], "[EMAIL_REDACTED]"))
+        previous_end = end
+    pieces.append(text[previous_end:])
+    redacted = "".join(pieces)
     redacted = PII_PATTERNS["credit_card"].sub("[CARD_REDACTED]", redacted)
     redacted = PII_PATTERNS["phone_kr"].sub("[PHONE_REDACTED]", redacted)
     redacted = PII_PATTERNS["ssn_kr"].sub("[SSN_REDACTED]", redacted)
