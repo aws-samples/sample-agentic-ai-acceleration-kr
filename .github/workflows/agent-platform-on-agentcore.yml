@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: '3.13'
+          python-version: ${{ (matrix.component == 'server' || matrix.component == 'agent-runtime') && '3.12' || '3.13' }}
       - name: Test component
         working-directory: projects/agent-platform-on-agentcore
         env:
@@ -78,27 +78,107 @@ jobs:
           - component: server
             runner: ubuntu-24.04
             dockerfile: Dockerfile
+            architecture: amd64
           - component: web
             runner: ubuntu-24.04
             dockerfile: Dockerfile
           - component: agent-runtime
             runner: ubuntu-24.04-arm
             dockerfile: Dockerfile.runtime
+            architecture: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Exercise owner-only web checkout permissions
+        if: matrix.component == 'web'
+        run: chmod -R go-rwx projects/agent-platform-on-agentcore/web
       - name: Build release image
         working-directory: projects/agent-platform-on-agentcore
         env:
           COMPONENT: ${{ matrix.component }}
           DOCKERFILE: ${{ matrix.dockerfile }}
         run: docker build --pull -f "$COMPONENT/$DOCKERFILE" -t "platform-ci:$COMPONENT" "$COMPONENT"
-      - name: Check image for fixable high or critical vulnerabilities
+      - name: Verify Python image packages and runtime imports
+        if: matrix.component != 'web'
+        env:
+          COMPONENT: ${{ matrix.component }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          set -euo pipefail
+          image="platform-ci:$COMPONENT"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$ARCHITECTURE"
+          container=$(docker create "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          inventory=$(mktemp -d)
+          docker cp "$container:/var/lib/dpkg/status" "$inventory/status"
+          check_package() {
+            local package=$1 minimum=$2 version
+            test "$(dpkg-query --admindir="$inventory" -W -f='${db:Status-Status}' "$package")" = installed
+            version=$(dpkg-query --admindir="$inventory" -W -f='${Version}' "$package")
+            echo "$package $version (minimum $minimum)"
+            dpkg --compare-versions "$version" ge "$minimum"
+          }
+          check_package python3.12-minimal 3.12.3-1ubuntu0.19
+          check_package libpython3.12-stdlib 3.12.3-1ubuntu0.19
+          check_package libexpat1 2.6.1-2ubuntu0.9
+          docker export "$container" | tar -tf - > "$inventory/files"
+          if grep -E '(^|/)(libtirpc\.so\.3|libuuid\.so\.1)(\.|$)' "$inventory/files"; then
+            echo 'Unexpected RPC or UUID shared library in the runtime image' >&2
+            exit 1
+          fi
+          docker run --rm -i --network none -e AWS_DEFAULT_REGION -e AWS_EC2_METADATA_DISABLED \
+            --entrypoint python "$image" - <<'PY'
+          import ctypes
+          import http.client
+          import os
+          from pathlib import Path
+          import platform
+          import pyexpat
+          import sqlite3
+          import ssl
+          import sys
+          import zlib
+
+          assert os.geteuid() != 0
+          assert sys.version_info[:2] == (3, 12)
+          assert Path(http.client.__file__).resolve() == Path("/usr/lib/python3.12/http/client.py")
+          release = platform.freedesktop_os_release()
+          assert (release["ID"], release["VERSION_ID"]) == ("ubuntu", "24.04")
+          assert "/libexpat.so.1" in Path("/proc/self/maps").read_text()
+          from main import app
+          assert app is not None
+          PY
+      - name: Verify the web image serves its login shell as the runtime user
+        if: matrix.component == 'web'
+        run: |
+          container=$(docker run -d -p 127.0.0.1::3000 platform-ci:web)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 3000/tcp)
+          curl --fail --silent --show-error --retry 8 --retry-all-errors --retry-delay 1 "http://$address/" -o "$RUNNER_TEMP/web.html"
+          grep -q 'data-dpl-id="[^"]' "$RUNNER_TEMP/web.html"
+      - name: Scan installed packages, including findings awaiting vendor fixes
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: platform-ci:${{ matrix.component }}
           scanners: vuln
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
+          format: json
+          output: trivy.json
           version: v0.77.0
+      - name: Archive the full image scan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-${{ matrix.component }}
+          path: trivy.json
+          if-no-files-found: error
+      - name: Check for published security fixes
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          jq -e --arg component "$COMPONENT" '
+            [.Results[] | .Vulnerabilities[]?
+             | select((.FixedVersion // "") != "")
+             | select(.Severity == "CRITICAL" or .Severity == "HIGH"
+                      or (.Severity == "MEDIUM" and $component != "web"))
+             | {VulnerabilityID, PkgName, Severity, InstalledVersion, FixedVersion}]
+            | if length == 0 then true else error("Available security fixes: " + tojson) end
+          ' trivy.json

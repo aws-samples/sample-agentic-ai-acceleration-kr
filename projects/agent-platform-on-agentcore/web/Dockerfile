@@ -1,12 +1,13 @@
+# syntax=docker/dockerfile:1.14
 FROM node:26-trixie-slim AS builder
 WORKDIR /app
 
-COPY package.json yarn.lock ./
+COPY --chmod=644 package.json yarn.lock ./
 # Node 25+ ships neither corepack nor yarn, so install the yarn that
 # package.json's packageManager names.
 RUN npm install -g --no-fund --no-audit yarn@1.22.22 && yarn install --frozen-lockfile
 
-COPY . .
+COPY --chmod=u=rwX,go=rX . .
 # All replicas use the same Next.js deployment ID for build and navigation.
 RUN node -p "'NEXT_DEPLOYMENT_ID=' + require('node:crypto').randomUUID()" > .env.production && yarn build
 
