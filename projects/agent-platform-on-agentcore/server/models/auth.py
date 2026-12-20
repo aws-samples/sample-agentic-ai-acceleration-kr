@@ -2,13 +2,20 @@
 Models for user authentication (Cognito login / token refresh, OIDC session)
 """
 from typing import List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class LoginRequest(BaseModel):
     """Request model for user login."""
     username: str
     password: str
+    # During the first-login challenge, password is the new permanent password.
+    session: Optional[str] = Field(default=None, min_length=1, max_length=2048)
+
+
+class NewPasswordChallenge(BaseModel):
+    username: str
+    session: str
 
 
 class RefreshRequest(BaseModel):
@@ -24,6 +31,7 @@ class AuthResponse(BaseModel):
     refresh_token: Optional[str] = None
     expires_in: Optional[int] = None
     error: Optional[str] = None
+    new_password_required: Optional[NewPasswordChallenge] = None
 
 
 class SessionProfile(BaseModel):

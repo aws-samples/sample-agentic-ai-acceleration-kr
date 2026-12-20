@@ -1,7 +1,7 @@
 """
 Thread models
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 from typing import Optional, Dict, Any, List
 from datetime import datetime
 from .common import ThreadStatus
@@ -9,6 +9,8 @@ from .common import ThreadStatus
 
 class Thread(BaseModel):
     """Thread model"""
+    _revision: int = PrivateAttr(default=0)
+    _snapshot: Optional[Dict[str, str]] = PrivateAttr(default=None)
     thread_id: str
     created_at: str
     updated_at: str

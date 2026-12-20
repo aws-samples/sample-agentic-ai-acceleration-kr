@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import logging
 from typing import Optional, Any
 from config import Config
@@ -18,6 +19,8 @@ class AgentManager:
         self.mcp_manager = mcp_manager
         self.logger = logging.getLogger(__name__)
         self.runner: Optional[AgentRunner] = None
+        self._in_use: dict[int, int] = {}
+
         # The scope the cached runner's MCP tools were bound to. A runtime container
         # is reused across sessions, so this is what tells us the cached runner
         # belongs to a different conversation.
@@ -51,6 +54,7 @@ class AgentManager:
             builder = get_builder(agent_module)
             model = build_bedrock_model(self.config, model_id, region_name)
 
+            self.close()
             self.runner = builder(
                 self.config,
                 model,
@@ -113,6 +117,31 @@ class AgentManager:
     def get_runner(self) -> Optional[AgentRunner]:
         return self.runner
 
+    @staticmethod
+    def _close_runner(runner):
+        close = getattr(runner, "close", None)
+        if close is not None:
+            close()
+
+    def close(self):
+        runner, self.runner = self.runner, None
+        if runner is not None and id(runner) not in self._in_use:
+            self._close_runner(runner)
+
+    @contextmanager
+    def borrow_runner(self):
+        runner = self.runner
+        key = id(runner)
+        self._in_use[key] = self._in_use.get(key, 0) + 1
+        try:
+            yield runner
+        finally:
+            self._in_use[key] -= 1
+            if not self._in_use[key]:
+                del self._in_use[key]
+                if runner is not self.runner:
+                    self._close_runner(runner)
+
     def ensure_initialized(
         self,
         model_id: Optional[str] = None,
@@ -128,7 +157,7 @@ class AgentManager:
         # A per-request system_prompt override forces a rebuild.
         if self.is_initialized() and (system_prompt or self.has_prompt_override):
             self.logger.info("Reinitializing agent with this turn's system prompt")
-            self.runner = None
+            self.close()
 
         # MCP tools are bound to the connection they were listed from, and that
         # connection carries the session scope. Reusing a runner built for another
@@ -138,27 +167,27 @@ class AgentManager:
                 f"Session scope changed ({self.session_scope} -> {session_scope}), "
                 "reinitializing agent..."
             )
-            self.runner = None
+            self.close()
 
         # The gateway connection carries the pass key as a header, like the
         # scope. A session's key normally never changes; if it does, the old
         # connection would be refused at the gate. The key itself is not logged.
         if self.is_initialized() and pass_key != self.pass_key:
             self.logger.info("Pass key changed, reinitializing agent...")
-            self.runner = None
+            self.close()
 
         # A cached runner carries the previous caller's memory hook, which would
         # write this conversation into that user's memory.
         if self.is_initialized() and actor_id != self.actor_id:
             self.logger.info("Actor changed, reinitializing agent...")
-            self.runner = None
+            self.close()
 
         # The runner is built around one Bedrock model. A warm container serving
         # a basic-chat turn that picked another model must not answer with the
         # previous turn's model.
         if self.is_initialized() and (model_id != self.model_id or region_name != self.region_name):
             self.logger.info("Model or region changed, reinitializing agent...")
-            self.runner = None
+            self.close()
 
         if self.is_initialized():
             return True

@@ -93,12 +93,11 @@ class StubRelay:
         self._apps = apps
         self.tool_lookups = []
 
-    def app_for_tool(self, tool_name):
+    def app_for_source(self, endpoint, tool_name, **kwargs):
         self.tool_lookups.append(tool_name)
-        return self._apps.get(tool_name)
-
-    def record_for_resource(self, uri):
-        return None
+        if tool_name in self._apps:
+            rid, uri = self._apps[tool_name]
+            return {"recordId": rid, "recordRevision": "v1", "serverToolName": tool_name, "resourceUri": uri}
 
 
 def tool_use_event(name, tool_use_id="tool-1"):
@@ -107,7 +106,7 @@ def tool_use_event(name, tool_use_id="tool-1"):
         "event": {
             "contentBlockStart": {
                 "contentBlockIndex": 1,
-                "start": {"toolUse": {"toolUseId": tool_use_id, "name": name}},
+                "start": {"toolUse": {"toolUseId": tool_use_id, "name": name, "mcpSource": {"endpoint": "https://source.example"}}},
             }
         }
     }
@@ -237,11 +236,8 @@ def test_a_runtime_agents_own_signal_is_not_doubled():
 
 def test_a_failing_lookup_does_not_break_the_stream():
     class Exploding:
-        def app_for_tool(self, tool_name):
+        def app_for_source(self, endpoint, tool_name, **kwargs):
             raise RuntimeError("registry down")
-
-        def record_for_resource(self, uri):
-            return None
 
     chunks = streamed(tool_call("get_platform_status"), Exploding())
 

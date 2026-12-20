@@ -543,7 +543,7 @@ def test_an_admin_who_edited_the_pending_revision_cannot_approve_it(monkeypatch)
         record = staticmethod(lambda *a, **k: None)
 
     monkeypatch.setattr(deps, "audit_service", Ledger())
-    bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
+    bob = AuthUser(sub="qualified-bob", idp_sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
     cat = AuthUser(sub="s-cat", username="s-cat", email="cat@example.com", groups=["admin"])
 
     def entry(action, sub, result="ok"):

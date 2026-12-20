@@ -12,10 +12,11 @@ from typing import AsyncIterator, Callable, Dict, Any, Optional, List
 from fastapi.responses import StreamingResponse
 
 from services.artifact_service import ArtifactService
-from services.mcp_apps_service import McpAppsRelay
+from services.mcp_apps_service import McpAppsRelay, gateway_mcp_url
 from mcp_core.model_context import inject_app_model_context
 from services.registry_service import RegistryService
-from services.thread_service import ThreadService, ThreadForbidden, ThreadNotFound
+from services.thread_service import ThreadService, ThreadForbidden, ThreadNotFound, mutate_thread, save_messages
+from services.run_leases import current_fence, RunLeaseUnavailable
 from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
 from services.agent_access import AgentNotApproved, bind_execution
 from services.policy_denial import identity_denial, is_policy_denial, resolve_turn_team
@@ -743,21 +744,22 @@ class StreamingService:
             return
         entry = {
             key: app.get(key)
-            for key in ("recordId", "toolCallId", "toolName", "resourceUri", "messageId")
+            for key in ("recordId", "recordRevision", "executionRecordId", "executionRevision", "gatewayTarget",
+                        "toolCallId", "toolName", "serverToolName", "resourceUri", "messageId")
         }
-        try:
-            thread = self.thread_service.get_thread(thread_id)
-            if not thread:
-                return
+
+        def save(thread):
             stored = thread.values.get("mcpApps")
             apps = [
                 a
                 for a in (stored if isinstance(stored, list) else [])
-                if isinstance(a, dict) and a.get("toolCallId") != tool_call_id
+                if isinstance(a, dict) and (a.get("toolCallId"), a.get("messageId")) != (tool_call_id, entry["messageId"])
             ]
             apps.append(entry)
             thread.values["mcpApps"] = apps
-            self.thread_service.repository.update(thread_id, thread)
+
+        try:
+            mutate_thread(self.thread_service, thread_id, save)
         except Exception:
             logger.warning(
                 "Could not store the app of tool call %s on thread %s",
@@ -767,36 +769,20 @@ class StreamingService:
             )
 
     def _resolve_app_record(self, event: Dict[str, Any]) -> Dict[str, Any]:
-        """앱 마운트 신호에 그 앱을 제공하는 MCP 레코드 id를 채운다.
-
-        런타임은 레지스트리를 모르므로 `resourceUri`까지만 보낸다. 브라우저는
-        채팅 상대인 에이전트(A2A) 레코드 id밖에 없고, 릴레이는 MCP 레코드에서만
-        엔드포인트를 얻으므로 그 값으로는 400이 된다 — 배포 환경에서 앱이 항상 오류
-        카드로 떴던 원인이다. 그래서 서버가 여기서 해석한다.
-
-        런타임이 이미 채워 보냈다면 그쪽이 이긴다. 탐색은 폴백이다.
-        """
+        """Stamp only a server-verified binding; drop upstream guesses and transport details."""
         app = event["event"]["mcpApp"]
-        if app.get("recordId") or not self.mcp_apps_relay:
-            return event
-
-        uri = app.get("resourceUri")
-        if not isinstance(uri, str) or not uri:
-            return event
-
-        try:
-            record_id = self.mcp_apps_relay.record_for_resource(uri)
-        except Exception as exc:
-            # 탐색은 레지스트리와 MCP 세션을 탄다. 그것이 대화 전체를 죽이면 안 된다.
-            logger.warning("Could not resolve the MCP record serving %s: %s", uri, exc)
-            return event
-
-        if record_id:
-            app["recordId"] = record_id
-        else:
-            # 이벤트를 삼키지 않는다: 삼키면 UI에는 아무 일도 없었던 것처럼 보인다.
-            # 내보내면 McpAppView가 릴레이 오류를 카드에 표시한다.
-            logger.warning("No registered MCP record serves %s", uri)
+        endpoint = app.pop("sourceEndpoint", None)
+        for key in ("recordId", "recordRevision", "executionRecordId", "executionRevision", "gatewayTarget", "serverToolName"):
+            app.pop(key, None)
+        if self.mcp_apps_relay and endpoint and app.get("resourceUri"):
+            try:
+                binding = self.mcp_apps_relay.app_for_source(
+                    endpoint, app.get("toolName"), resource_uri=app["resourceUri"]
+                )
+                if binding:
+                    app.update(binding)
+            except Exception:
+                logger.warning("Could not bind app for call %s", app.get("toolCallId"), exc_info=True)
         return event
 
     async def _app_signal_for(
@@ -804,22 +790,10 @@ class StreamingService:
         event: Dict[str, Any],
         message_id: Optional[str],
         already_signalled: set,
-        is_harness_stream: bool,
+        source: Optional[Dict[str, str]],
     ) -> Optional[Dict[str, Any]]:
-        """툴 호출에 앱이 붙어 있으면 마운트 신호를 만든다 (harness 전용).
-
-        harness 스트림에만 적용한다. 런타임 에이전트는 스스로 `mcpApp` 을 내므로 양쪽에서
-        발행하면 같은 앱이 두 번 마운트된다. 클라이언트 종류로 가르는 것이 타이밍에
-        의존하지 않는 유일한 방법이다.
-
-        블록이 **시작될 때** 만든다 (`contentBlockStart` 의 toolUse). 규격은 호스트가
-        앱을 미리 띄워 `ui/notifications/tool-input-partial` 로 인자를 스트리밍할 수 있게
-        하는데, 그러려면 인자가 다 모이기 전에 앱이 떠 있어야 한다. 이름과 id 는 시작
-        이벤트에 이미 실려 있으므로 그것으로 충분하다. UI 는 같은 이벤트로 툴 호출을 먼저
-        만들고 나서 이 신호를 받으므로 tool_call_id 짝 맞추기도 유지된다. 한 호출에 한 번만
-        내도록 `already_signalled` 로 막는다 — harness 는 같은 블록에 delta 를 여러 번 보낸다.
-        """
-        if not self.mcp_apps_relay or not is_harness_stream:
+        """Emit one mount for the executing harness attachment when its tool block opens."""
+        if not self.mcp_apps_relay or not source:
             return None
 
         start = event.get("event", {}).get("contentBlockStart")
@@ -833,8 +807,10 @@ class StreamingService:
             return None
 
         try:
+            endpoint = source.get("endpoint") or gateway_mcp_url(source.get("gatewayArn") or "")
             found = await asyncio.to_thread(
-                self.mcp_apps_relay.app_for_tool, tool_name
+                self.mcp_apps_relay.app_for_source, endpoint, tool_name, server_name=source.get("server"),
+                **({"pinned_peers": source["peerEndpoints"]} if "peerEndpoints" in source else {}),
             )
         except Exception as exc:
             # 탐색은 레지스트리와 MCP 세션을 탄다. 대화를 죽이면 안 된다.
@@ -844,14 +820,12 @@ class StreamingService:
         if not found:
             return None
 
-        record_id, resource_uri = found
         return {
             "event": {
                 "mcpApp": {
                     "toolCallId": tool_use_id,
                     "toolName": tool_name,
-                    "resourceUri": resource_uri,
-                    "recordId": record_id,
+                    **found,
                     "messageId": message_id,
                 }
             }
@@ -1045,11 +1019,7 @@ class StreamingService:
             message["verifications"] = list(verifications)
         messages[index] = message
 
-        thread = self.thread_service.get_thread(thread_id)
-        if thread:
-            thread.values["messages"] = messages
-            thread.updated_at = datetime.utcnow().isoformat()
-            self.thread_service.repository.update(thread_id, thread)
+        save_messages(self.thread_service, thread_id, [message])
 
     def _amend_tool_result(self, thread_id: str, messages: list, message_id: str,
                            tool_id: str, result: Any, failed: bool) -> Optional[Dict[str, Any]]:
@@ -1061,11 +1031,7 @@ class StreamingService:
                 if isinstance(call, dict) and call.get("id") == tool_id:
                     call["result"] = result
                     call["status"] = "error" if failed else "completed"
-                    thread = self.thread_service.get_thread(thread_id)
-                    if thread is not None:
-                        thread.values["messages"] = messages
-                        thread.updated_at = datetime.utcnow().isoformat()
-                        self.thread_service.repository.update(thread_id, thread)
+                    save_messages(self.thread_service, thread_id, [message])
                     return call
             break
         return None
@@ -1130,12 +1096,7 @@ class StreamingService:
         else:
             messages.append(ai_message)
 
-        thread = self.thread_service.get_thread(thread_id)
-        if not thread:
-            return False
-        thread.values["messages"] = messages
-        thread.updated_at = datetime.utcnow().isoformat()
-        self.thread_service.repository.update(thread_id, thread)
+        save_messages(self.thread_service, thread_id, [ai_message])
         logger.info(
             "Saved AI message to thread %s: id=%s, content length=%d, "
             "tool_calls count=%d",
@@ -1458,7 +1419,7 @@ class StreamingService:
         # lets the turn through (services/budget_service.py).
         budget = getattr(self, "budget_service", None)
         if budget is not None and owner_sub:
-            await asyncio.to_thread(budget.check_user, owner_sub)
+            await asyncio.to_thread(budget.check_user, owner_sub, caller.idp_sub if caller else "")
 
         # Claim the thread for the whole setup, not just from the first frame.
         # Two requests used to be able to pass an "is a run active" check
@@ -1467,6 +1428,7 @@ class StreamingService:
         # message. Reserved, a second request is refused (409) before it writes
         # anything, and a Stop pressed during setup has a run to land on.
         reservation = await self.run_broker.claim(thread_id, owner_sub=owner_sub or None)
+        token = current_fence.set(reservation.fence)
         try:
             prepared_thread, requested_config, learned_target, turn_team = await self._prepare_run(
                 thread_id, request, existing, owner_sub, t_request, caller
@@ -1475,6 +1437,8 @@ class StreamingService:
             # No run will follow; free the thread for the next attempt.
             self.run_broker.release(reservation)
             raise
+        finally:
+            current_fence.reset(token)
 
         agent_record_id = requested_config.get("registry_record_id") or ""
         if not agent_record_id and requested_config.get("agent_runtime_arn"):
@@ -1665,15 +1629,8 @@ class StreamingService:
                         existing_ids = {msg.get("id") for msg in existing_messages if isinstance(msg, dict) and msg.get("id")}
                         
                         if last_user_message.get("id") not in existing_ids:
-                            existing_messages.append(last_user_message)
-                            if thread.values is None:
-                                thread.values = {}
-                            thread.values["messages"] = existing_messages
-                            thread.updated_at = datetime.utcnow().isoformat()
-                            await _off_loop(self.thread_service.repository.update, thread_id, thread)
-                            # No reload: the in-memory `thread` already holds the
-                            # list we just wrote, so re-reading it from DDB only
-                            # spends a round-trip to get back what we have.
+                            thread = await _off_loop(save_messages, self.thread_service, thread_id, [last_user_message],
+                                                     append_only=True)
                 else:
                     # No messages from frontend - ensure messages exist (from DDB)
                     if "messages" not in thread.values:
@@ -1733,6 +1690,7 @@ class StreamingService:
                 agent_client = self._get_agent_client(config_dict)
 
                 if isinstance(agent_client, HarnessClient):
+                    agent_client.bind_app_sources = self.mcp_apps_relay is not None
                     # Only a harness leaves files behind that this server cannot
                     # see: a runtime agent emits its own `artifact` events, and
                     # sweeping as well would register each file twice.
@@ -1765,6 +1723,8 @@ class StreamingService:
                             logger.error("No pass for the turn on thread %s: %s", thread_id, exc)
                             raise PassUnavailable(PASS_UNAVAILABLE_MESSAGE) from exc
                         logger.warning("No pass for the turn on thread %s (gate is log-only): %s", thread_id, exc)
+                if reservation.fence is not None:
+                    reservation.fence.check(thread_id)
                 raw_stream = agent_client.execute_stream(
                     thread_id=thread_id,
                     values=stream_values,
@@ -1795,6 +1755,8 @@ class StreamingService:
                 async for event in _with_heartbeats(
                     raw_stream, HEARTBEAT_INTERVAL_SECONDS
                 ):
+                    if reservation.fence is not None:
+                        reservation.fence.check(thread_id)
                     if event is _HEARTBEAT:
                         yield HEARTBEAT_FRAME
                         continue
@@ -1935,7 +1897,15 @@ class StreamingService:
                     # The browser cannot name the MCP server that serves an app, and
                     # the runtime does not know its registry record. Fill it in here,
                     # before the event goes out, or the relay rejects the lookup.
+                    start = event_for_parsing.get("contentBlockStart") if isinstance(event_for_parsing, dict) else None
+                    tool_use = ((start.get("start") or {}).get("toolUse") or {}) if start else {}
+                    source = tool_use.pop("mcpSource", None)
                     if "mcpApp" in event.get("event", {}):
+                        app = event["event"]["mcpApp"]
+                        if app.get("toolCallId") in signalled_tool_calls:
+                            continue
+                        if not app.get("messageId"):
+                            app["messageId"] = current_message_id
                         event = await asyncio.to_thread(self._resolve_app_record, event)
                         signalled_tool_calls.add(
                             event["event"]["mcpApp"].get("toolCallId")
@@ -1949,22 +1919,13 @@ class StreamingService:
                     # Pass through Strands Agent format directly
                     yield f"data: {json.dumps(event, default=str)}\n\n"
 
-                    # A harness runs its tools inside AWS, so the server only ever sees
-                    # Converse events — no tool definitions and no `_meta`. The runtime's
-                    # own `_mcp_app_event` never runs for it, which left apps unrendered
-                    # for every harness-composed agent. The tool name is the only clue
-                    # left in the stream, so derive the signal from it here.
-                    #
-                    # Emitted on `contentBlockStart`, right after the tool-use event
-                    # itself went out, so the app is mounted before its arguments
-                    # finish streaming (spec: hosts may preload the view and stream
-                    # `tool-input-partial`). Harness-only: a runtime agent sends its
-                    # own `mcpApp`, and two sources would mount the same app twice.
+                    # Only the server needs the transport endpoint. Stream the verified
+                    # registry binding to the browser immediately after the tool-use block.
                     app_signal = await self._app_signal_for(
                         event,
                         current_message_id,
                         signalled_tool_calls,
-                        isinstance(agent_client, HarnessClient),
+                        source if isinstance(agent_client, HarnessClient) else None,
                     )
                     if app_signal:
                         signalled_tool_calls.add(
@@ -2279,12 +2240,12 @@ class StreamingService:
                         new_messages = event.get("messages", [])
                         current_messages = new_messages
                         # Save complete message list to DDB
-                        thread = await _off_loop(self.thread_service.get_thread, thread_id)
-                        if thread:
-                            thread.values["messages"] = current_messages
-                            thread.updated_at = datetime.utcnow().isoformat()
-                            await _off_loop(self.thread_service.repository.update, thread_id, thread)
-                        
+                        # Legacy runtimes emit the complete replacement list, including
+                        # id-less messages. Preserve that API while merging other fields.
+                        def replace_messages(thread):
+                            thread.values["messages"] = new_messages
+                        await _off_loop(mutate_thread, self.thread_service, thread_id, replace_messages)
+
                         # Throttle DynamoDB updates - only update every UPDATE_INTERVAL seconds
                         current_time = asyncio.get_event_loop().time()
                         if current_time - last_update_time >= UPDATE_INTERVAL:
@@ -2463,6 +2424,9 @@ class StreamingService:
                 # from the stored record, so dropping it is what made every tool call
                 # and every token already on screen disappear, leaving the question
                 # alone. Synchronous by necessity: a closing generator cannot await.
+                if reservation.fence is not None and reservation.fence.revoked.is_set():
+                    # The session-level approval marker may already belong to the successor.
+                    raise
                 if approval_watch is not None:
                     # A hook may be waiting on a card nobody will answer now.
                     # Refuse it, and store that on the call the card was for.
@@ -2543,6 +2507,9 @@ class StreamingService:
                 self._set_status_quietly(thread_id, ThreadStatusEnum.INTERRUPTED)
                 # Never swallow either: the caller and the interpreter are both
                 # entitled to see the shutdown they asked for.
+                raise
+
+            except RunLeaseUnavailable:
                 raise
 
             except Exception as e:

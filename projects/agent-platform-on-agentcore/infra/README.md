@@ -31,7 +31,7 @@ MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실
 | `iam` | ECS 태스크 역할: 테이블·버킷, AgentCore, CloudWatch, Cost Explorer, Pricing, Cognito ListUsers. 웹 컨테이너는 정책이 없는 별도 역할(`web_task`)로 돈다 |
 | `agent_runtime_role` / `harness_role` / `knowledge_roles` | 런타임 실행 역할, harness 실행 역할, KB 서비스·게이트웨이 역할 |
 | `mcp_gateway` | 툴 게이트웨이: AgentCore Web Search 커넥터(`web_search_backend`, 기본 `agentcore`) + Lambda 툴(`fetch_url`·`current_time`·`calculate`·artifact), `AWS_IAM` authorizer |
-| `identity_gate` | 툴 호출의 사용자 확인(`identity_gate_mode`, 기본 `log_only`): 통행증 테이블(`<project>-turn-passes`, TTL), 검문 Lambda, 호출 기록 로그 그룹. `mcp_gateway` 의 REQUEST 인터셉터로 붙고, 내장 툴·KB 게이트웨이는 각자의 경로로 붙인다([DEPLOYMENT.md](../DEPLOYMENT.md#툴-호출의-사용자-확인)) |
+| `identity_gate` | 툴 호출의 사용자 확인(`identity_gate_mode`, 기본 `enforce`): 권한 기록 테이블(`<project>-turn-passes`, TTL), 사용자 확인 Lambda, 호출 기록 로그 그룹. `mcp_gateway` 의 REQUEST 인터셉터로 붙고, 내장 툴·KB 게이트웨이는 각자의 경로로 붙인다([DEPLOYMENT.md](../DEPLOYMENT.md#툴-호출의-사용자-확인)) |
 | `agent_registry` | AgentCore Agent Registry(boto3 스크립트). `auto_approval` 은 별도 `null_resource` 가 `UpdateRegistry` 로 맞추므로 값을 바꿔도 레지스트리가 재생성되지 않는다(재생성되면 레코드가 전부 지워진다) |
 | `bedrock_guardrail` | 런타임이 `GUARDRAIL_ID` 로 부착하는 Guardrail |
 | `alarms` | ALB 5xx·web healthy host·usage 테이블 쓰기 스로틀 알람 + SNS(`alert_email` 구독) |
@@ -141,7 +141,7 @@ python -m scripts.activate_cost_tags
 3. 환경 배포. ECR 리포지토리를 이 apply가 만들기 때문에 첫 실행에는 참조할 이미지가 없다.
    `server_image` / `web_image`는 공용 placeholder로 시작하므로 태스크를 0으로 두고 인프라만 올린다:
    ```bash
-   cp terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
+   install -m 600 terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
    terraform apply -var desired_count=0
    ```
 

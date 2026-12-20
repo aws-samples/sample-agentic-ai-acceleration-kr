@@ -61,7 +61,9 @@ from services.browser_screenshot_service import (
 from services.budget_service import BudgetExceeded
 from services.streaming_service import AgentNotApproved, SSE_HEADERS
 import services.streaming_service as streaming_module
+from repositories.thread_repository import ThreadConflict, ThreadTooLarge
 from services.run_broker import RunAlreadyActive
+from services.run_leases import RunLeaseUnavailable
 from services.run_leases import FORWARDED_HEADER, forward_cancel, open_peer_stream
 from services.agent_access import AgentTargetMismatch
 from services.thread_service import (
@@ -155,16 +157,16 @@ def create_thread(
     """Create a new thread owned by the caller"""
     # The owner comes from the verified token, never from thread_data: the body
     # is stored as the thread's `values` and is entirely caller-controlled.
-    return thread_service.create_thread(
-        owner_sub=user.sub,
-        thread_data=_client_values(thread_data),
-    )
+    try:
+        return thread_service.create_thread(owner_sub=user.sub, thread_data=_client_values(thread_data))
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
 
 # Thread values only the server writes. The transcript is what later reads trust
 # — a stored tool result names the screenshot object to serve back, for one —
 # so a client may not replace it wholesale; turns add to it through the stream.
-_SERVER_ONLY_VALUES = ("messages",)
+_SERVER_ONLY_VALUES = ("messages", "mcpApps")
 
 
 def _client_values(values: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -199,6 +201,10 @@ def update_thread_state(
     try:
         thread = thread_service.update_thread_state(thread_id, update)
         return thread
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -240,6 +246,10 @@ async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
         # thread's state rather than a permission failure. The client turns this
         # into "start a new chat", which is the only resolution.
         raise HTTPException(status_code=409, detail=str(exc))
+    except RunLeaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RunAlreadyActive as exc:
         # 409 like ThreadAgentMismatch: the thread is the caller's, but it is
         # already running a turn. A second tab sent this; it should attach

@@ -84,7 +84,9 @@ def main() -> None:
     response = threads.table.scan()
     while True:
         for item in response.get("Items", []):
-            thread = threads._to_thread(item)
+            thread = threads.from_scan_item(item)
+            if thread is None:
+                continue
             total_turns += backfill_thread(thread, usage, before=args.before)
             total_threads += 1
         key = response.get("LastEvaluatedKey")

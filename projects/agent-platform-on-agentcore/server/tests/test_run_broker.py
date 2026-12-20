@@ -295,3 +295,24 @@ def test_an_overflowing_subscriber_is_dropped_but_the_run_continues(monkeypatch)
     assert done is True
     assert buffered == [str(i) for i in range(10)], "dropping a listener must not drop frames"
     assert len(rest) <= 3, "a dropped listener must end, not drain a backlog"
+
+
+def test_full_queue_at_finish_drains_every_frame_then_releases_the_run(monkeypatch):
+    import services.run_broker as module
+    monkeypatch.setattr(module, "SUBSCRIBER_QUEUE_LIMIT", 2)
+
+    async def scenario():
+        broker = RunBroker()
+        run = broker.reserve("t")
+        sub = run.subscribe(heartbeat_interval=10)
+        first = asyncio.create_task(anext(sub))
+        await asyncio.sleep(0)
+        run.publish("first")
+        assert await first == "first"
+        broker.launch(run, frames("penultimate", "last"))
+        await run.task
+        await asyncio.sleep(0)
+        assert broker.get("t") is None
+        assert await asyncio.wait_for(drain(sub), 1) == ["penultimate", "last"]
+
+    asyncio.run(scenario())

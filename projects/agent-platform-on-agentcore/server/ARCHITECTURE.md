@@ -96,30 +96,30 @@ server/
 - **Managed Agent Harness** → `HarnessClient`가 `InvokeHarness` 호출,
   `harness_event_adapter`가 이벤트를 Strands 형식으로 변환
 
-### 통행증 (`services/turn_pass_service.py`)
+### 권한 기록 (`services/turn_pass_service.py`)
 
 게이트웨이는 실행 역할만 보므로, 서버가 턴마다 "이 세션은 지금 이 사람의 대화"라는
-통행증을 DynamoDB(`TURN_PASS_TABLE`)에 쓰고 게이트웨이의 검문 Lambda
+권한 기록을 DynamoDB(`TURN_PASS_TABLE`)에 쓰고 게이트웨이의 사용자 확인 Lambda
 (`infra/modules/identity_gate`)가 `tools/call` 마다 읽습니다. `IDENTITY_GATE_MODE` 가
 `off`(기본)면 아무것도 쓰지 않습니다.
 
-- `streaming_service` 가 실행 대상을 확정한 뒤 `issue()` 로 통행증(`sub`, 팀, 실행 역할 이름,
-  쓸 수 있는 게이트웨이, 막힌 툴, 60초 수명)을 쓰고, 통행 키를 Runtime 에는 payload
+- `streaming_service` 가 실행 대상을 확정한 뒤 `issue()` 로 권한 기록(`sub`, 팀, 실행 역할 이름,
+  쓸 수 있는 게이트웨이, 막힌 툴, 60초 수명)을 쓰고, 확인 키를 Runtime 에는 payload
   `pass_key`, Harness 에는 `baggage` 의 `platform.pass` 로 넘깁니다. Runtime은 같은 세션의 MCP 연결을
   재사용하므로 세션 키를 유지하고, Harness는 턴마다 새 키를 받습니다.
 - 턴 동안 `_PassWatch` 가 20초마다 원래 로그인 토큰의 발급 시각으로 차단 여부를 확인하고
-  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 통행증 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
-  사용자가 차단되면 통행증을 지우고
+  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 권한 기록 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
+  사용자가 차단되면 권한 기록을 지우고
   `run_broker.cancel` 로 턴을 끝냅니다. 턴이 끝나면(정상·오류·취소) `revoke()` 합니다.
 - 쓸 수 있는 게이트웨이는 플랫폼 게이트웨이 + 에이전트에 연결된 게이트웨이이고, KB
   게이트웨이는 `knowledge_service.gateway_access(user)` 가 읽을 수 있다고 한 것만 넣습니다.
   플랫폼 Lambda 툴 Gateway에서는 `tool_grants[게이트웨이 ID]`의 도구만 일반 사용자에게 허용합니다.
   그 밖의 게이트웨이는 `denied_tools`로 다른 팀 전용 툴을 제한합니다.
-- `enforce` 에서 통행증을 쓰지 못하면 턴을 시작하지 않습니다. `log_only` 에서는 그대로 진행하고
-  검문이 `no_pass` 로 기록합니다.
+- `enforce` 에서 권한 기록을 쓰지 못하면 턴을 시작하지 않습니다. `log_only` 에서는 그대로 진행하고
+  사용자 확인이 `no_pass` 로 기록합니다.
 - 서버가 직접 부르는 호출(MCP Apps 버튼, MCP 서버 점검)은 `server_call(user, gateway_id)` 가
-  `srv-` 세션의 일회성 통행증을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
-- 검문이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
+  `srv-` 세션의 일회성 권한 기록을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
+- 사용자 확인이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
   사용량 원장에 `kind="identity"` 로 남기고 에이전트 현황의 정책 패널이 사유와 함께 보여 줍니다.
 
 Harness 의 실행 전 확인 훅은 microVM 의 실행 역할로 호출되므로, 훅이 쓴 질문은 서버가
@@ -339,7 +339,11 @@ MCP 서버의 `resources/read`를 호출하고, 리소스 `_meta.ui`(`csp`, `per
 **요청**:
 ```json
 {
+  "thread_id": "스레드 ID",
+  "tool_call_id": "원래 도구 호출 ID",
+  "message_id": "mcpApp.messageId 값",
   "record_id": "레지스트리 record_id",
+  "record_revision": "mcpApp.recordRevision 값",
   "uri": "ui://app/index.html"
 }
 ```
@@ -360,22 +364,24 @@ MCP 서버의 `resources/read`를 호출하고, 리소스 `_meta.ui`(`csp`, `per
 ```
 
 **과정**:
-1. `record_id`로 레지스트리에서 MCP 서버 엔드포인트 조회 (`server.remotes[].url`)
+1. `record_id`의 현재 승인 리비전에 대한 접근 권한을 확인하고, 호출 때 저장한 `record_revision`과 일치하는지 검사합니다. 리비전이 바뀌면 409를 반환합니다.
 2. 해당 서버에 `resources/read` 호출 (AgentCore 엔드포인트면 SigV4 자동 서명)
 3. MIME이 정확히 `text/html;profile=mcp-app`인지 검증하고 `_meta.ui` 추출
 
 ### `/api/mcp-apps/tools/call` (POST)
 
-iframe 내 앱이 MCP 도구를 호출합니다. 게이트웨이 접두사(`<target>___<tool>`)는 벗겨서
-찾되, `visibility` 판정은 벗긴 뒤의 원본 툴로 합니다. `visibility`에 `"app"`이 없으면
-403, 없는 툴이면 400.
+앱이 새 실행을 요청하면 호스트에서 사용자가 확인합니다. 서버는 스레드 소유권, 저장된 호출의 레코드와 현재 리비전을 확인합니다. 게이트웨이를 거친 원래 호출의 후속 도구는 같은 게이트웨이와 타깃으로 보냅니다. 게이트웨이에 등록된 전체 도구 이름과 명시적 앱 가시성을 검사하며, 사용자 권한 기록을 발급할 수 없으면 503을 반환합니다. HTML 리소스는 확인한 원본 MCP 서버에서 읽습니다.
 
 **인증**: `current_user` (login 필수)
 
 **요청**:
 ```json
 {
+  "thread_id": "스레드 ID",
+  "tool_call_id": "원래 도구 호출 ID",
+  "message_id": "mcpApp.messageId 값",
   "record_id": "레지스트리 record_id",
+  "record_revision": "mcpApp.recordRevision 값",
   "tool_name": "도구 이름",
   "arguments": { "...도구 인자..." }
 }
@@ -399,7 +405,7 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 여전히 `/tools/call`의 검사를 거칩니다. 게이트웨이 접두사 이름은 벗겨서 찾되 `name`은
 호스트가 부른 이름 그대로 돌려줍니다(앱이 그 이름으로 다시 호출하기 때문).
 
-**요청**: `{ "record_id": "...", "tool_name": "..." }` → **응답**: `{ "success": true, "tool": { "name", "description", "inputSchema", "_meta" } }`
+**요청**: `{ "thread_id": "...", "tool_call_id": "...", "message_id": "...", "record_id": "...", "record_revision": "...", "tool_name": "..." }` → **응답**: `{ "success": true, "tool": { "name", "description", "inputSchema", "_meta" } }`
 
 ### 앱 → 대화·모델 (`ui/message`, `ui/update-model-context`)
 
@@ -417,6 +423,8 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 런타임(`agent-runtime/main.py`)과 harness 경로(`_app_signal_for`) 모두. 규격의
 "UI preloading": 호스트가 인자가 다 모이기 전에 앱을 띄우고
 `ui/notifications/tool-input-partial`로 인자를 스트리밍할 수 있어야 합니다.
+
+서버는 실행한 MCP 연결의 엔드포인트와 도구 이름을 승인된 레코드 하나에 연결합니다. Harness에서는 호출에 적용한 도구 구성과 스트림의 MCP 서버 이름을 사용합니다. 게이트웨이 호출은 해당 타깃의 MCP 서버 엔드포인트를 확인합니다. 스레드에 호출 ID와 레코드 ID·리비전을 함께 저장합니다. 출처를 확인할 수 없는 과거 호출에서는 앱을 열지 않습니다. 앱에 보내는 결과는 해당 호출 ID로 대화에 저장된 값입니다. 원래 결과가 없거나 외부 저장 안내문만 있으면 화면에 표시하고, 앱이 새 실행을 요청하면 사용자가 확인합니다.
 
 **설계 이유**: MCP Apps 앱 사용자는 일반 사용자이므로, 엔드포인트를 레지스트리
 `record_id`로만 정하는 저권한 엔드포인트를 둡니다. 요청 본문의 서버 설정으로 접속하던

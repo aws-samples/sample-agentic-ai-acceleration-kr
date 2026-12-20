@@ -58,7 +58,7 @@ class Budget:
         self.user_over, self.team_over = user_over, team_over
         self.calls = []
 
-    def check_user(self, sub):
+    def check_user(self, sub, legacy_sub=""):
         self.calls.append(("user", sub))
         if self.user_over:
             raise BudgetExceeded("user", 5.0, 5_120_000, "Asia/Seoul")

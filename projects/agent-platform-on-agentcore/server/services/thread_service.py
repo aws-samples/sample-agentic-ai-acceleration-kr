@@ -1,14 +1,62 @@
 """
 Thread service for business logic
 """
+import random
+import time
 import uuid
-from typing import Dict, Any, List, Optional
+from functools import wraps
+from typing import Dict, Any, Callable, List, Optional
 from datetime import datetime
 
-from repositories.thread_repository import ThreadAlreadyExists, ThreadNotFound, ThreadRepository
+from repositories.thread_repository import ThreadAlreadyExists, ThreadConflict, ThreadNotFound, ThreadRepository
 from models.thread import Thread, ThreadStateUpdate, ThreadStatus
 from models.common import ThreadStatus as ThreadStatusEnum
 from core.config import LEGACY_BASIC_CHAT_RECORD_ID, OVERRIDES_METADATA_KEY
+
+
+def retry_conflicts(change):
+    """Reapply a logical edit to a fresh row when another writer committed first."""
+    @wraps(change)
+    def apply(*args, **kwargs):
+        for attempt in range(8):
+            try:
+                return change(*args, **kwargs)
+            except ThreadConflict:
+                if attempt == 7:
+                    raise
+                # A direct PutItem may race an in-flight turn transaction.
+                time.sleep(random.uniform(0, min(0.1, 0.005 * 2**attempt)))
+    return apply
+
+
+@retry_conflicts
+def mutate_thread(service: "ThreadService", thread_id: str, change: Callable[[Thread], None]) -> Thread:
+    thread = service.get_thread(thread_id)
+    if thread is None:
+        raise ThreadNotFound(f"Thread {thread_id} not found")
+    if thread.values is None:
+        thread.values = {}
+    change(thread)
+    thread.updated_at = datetime.utcnow().isoformat()
+    service.repository.update(thread_id, thread)
+    return thread
+
+
+def save_messages(service: "ThreadService", thread_id: str, messages: list, *, append_only: bool = False) -> Thread:
+    """Apply this edit to the latest transcript. Untyped and id-less messages append."""
+    def change(thread):
+        stored = list(thread.values.get("messages") or [])
+        for message in messages:
+            if isinstance(message, dict) and message.get("id") and message.get("type"):
+                index = next((i for i, old in enumerate(stored) if isinstance(old, dict)
+                              and old.get("type") == message["type"] and old.get("id") == message["id"]), None)
+                if index is not None:
+                    if not append_only:
+                        stored[index] = message
+                    continue
+            stored.append(message)
+        thread.values["messages"] = stored
+    return mutate_thread(service, thread_id, change)
 
 
 class ThreadForbidden(Exception):
@@ -142,6 +190,7 @@ class ThreadService:
         messages = (thread.values or {}).get("messages")
         return bool(messages)
 
+    @retry_conflicts
     def get_or_create_thread(
         self,
         thread_id: str,
@@ -247,88 +296,23 @@ class ThreadService:
         thread.basic_chat_model_id = None
         return thread
 
-    def update_thread_state(
-        self,
-        thread_id: str,
-        update: ThreadStateUpdate,
-    ) -> Thread:
-        """Update thread state"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
+    def update_thread_state(self, thread_id: str, update: ThreadStateUpdate) -> Thread:
+        def change(thread):
+            if update.values:
+                thread.values.update(update.values)
+            if update.metadata:
+                thread.metadata = {**(thread.metadata or {}), **update.metadata}
+        return mutate_thread(self, thread_id, change)
 
-        # Merge values
-        if update.values:
-            if thread.values is None:
-                thread.values = {}
-            thread.values.update(update.values)
-        
-        # Merge metadata if provided
-        if update.metadata:
-            if thread.metadata is None:
-                thread.metadata = {}
-            thread.metadata.update(update.metadata)
+    def update_thread_status(self, thread_id: str, status: ThreadStatusEnum) -> Thread:
+        def change(thread):
+            thread.status = status
+        return mutate_thread(self, thread_id, change)
 
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
+    def update_thread_messages(self, thread_id: str, messages: List[Dict[str, Any]]) -> Thread:
+        return save_messages(self, thread_id, messages)
 
-    def update_thread_status(
-        self,
-        thread_id: str,
-        status: ThreadStatusEnum,
-    ) -> Thread:
-        """Update thread status"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
-        
-        thread.status = status
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
-
-    def update_thread_messages(
-        self,
-        thread_id: str,
-        messages: List[Dict[str, Any]],
-    ) -> Thread:
-        """Update thread messages - saves both human and AI messages"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
-        
-        if thread.values is None:
-            thread.values = {}
-        if "messages" not in thread.values:
-            thread.values["messages"] = []
-        
-        existing_messages = thread.values["messages"]
-        
-        # Update messages: replace messages with same ID and type, or add new
-        # Preserve order by finding and replacing in place, or appending at the end
-        for new_msg in messages:
-            if isinstance(new_msg, dict) and new_msg.get("id") and new_msg.get("type"):
-                msg_id = new_msg.get("id")
-                msg_type = new_msg.get("type")
-                
-                # Find and replace existing message with same ID and type
-                found = False
-                for i, existing_msg in enumerate(existing_messages):
-                    if isinstance(existing_msg, dict) and existing_msg.get("id") == msg_id and existing_msg.get("type") == msg_type:
-                        existing_messages[i] = new_msg
-                        found = True
-                        break
-                
-                # If not found, append new message (maintains order)
-                if not found:
-                    existing_messages.append(new_msg)
-            else:
-                # Messages without ID or type are always added (for backward compatibility)
-                existing_messages.append(new_msg)
-        
-        thread.values["messages"] = existing_messages
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
-
+    @retry_conflicts
     def merge_thread_values(
         self,
         thread_id: str,

@@ -238,9 +238,10 @@ export class ApiClient {
   }
 
   /** App user login via Cognito USER_PASSWORD_AUTH. */
-  async login(params: { username: string; password: string }) {
+  async login(params: { username: string; password: string; session?: string }) {
     return this.request<{
       success: boolean;
+      new_password_required?: { username: string; session: string };
       access_token?: string;
       id_token?: string;
       refresh_token?: string;

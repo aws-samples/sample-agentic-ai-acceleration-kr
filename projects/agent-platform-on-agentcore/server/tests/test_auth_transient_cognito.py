@@ -81,3 +81,28 @@ def test_refresh_forwards_client_secret_and_returns_rotated_token(monkeypatch):
     app = FastAPI()
     app.include_router(auth_routes.router)
     assert TestClient(app).post("/api/auth/refresh", json={"refresh_token": "old"}).json()["refresh_token"] == "new"
+
+
+def test_invitee_sets_a_permanent_password_before_receiving_tokens(monkeypatch):
+    from unittest.mock import Mock
+
+    pool = Mock()
+    pool.initiate_auth.return_value = {"ChallengeName": "NEW_PASSWORD_REQUIRED", "Session": "first-login",
+                                       "ChallengeParameters": {"USER_ID_FOR_SRP": "pool-username"}}
+    pool.respond_to_auth_challenge.return_value = {
+        "AuthenticationResult": {"IdToken": "id", "AccessToken": "access", "RefreshToken": "refresh"}}
+    monkeypatch.setattr(auth_routes, "_cognito", lambda region: pool)
+    monkeypatch.setattr(auth_routes, "_get_cognito_config", lambda: ("client", "region", "test-secret"))
+    app = FastAPI()
+    app.include_router(auth_routes.router)
+    client = TestClient(app)
+    result = client.post("/api/auth/login", json={"username": "user@example.com", "password": "temporary"}).json()
+    challenge = result["new_password_required"]
+    assert challenge == {"username": "pool-username", "session": "first-login"}
+    assert not result["access_token"]
+    response = client.post("/api/auth/login", json={**challenge, "password": "new-password"}).json()
+    assert response["success"] and response["access_token"] == "access"
+    pool.respond_to_auth_challenge.assert_called_once_with(
+        ClientId="client", ChallengeName="NEW_PASSWORD_REQUIRED", Session="first-login",
+        ChallengeResponses={"USERNAME": "pool-username", "NEW_PASSWORD": "new-password",
+                            "SECRET_HASH": auth_routes._secret_hash("pool-username", "client", "test-secret")})

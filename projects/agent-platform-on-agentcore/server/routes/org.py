@@ -716,8 +716,9 @@ def _apps_people_changed(why: str) -> None:
     handed out are re-decided instead of lasting until they run out."""
     try:
         app_hosting_service.people_changed(why)
-    except Exception:
-        logger.warning("Could not revoke hosted-app passes after %s", why, exc_info=True)
+    except Exception as exc:
+        logger.error("Could neither revoke nor queue hosted-app revocation after %s", why, exc_info=True)
+        raise HTTPException(status_code=503, detail="조직 변경은 저장되었지만 앱 입장권 회수에 실패했습니다.") from exc
 
 
 def _admins_left_without(sub: str) -> int:
@@ -793,12 +794,20 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
             narrowed = narrowed or body.role != "admin"
             undo.append(("user.update_role", lambda: _directory().set_role(person, person.role),
                          {"role": body.role}, {"role": person.role}))
-        if body.teams is not None and sorted(body.teams) != sorted(person.teams):
-            _directory().set_teams(person, body.teams)
-            _audit().record(user, "user.update_teams", person.email or sub, before={"teams": person.teams}, after={"teams": body.teams})
-            narrowed = narrowed or bool(set(person.teams) - set(body.teams))
-            undo.append(("user.update_teams", lambda: _directory().set_teams(person, person.teams),
-                         {"teams": body.teams}, {"teams": person.teams}))
+        if body.teams is not None:
+            old_teams = None
+
+            def record_teams(before, after):
+                nonlocal narrowed, old_teams
+                narrowed = narrowed or bool(set(before) - set(after))
+                old_teams = before
+                _audit().record(user, "user.update_teams", person.email or sub,
+                                before={"teams": before}, after={"teams": after})
+
+            _directory().set_teams(person, body.teams, on_change=record_teams)
+            if old_teams is not None:
+                undo.append(("user.update_teams", lambda: _directory().set_teams(person, old_teams, on_change=record_teams),
+                             {"teams": body.teams}, {"teams": old_teams}))
         if body.enabled is not None and body.enabled != person.enabled:
             _directory().set_enabled(person, body.enabled)
             _audit().record(user, "user.enable" if body.enabled else "user.disable", person.email or sub)
@@ -809,7 +818,8 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
         for action, put_back, changed, original in reversed(undo):
             try:
                 put_back()
-                _audit().record(user, action, person.email or sub, before=changed, after=original)
+                if action != "user.update_teams":  # record_teams audited the applied rollback
+                    _audit().record(user, action, person.email or sub, before=changed, after=original)
             except Exception:
                 logger.error("Could not undo %s for %s (now %s, was %s)", action, sub, changed, original, exc_info=True)
         if isinstance(exc, NotCognitoUser):

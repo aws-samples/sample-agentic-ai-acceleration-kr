@@ -396,8 +396,8 @@ variable "policy_mode" {
 
 variable "identity_gate_mode" {
   type        = string
-  description = "Identity gate: every gateway tool call is checked against the person in the chat (modules/identity_gate). off = not deployed. log_only = every call is judged and recorded but goes on; the record says what enforce would refuse. enforce = a call without a valid pass for the person is refused. Start in log_only, read the would_deny records, then enforce. The built-in tools gateway takes the same value through its own deploy.py (--identity-gate-mode)."
-  default     = "log_only"
+  description = "Verify the caller's turn pass on gateway tool calls. enforce refuses invalid passes. Explicitly select log_only to observe decisions, or off to disable the gate."
+  default     = "enforce"
 
   validation {
     condition     = contains(["off", "log_only", "enforce"], var.identity_gate_mode)

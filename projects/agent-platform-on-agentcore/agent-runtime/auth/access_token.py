@@ -1,6 +1,7 @@
 """게이트웨이(AWS_IAM) MCP 툴 로딩. 실행 역할 SigV4로 서명한다."""
 import logging
 import os
+import sys
 import time
 
 from auth.mcp_transport import streamablehttp_client
@@ -16,6 +17,11 @@ SESSION_SCOPE_HEADER = "X-Agent-Session-Scope"
 PASS_HEADER = "X-Platform-Pass"
 
 
+def mcp_endpoint(gateway_endpoint):
+    base = gateway_endpoint.rstrip("/")
+    return base if base.endswith("/mcp") else f"{base}/mcp"
+
+
 def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
     """SigV4로 서명해 MCP 서버에서 툴을 로드한다.
 
@@ -26,8 +32,8 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
     헤더가 없으면 역할 하나에 샌드박스 하나가 되어 다른 사용자의 파일이 보였다
     (도쿄 스택 실측, 2026-10-21). 인터셉터가 없는 게이트웨이는 헤더를 무시한다.
 
-    ``pass_key``(서버가 payload 로 보낸 세션 통행 키)는 ``X-Platform-Pass`` 헤더로
-    실린다. 게이트웨이의 검문 Lambda 가 이 값으로 "이 호출이 지금 대화 중인 사람의
+    ``pass_key``(서버가 payload 로 보낸 세션 확인 키)는 ``X-Platform-Pass`` 헤더로
+    실린다. 게이트웨이의 사용자 확인 Lambda 가 이 값으로 "이 호출이 지금 대화 중인 사람의
     턴에서 왔다"를 확인한다. 로그에 남기지 않는다.
     """
     from strands.tools.mcp import MCPClient
@@ -38,8 +44,7 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
     # ends in `/mcp` and older terraform outputs passed it through, so both shapes
     # reach this code. Appending unconditionally produced `/mcp/mcp` → 400 → zero
     # tools loaded. Join idempotently, like infra/builtin_tools_gateway/mcp_client.py.
-    base = gateway_endpoint.rstrip("/")
-    client_kwargs = {"url": base if base.endswith("/mcp") else f"{base}/mcp"}
+    client_kwargs = {"url": mcp_endpoint(gateway_endpoint)}
     if factory:
         client_kwargs["httpx_client_factory"] = factory
     headers = {}
@@ -51,7 +56,20 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
         client_kwargs["headers"] = headers
 
     mcp_client = MCPClient(lambda: streamablehttp_client(**client_kwargs))
-    mcp_client.__enter__()
+    try:
+        mcp_client.__enter__()
+        tools = _list_pages(mcp_client)
+    except BaseException:
+        # MCPClient.stop also handles a partially initialized transport.
+        try:
+            mcp_client.__exit__(*sys.exc_info())
+        except Exception:
+            logger.exception("Could not close MCP client after initialization failed")
+        raise
+    return tools, mcp_client
+
+
+def _list_pages(mcp_client):
     # tools/list is paginated: the gateway returns one page plus a `nextCursor`,
     # which Strands surfaces as `PaginatedList.pagination_token`. A single
     # `list_tools_sync()` yields only the first page and silently drops the rest —
@@ -93,4 +111,4 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
         if not token:
             break
     logger.info(f"Loaded {len(tools)} tools from MCP server")
-    return tools, mcp_client
+    return tools

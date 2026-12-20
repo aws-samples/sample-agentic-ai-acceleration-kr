@@ -394,34 +394,7 @@ locals {
   } : {}
 }
 
-module "ecs" {
-  source             = "../../modules/ecs"
-  project            = var.project
-  region             = var.region
-  vpc_id             = module.network.vpc_id
-  public_subnet_ids  = module.network.public_subnet_ids
-  private_subnet_ids = module.network.private_subnet_ids
-  alb_sg_id          = module.network.alb_sg_id
-  web_sg_id          = module.network.web_sg_id
-  server_sg_id       = module.network.server_sg_id
-  execution_role_arn = module.iam.execution_role_arn
-  task_role_arn      = module.iam.task_role_arn
-  web_task_role_arn  = module.iam.web_task_role_arn
-  server_image       = var.server_image
-  web_image          = var.web_image
-  desired_count      = var.desired_count
-  server_cpu         = var.server_cpu
-  server_memory      = var.server_memory
-  web_cpu            = var.web_cpu
-  web_memory         = var.web_memory
-  web_tasks          = var.web_tasks
-  server_tasks       = var.server_tasks
-  enable_https       = local.https_enabled
-  certificate_arn    = var.certificate_arn
-  enable_http2       = var.alb_enable_http2
-
-  namespace_name = local.namespace_name
-
+locals {
   server_env = merge({
     AWS_REGION             = var.region
     PLATFORM               = var.project
@@ -510,6 +483,37 @@ module "ecs" {
     # The stack's own source bucket, which managed S3 knowledge bases write to.
     KNOWLEDGE_PLATFORM_SOURCE_BUCKET = module.s3_knowledge.source_bucket_name
   }, local.app_hosting_env)
+}
+
+module "ecs" {
+  source             = "../../modules/ecs"
+  project            = var.project
+  region             = var.region
+  vpc_id             = module.network.vpc_id
+  public_subnet_ids  = module.network.public_subnet_ids
+  private_subnet_ids = module.network.private_subnet_ids
+  alb_sg_id          = module.network.alb_sg_id
+  web_sg_id          = module.network.web_sg_id
+  server_sg_id       = module.network.server_sg_id
+  execution_role_arn = module.iam.execution_role_arn
+  task_role_arn      = module.iam.task_role_arn
+  web_task_role_arn  = module.iam.web_task_role_arn
+  server_image       = var.server_image
+  web_image          = var.web_image
+  desired_count      = var.desired_count
+  server_cpu         = var.server_cpu
+  server_memory      = var.server_memory
+  web_cpu            = var.web_cpu
+  web_memory         = var.web_memory
+  web_tasks          = var.web_tasks
+  server_tasks       = var.server_tasks
+  enable_https       = local.https_enabled
+  certificate_arn    = var.certificate_arn
+  enable_http2       = var.alb_enable_http2
+
+  namespace_name = local.namespace_name
+
+  server_env = local.server_env
 
   web_env = {
     # The web container proxies API calls at runtime rather than baking in a

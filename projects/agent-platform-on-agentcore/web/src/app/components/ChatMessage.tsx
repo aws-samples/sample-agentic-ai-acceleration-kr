@@ -7,6 +7,7 @@ import { ToolCallBox } from "@/app/components/ToolCallBox";
 import { ToolApprovalCard } from "@/app/components/ToolApprovalCard";
 import { approvalLabel, awaitingApproval } from "@/hooks/toolApproval.mjs";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
+import { boundAppCall } from "@/lib/mcp-apps/frame";
 import { McpAppView } from "@/app/components/McpAppView";
 import { ArtifactCard } from "@/app/components/ArtifactCard";
 import { MessageAttachment } from "@/app/components/MessageAttachment";
@@ -349,30 +350,36 @@ export const ChatMessage = React.memo<ChatMessageProps>(
               {mcpApps && mcpApps.length > 0 && (
                 <div className="mt-4 space-y-4">
                   {mcpApps.map((app, idx) => {
-                    // The app is a view onto this tool call, so it needs the call's
-                    // input and result. Without them the view never receives
-                    // ui/notifications/tool-result and its controls stay disabled —
-                    // the app renders but does nothing.
-                    const call = toolCalls.find(
-                      (tc: ToolCall) => tc.id === app.toolCallId
-                    );
+                    const call = boundAppCall(toolCalls, app);
+                    if (!call || !threadIdParam) {
+                      return (
+                        <p key={`unbound-${idx}`} className="text-sm text-muted-foreground">
+                          이 도구 호출의 MCP 앱 출처를 확인할 수 없습니다.
+                        </p>
+                      );
+                    }
                     const cancelled = (
                       (stream?.values?.cancelledToolCalls as string[] | undefined) ?? []
                     ).includes(app.toolCallId);
                     return (
-                    <McpAppView
-                      key={`${app.toolCallId}-${idx}`}
-                      recordId={app.recordId}
-                      resourceUri={app.resourceUri}
-                      toolName={app.toolName}
-                      toolCallId={app.toolCallId}
-                      toolInput={call?.args}
-                      toolStatus={call?.status}
-                      toolResult={call?.result}
-                      toolCancelled={cancelled}
-                      onAppMessage={onAppMessage}
-                      onModelContext={onAppModelContext}
-                    />
+                      <McpAppView
+                        key={`${app.toolCallId}-${app.recordId}-${app.recordRevision}-${app.resourceUri}`}
+                        threadId={threadIdParam}
+                        messageId={app.messageId}
+                        recordId={app.recordId}
+                        recordRevision={app.recordRevision}
+                        resourceUri={app.resourceUri}
+                        toolName={app.toolName}
+                        serverToolName={app.serverToolName}
+                        toolCallId={app.toolCallId}
+                        toolInput={call.args}
+                        toolStatus={call.status}
+                        turnInFlight={isLoading}
+                        toolResult={call.result}
+                        toolCancelled={cancelled}
+                        onAppMessage={onAppMessage}
+                        onModelContext={onAppModelContext}
+                      />
                     );
                   })}
                 </div>

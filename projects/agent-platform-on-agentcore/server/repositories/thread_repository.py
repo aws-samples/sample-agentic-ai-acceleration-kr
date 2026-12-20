@@ -1,15 +1,26 @@
 """
 Thread repository for data access
 """
+import gzip
 import json
+import logging
+import secrets
+import uuid
+from functools import cached_property
 from typing import Dict, List, Optional, Any
-from datetime import datetime
+
+import boto3
 from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Attr, Key
 
-from repositories.base import DynamoDBRepository
+from core.config import ARTIFACTS_BUCKET
+from repositories.base import BOTO_CONFIG, DynamoDBRepository
+from services.run_leases import current_fence, RunLeaseUnavailable
 from models.thread import Thread
 from models.common import ThreadStatus
+
+
+logger = logging.getLogger(__name__)
 
 
 # The list indexes (infra/modules/dynamodb). Each is <attr> + updated_at.
@@ -52,12 +63,22 @@ def summary_of(values: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"messages": out, "turns": sum(1 for m in messages if m.get("type") == "ai")}
 
 
-# DynamoDB refuses an item over 400 KB. A thread that reached it made every
-# later turn fail at its first save with a bare 500 — the conversation could
-# never be continued (bst load test, 2026-10-18). The stored transcript is what
-# the UI shows; the agent's context comes from AgentCore Memory. So a transcript
-# near the cap is compacted on save, leaving room for the other attributes.
+# Inline-only local installations reserve headroom when compacting history.
 VALUES_MAX_BYTES = 380_000
+ITEM_MAX_BYTES = 400 * 1024
+
+
+def _item_bytes(item: dict) -> int:
+    # The row contains strings, a small integer revision and two string maps.
+    def size(value):
+        if isinstance(value, dict):
+            return 3 + len(value) + sum(len(k.encode()) + size(v) for k, v in value.items())
+        if isinstance(value, str):
+            return len(value.encode())
+        return 21  # upper bound for a DynamoDB number
+    return size(item)
+
+
 # Prefer to keep recent tool results whole when clipping older results is enough.
 RECENT_MESSAGES_KEPT = 10
 TOOL_RESULT_CLIP = 2_000
@@ -108,7 +129,38 @@ def fit_values(values: Optional[Dict[str, Any]], limit: int = VALUES_MAX_BYTES) 
             trimmed += 1
         out["trimmed_messages"] = trimmed
         text = json.dumps(out)
+    if len(text.encode()) > limit:
+        # Local installations without an object bucket keep a bounded preview of
+        # an unusually large final answer or question, including multi-byte text.
+        # Never silently discard settings, files or metadata to make room.
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            for key in ("content", "reasoning", "tool_calls", "charts", "verifications"):
+                if key not in message:
+                    continue
+                raw = message[key]
+                preview = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+                if len(json.dumps(raw)) > TOOL_RESULT_CLIP:
+                    if key in ("content", "reasoning"):
+                        message[key] = preview[:TOOL_RESULT_CLIP] + " …[clipped to fit the 400 KB store]"
+                    else:
+                        message.pop(key)
+                    message["clipped"] = True
+            text = json.dumps(out)
+            if len(text.encode()) <= limit:
+                break
+    if len(text.encode()) > limit:
+        raise ThreadTooLarge("Thread data exceeds the available storage limit")
     return text
+
+
+class ThreadConflict(Exception):
+    """Another writer committed this revision first."""
+
+
+class ThreadTooLarge(Exception):
+    """The inline thread cannot fit and object storage is unavailable."""
 
 
 class ThreadNotFound(ValueError):
@@ -122,119 +174,193 @@ class ThreadAlreadyExists(Exception):
 class ThreadRepository(DynamoDBRepository):
     """Thread repository using DynamoDB"""
 
-    @staticmethod
-    def _index_fields(thread: Thread, item: Dict[str, Any]) -> Dict[str, Any]:
-        """Add the list-index attributes and drop the empty ones.
+    bucket = ARTIFACTS_BUCKET
 
-        DynamoDB rejects an empty string as a secondary-index key, so an
-        unowned or not-yet-pinned thread must omit `owner_sub`/`agent_record_id`
-        rather than store "" (a read gives "" back either way, see _to_thread)."""
-        item["scope"] = SCOPE_ALL
-        item["summary"] = json.dumps(summary_of(thread.values), ensure_ascii=False)
-        item["values"] = fit_values(thread.values)
-        for key in ("owner_sub", "agent_record_id"):
-            if not item.get(key):
-                item.pop(key, None)
-        return item
+    @cached_property
+    def blobs(self):
+        return boto3.client("s3", region_name=self.region_name, config=BOTO_CONFIG)
 
-    def create(self, thread: Thread) -> Thread:
-        """Create a new thread"""
+    def _item(self, thread: Thread) -> dict:
         item = {
             "thread_id": thread.thread_id,
             "created_at": thread.created_at,
             "updated_at": thread.updated_at,
+            "revision": thread._revision + 1,
+            "write_id": secrets.token_hex(16),
             "status": thread.status.value if isinstance(thread.status, ThreadStatus) else thread.status,
-            "values": json.dumps(thread.values) if thread.values else "{}",
-            "metadata": json.dumps(thread.metadata) if thread.metadata else "{}",
-            "owner_sub": thread.owner_sub or "",
-            "agent_record_id": thread.agent_record_id or "",
-            "agent_name": thread.agent_name or "",
+            "scope": SCOPE_ALL,
+            "summary": json.dumps(summary_of(thread.values), ensure_ascii=False),
+            "metadata": json.dumps(thread.metadata or {}, ensure_ascii=False),
+            "values": json.dumps(thread.values or {}, ensure_ascii=False),
+            "agent_name": thread.agent_name,
         }
-        if thread.basic_chat_model_id:
-            item["basic_chat_model_id"] = thread.basic_chat_model_id
+        for key in ("owner_sub", "agent_record_id", "basic_chat_model_id"):
+            if value := getattr(thread, key):
+                item[key] = value
         if thread.agent_target:
             item["agent_target"] = {k: v for k, v in thread.agent_target.items() if v}
+        total = _item_bytes(item)
+        if total <= ITEM_MAX_BYTES:
+            return item
+        if not self.bucket:
+            available = ITEM_MAX_BYTES - total + len(item["values"].encode())
+            item["values"] = fit_values(thread.values, min(available, VALUES_MAX_BYTES))
+            return item
+
+        # Immutable candidates: two concurrent saves cannot overwrite each
+        # other's blob before DynamoDB selects the winning revision.
+        key = f"thread-state/{thread.thread_id}/{uuid.uuid4().hex}.json.gz"
+        data = gzip.compress(json.dumps({"values": thread.values or {}, "metadata": thread.metadata or {}},
+                                        ensure_ascii=False).encode())
+        item["values"] = "{}"
+        item["snapshot"] = {"Key": key}
+        response = self.blobs.put_object(Bucket=self.bucket, Key=key, Body=data,
+                                         ContentType="application/json", ContentEncoding="gzip")
+        if version := response.get("VersionId"):
+            item["snapshot"]["VersionId"] = version
+        # 'null' is an internal marker in the already-projected metadata string.
+        # API metadata is always an object. Ordinary lists still need only the GSI.
+        if _item_bytes(item) > ITEM_MAX_BYTES:
+            item["metadata"] = "null"
+        if _item_bytes(item) > ITEM_MAX_BYTES:
+            self._discard(item["snapshot"])
+            raise ThreadTooLarge("Thread index fields exceed the storage limit")
+        return item
+
+    def _discard(self, snapshot):
+        if snapshot:
+            try:
+                self.blobs.delete_object(Bucket=self.bucket, **snapshot)
+            except Exception:
+                logger.warning("Could not remove old thread snapshot %s", snapshot["Key"], exc_info=True)
+
+    def _current_write(self, thread_id):
+        # An SDK retry of PutItem can fail its condition after the first request
+        # committed but its response was lost. Retain the blob that commit names.
+        return self.table.get_item(Key={"thread_id": thread_id}, ConsistentRead=True,
+                                   ProjectionExpression="thread_id, write_id").get("Item")
+
+    def create(self, thread: Thread) -> Thread:
+        item = self._item(thread)
         try:
-            self.table.put_item(Item=self._index_fields(thread, item),
-                                ConditionExpression="attribute_not_exists(thread_id)")
+            self.table.put_item(Item=item, ConditionExpression="attribute_not_exists(thread_id)")
         except ClientError as exc:
-            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            current = self._current_write(thread.thread_id)
+            if not current or current.get("write_id") != item["write_id"]:
+                self._discard(item.get("snapshot"))
                 raise ThreadAlreadyExists(thread.thread_id) from exc
-            raise
+        thread._revision = item["revision"]
+        thread._snapshot = item.get("snapshot")
         return thread
 
     def get(self, thread_id: str) -> Optional[Thread]:
-        """Ownership checks and a first read after allocation need the current row."""
-        response = self.table.get_item(Key={"thread_id": thread_id}, ConsistentRead=True)
-        return self._to_thread(response["Item"]) if "Item" in response else None
+        for _ in range(5):
+            item = self.table.get_item(Key={"thread_id": thread_id}, ConsistentRead=True).get("Item")
+            if item is None:
+                return None
+            try:
+                return self._read_thread(item)
+            except ClientError as exc:
+                # A concurrent commit/deletion may reclaim the old object between
+                # the table read and the download. Re-read the authoritative pointer.
+                if exc.response["Error"]["Code"] not in ("NoSuchKey", "NoSuchVersion", "404"):
+                    raise
+        raise ThreadConflict(f"Thread {thread_id} changed while being read")
+
+    def _read_thread(self, item: dict) -> Thread:
+        if snapshot := item.get("snapshot"):
+            response = self.blobs.get_object(Bucket=self.bucket, **snapshot)
+            body = response["Body"]
+            try:
+                payload = json.loads(gzip.decompress(body.read()))
+            finally:
+                body.close()
+            return self._to_thread(item, payload)
+        return self._to_thread(item)
+
+    def from_scan_item(self, item: dict) -> Optional[Thread]:
+        # An eventually consistent scan/batch may name a superseded snapshot.
+        return self.get(item["thread_id"]) if item.get("snapshot") else self._to_thread(item)
 
     @staticmethod
-    def _to_thread(item: Dict[str, Any]) -> Thread:
-        """Build a Thread from a raw DynamoDB item.
-
-        Shared by get() and search() so the owner and agent fields can never be
-        read back on one path and dropped on the other.
-        """
-        return Thread(
+    def _to_thread(item: Dict[str, Any], payload=None) -> Thread:
+        thread = Thread(
             thread_id=item["thread_id"],
             created_at=item["created_at"],
             updated_at=item["updated_at"],
             status=item.get("status", "idle"),
-            values=json.loads(item.get("values", "{}")),
-            metadata=json.loads(item.get("metadata", "{}")),
+            values=payload["values"] if payload is not None else json.loads(item.get("values", "{}")),
+            metadata=payload["metadata"] if payload is not None else json.loads(item.get("metadata", "{}")),
             owner_sub=item.get("owner_sub", ""),
             agent_record_id=item.get("agent_record_id", ""),
             agent_name=item.get("agent_name", ""),
             basic_chat_model_id=item.get("basic_chat_model_id") or None,
             agent_target=item.get("agent_target") or None,
         )
+        thread._revision = int(item.get("revision", 0))
+        thread._snapshot = item.get("snapshot")
+        return thread
 
     def update(self, thread_id: str, thread: Thread) -> Thread:
-        """Update thread"""
-        # This is a whole-item put_item, not an UpdateExpression: any attribute
-        # missing from this dict is erased. `owner_sub` therefore has to be
-        # carried explicitly, or the first PATCH /state after creation would
-        # silently unown the thread and every later read would 403. The agent
-        # fields have the same hazard with a quieter symptom: dropping
-        # agent_record_id unpins the thread, and the next turn from a different
-        # agent would be accepted into it.
-        item = {
-            "thread_id": thread.thread_id,
-            "updated_at": thread.updated_at,
-            "status": thread.status.value if isinstance(thread.status, ThreadStatus) else thread.status,
-            "values": json.dumps(thread.values) if thread.values else "{}",
-            "metadata": json.dumps(thread.metadata) if thread.metadata else "{}",
-            "owner_sub": thread.owner_sub or "",
-            "agent_record_id": thread.agent_record_id or "",
-            "agent_name": thread.agent_name or "",
-        }
-        if thread.basic_chat_model_id:
-            item["basic_chat_model_id"] = thread.basic_chat_model_id
-        if thread.agent_target:
-            item["agent_target"] = {k: v for k, v in thread.agent_target.items() if v}
-        # Preserve created_at - use thread's created_at if available, otherwise try to get from existing
-        if thread.created_at:
-            item["created_at"] = thread.created_at
-        else:
-            # Only fetch existing if created_at is not provided
+        if thread_id != thread.thread_id:
+            raise ValueError("Thread id differs from the row being updated")
+        if not thread.created_at:
             existing = self.get(thread_id)
-            if existing:
-                item["created_at"] = existing.created_at
-            else:
-                item["created_at"] = datetime.utcnow().isoformat()
-
+            if existing is None:
+                raise ThreadNotFound(f"Thread {thread_id} not found")
+            thread.created_at = existing.created_at
+        fence = current_fence.get()
+        if fence is not None:
+            fence.check(thread_id)
+        item = self._item(thread)
+        condition = "attribute_exists(thread_id) AND attribute_not_exists(revision)"
+        args = {}
+        if thread._revision:
+            condition = "revision = :revision"
+            args["ExpressionAttributeValues"] = {":revision": thread._revision}
+        put = dict(Item=item, ConditionExpression=condition, **args)
         try:
-            self.table.put_item(Item=self._index_fields(thread, item),
-                                ConditionExpression="attribute_exists(thread_id)")
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                raise ThreadNotFound(f"Thread {thread_id} not found") from exc
+            if fence is None:
+                self.table.put_item(**put)
+            else:
+                self.dynamodb.meta.client.transact_write_items(TransactItems=[
+                    {"ConditionCheck": fence.condition(thread_id)},
+                    {"Put": {"TableName": self.table_name, **put}},
+                ])
+        except RunLeaseUnavailable:
+            self._discard(item.get("snapshot"))
             raise
+        except ClientError as exc:
+            code = exc.response["Error"]["Code"]
+            if code == "TransactionConflictException":
+                self._discard(item.get("snapshot"))
+                raise ThreadConflict(f"Thread {thread_id} is being saved by another writer") from exc
+            if code == "TransactionCanceledException":
+                self._discard(item.get("snapshot"))
+                reasons = [reason.get("Code") for reason in exc.response.get("CancellationReasons", [])]
+                if reasons and reasons[0] == "ConditionalCheckFailed":
+                    fence.revoked.set()
+                    raise RunLeaseUnavailable("The run lease is no longer held") from exc
+                if reasons[1:] == ["ConditionalCheckFailed"] or "TransactionConflict" in reasons:
+                    raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
+            if code != "ConditionalCheckFailedException":
+                raise
+            current = self._current_write(thread_id)
+            if not current or current.get("write_id") != item["write_id"]:
+                self._discard(item.get("snapshot"))
+                if not current:
+                    raise ThreadNotFound(f"Thread {thread_id} not found") from exc
+                raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
+        self._discard(thread._snapshot)
+        thread._revision = item["revision"]
+        thread._snapshot = item.get("snapshot")
         return thread
 
     def delete(self, thread_id: str) -> None:
-        """Delete thread"""
-        self.table.delete_item(Key={"thread_id": thread_id})
+        response = self.table.delete_item(Key={"thread_id": thread_id}, ReturnValues="ALL_OLD")
+        self._discard(response.get("Attributes", {}).get("snapshot"))
 
     def search(
         self,
@@ -305,6 +431,11 @@ class ThreadRepository(DynamoDBRepository):
         while len(rows) < want:
             response = self.table.query(**kwargs)
             for item in response.get("Items", []):
+                if item.get("metadata") == "null":
+                    thread = self.get(item["thread_id"])
+                    if thread is None or (owner_sub is not None and thread.owner_sub != owner_sub):
+                        continue
+                    item["metadata"] = json.dumps(thread.metadata)
                 if metadata and not self._metadata_matches(item, metadata):
                     continue
                 rows.append(item)
@@ -320,6 +451,8 @@ class ThreadRepository(DynamoDBRepository):
         for row in page:
             if row["thread_id"] in full:
                 item = full[row["thread_id"]]
+                if owner_sub is not None and item.get("owner_sub") != owner_sub:
+                    continue
                 summary = summary_of(json.loads(item.get("values", "{}")))
             else:
                 if "summary" not in row:  # deleted since the index read
@@ -406,13 +539,12 @@ class ThreadRepository(DynamoDBRepository):
             if metadata:
                 filtered = []
                 for item in threads_data:
-                    item_metadata = json.loads(item.get("metadata", "{}"))
-                    match = True
-                    for key, value in metadata.items():
-                        if item_metadata.get(key) != value:
-                            match = False
-                            break
-                    if match:
+                    if item.get("metadata") == "null":
+                        thread = self.get(item["thread_id"])
+                        if thread is None:
+                            continue
+                        item["metadata"] = json.dumps(thread.metadata)
+                    if self._metadata_matches(item, metadata):
                         filtered.append(item)
                 threads_data = filtered
 
@@ -423,7 +555,12 @@ class ThreadRepository(DynamoDBRepository):
 
             # Paginate
             page = [i["thread_id"] for i in threads_data[offset : offset + limit]]
-            return [self._to_thread(item) for item in self._get_many(page)]
+            result = []
+            for item in self._get_many(page):
+                thread = self.from_scan_item(item)
+                if thread is not None and (owner_sub is None or thread.owner_sub == owner_sub):
+                    result.append(thread)
+            return result
 
         except ClientError as e:
             print(f"Error scanning threads: {e}")

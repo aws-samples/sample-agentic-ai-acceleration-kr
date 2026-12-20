@@ -27,7 +27,7 @@ The platform server sends one JSON payload per turn:
 | Key | Purpose |
 |-----|---------|
 | `prompt` | The user turn: a string, or a list of Converse content blocks (image/document bytes arrive base64-encoded and are decoded here) |
-| `actor_id` | The end user's `sub`; scopes AgentCore Memory so a warm container never mixes two people's history |
+| `actor_id` | The platform ID for the verified issuer and subject; scopes AgentCore Memory so a warm container never mixes two people's history |
 | `system_prompt` | Optional per-turn override of the module's default prompt |
 | `model_id` | Optional per-turn model. Set by the server for **basic chat** (operator-allowed model list); empty falls back to the runtime's `MODEL_ID` |
 | `skip_recall` | `true` on a thread's first turn, so Memory is not read when it provably holds nothing |
@@ -127,15 +127,11 @@ becomes its own runtime, `bap_<name>`.
 
 ```python
 # agents/my_agent.py
-from strands import Agent
-from agents.base import SingleAgentRunner
+from agents.default import build as build_default
 
-def build(config, model, system_prompt, mcp_manager=None, session_scope=None):
-    tools = []
-    if mcp_manager is not None:
-        gateway_tools, _ = mcp_manager.load_tools(session_scope)
-        tools.extend(gateway_tools or [])
-    return SingleAgentRunner(Agent(model=model, tools=tools, system_prompt=system_prompt))
+def build(config, model, system_prompt, mcp_manager=None, session_scope=None, hooks=None):
+    return build_default(config, model, system_prompt or "Answer in Korean.",
+                         mcp_manager=mcp_manager, session_scope=session_scope, hooks=hooks)
 ```
 
 `AgentRuntimeName` allows `[a-zA-Z][a-zA-Z0-9_]{0,47}` — no hyphens, which is why the
