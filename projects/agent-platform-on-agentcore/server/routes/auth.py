@@ -30,7 +30,7 @@ from pydantic import BaseModel
 
 from core import config
 from core.auth import AuthUser, COGNITO_PROVIDER_ID, cognito_login_enabled, current_user
-from models.auth import AuthResponse, LoginRequest, RefreshRequest, SessionProfile
+from models.auth import AuthResponse, LoginRequest, NewPasswordChallenge, RefreshRequest, SessionProfile
 
 logger = logging.getLogger(__name__)
 
@@ -141,12 +141,14 @@ def session(user: AuthUser = Depends(current_user)) -> SessionProfile:
     their directory. A failed write is logged, never surfaced: a directory
     hiccup must not block a login.
     """
-    if user.provider and user.provider not in (COGNITO_PROVIDER_ID, "local"):
+    if user.provider and user.provider != "local" and not user.uses_cognito_directory:
         repo = _user_repo()
         if repo is not None:
             try:
                 repo.upsert_on_login(
                     sub=user.sub,
+                    issuer=user.issuer,
+                    idp_sub=user.idp_sub,
                     provider=user.provider,
                     email=user.email,
                     name=user.name,
@@ -191,6 +193,10 @@ def _map_cognito_error(exc: Exception) -> str:
         return "아이디 또는 비밀번호가 올바르지 않습니다."
     if "UserNotConfirmedException" in error_type or "UserNotConfirmedException" in error_msg:
         return "확인되지 않은 계정입니다. 먼저 계정을 확인해주세요."
+    if (getattr(exc, "response", {}) or {}).get("Error", {}).get("Code") in (
+        "InvalidPasswordException", "PasswordHistoryPolicyViolationException",
+    ):
+        return "사용자 풀의 비밀번호 정책에 맞는 새 비밀번호를 입력하세요."
     # The raw botocore text stays in the log; this route is unauthenticated.
     logger.error(f"Cognito authentication error: {error_msg}")
     return "인증에 실패했습니다. 잠시 후 다시 시도해 주세요."
@@ -213,20 +219,30 @@ def login(request: LoginRequest):
     try:
         client = _cognito(region)
 
-        auth_params = {
-            "USERNAME": request.username,
-            "PASSWORD": request.password,
-        }
+        auth_params = {"USERNAME": request.username}
         if client_secret:
             auth_params["SECRET_HASH"] = _secret_hash(
                 request.username, client_id, client_secret
             )
 
-        response = client.initiate_auth(
-            ClientId=client_id,
-            AuthFlow="USER_PASSWORD_AUTH",
-            AuthParameters=auth_params,
-        )
+        if request.session:
+            auth_params["NEW_PASSWORD"] = request.password
+            response = client.respond_to_auth_challenge(
+                ClientId=client_id, ChallengeName="NEW_PASSWORD_REQUIRED",
+                Session=request.session, ChallengeResponses=auth_params,
+            )
+        else:
+            auth_params["PASSWORD"] = request.password
+            response = client.initiate_auth(
+                ClientId=client_id, AuthFlow="USER_PASSWORD_AUTH", AuthParameters=auth_params,
+            )
+
+        if response.get("ChallengeName") == "NEW_PASSWORD_REQUIRED":
+            params = response.get("ChallengeParameters") or {}
+            return AuthResponse(success=False, new_password_required=NewPasswordChallenge(
+                username=params.get("USER_ID_FOR_SRP") or params.get("USERNAME") or request.username,
+                session=response["Session"],
+            ))
 
         result = response["AuthenticationResult"]
         logger.info(f"User {request.username} logged in successfully")

@@ -1,11 +1,9 @@
-"""Cognito `sub` -> email, for the admin views that name people.
+"""Platform principal ID -> email, for the admin views that name people.
 
 The pool signs people in by email (`username_attributes = ["email"]`). That makes
 Cognito mint the username as a UUID, so the access token's `username` claim is the
-sub again and no request the server handles carries an email. The ledger keys
-people by sub on purpose (a username can be reassigned after deletion; a sub
-cannot), so the name has to be looked up at read time. Read-time resolution is
-also why old rows get names: nothing was recorded, so nothing needs backfilling.
+sub again and no request the server handles carries an email. The directory qualifies
+each pool subject with its issuer before joining it to the usage ledger.
 
 The lookup is one snapshot of the whole pool, read in pages, not a filtered
 `ListUsers` per sub. Measured on the live pool, `sub = "…"` filtered to one user
@@ -31,6 +29,9 @@ import logging
 import time
 from typing import Dict, Iterable, Optional
 
+from core import config
+from core.identity import cognito_issuer, principal_id
+
 logger = logging.getLogger(__name__)
 
 # `/summary` polls once a minute; ten minutes is one pool read per ten polls and
@@ -44,6 +45,7 @@ class DirectoryService:
     def __init__(self, cognito, user_pool_id: str, cache_seconds: int = CACHE_SECONDS, users=None):
         self._cognito = cognito
         self._user_pool_id = user_pool_id or ""
+        self._issuer = cognito_issuer(config.COGNITO_REGION, self._user_pool_id)
         # Anything with `.labels() -> {sub: label}`; the OIDC users table.
         self._users = users
         self._cache_seconds = cache_seconds
@@ -80,9 +82,8 @@ class DirectoryService:
         return fresh
 
     def _read_pool(self) -> Dict[str, str]:
-        """Both sources, pool first so a sub recorded in both keeps the pool's
-        email. A failure in either raises so the caller keeps the old snapshot:
-        a half-read directory would silently drop one IdP's people."""
+        """Merge the issuer-qualified keys. A failure in either source keeps
+        the last complete snapshot instead of dropping that IdP's people."""
         out: Dict[str, str] = {}
         if self._user_pool_id:
             out.update(self._read_cognito())
@@ -103,7 +104,7 @@ class DirectoryService:
                 attrs = {a.get("Name"): a.get("Value") for a in user.get("Attributes") or []}
                 sub, email = attrs.get("sub"), attrs.get("email")
                 if sub and email:
-                    out[str(sub)] = str(email)
+                    out[principal_id(self._issuer, sub)] = str(email)
             token = resp.get("PaginationToken")
             if not token:
                 return out

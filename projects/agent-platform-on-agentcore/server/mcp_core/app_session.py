@@ -293,8 +293,7 @@ def list_tools(url: str, timeout: float | None = None, *, _client_factory=None, 
     """List an MCP server's tools, optionally time-bounded so a stuck endpoint
     fails fast instead of hanging.
 
-    Why the bound matters: app discovery (`McpAppsRelay._walk_app_tools`) opens a
-    session to *every* MCP record, and it runs inside the live SSE turn. A record
+    App discovery lists tools on the executing MCP endpoint during a live SSE turn. A record
     whose stored endpoint is malformed — a gateway URL missing its `/mcp` path was
     the real case — answers with a non-JSON-RPC body; the SDK client then waits for
     a valid message that never arrives and blocks forever. The `try/except` that is

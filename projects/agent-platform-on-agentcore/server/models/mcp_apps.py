@@ -9,8 +9,15 @@ from typing import Any, Dict, Optional
 from pydantic import BaseModel
 
 
-class McpAppResourceReadRequest(BaseModel):
+class McpAppRecordRequest(BaseModel):
+    thread_id: str
+    tool_call_id: str
+    message_id: Optional[str] = None
     record_id: str
+    record_revision: str
+
+
+class McpAppResourceReadRequest(McpAppRecordRequest):
     uri: str
 
 
@@ -23,8 +30,7 @@ class McpAppResourceReadResponse(BaseModel):
     error: Optional[str] = None
 
 
-class McpAppToolCallRequest(BaseModel):
-    record_id: str
+class McpAppToolCallRequest(McpAppRecordRequest):
     tool_name: str
     arguments: Dict[str, Any] = {}
 
@@ -35,8 +41,7 @@ class McpAppToolCallResponse(BaseModel):
     error: Optional[str] = None
 
 
-class McpAppToolDescribeRequest(BaseModel):
-    record_id: str
+class McpAppToolDescribeRequest(McpAppRecordRequest):
     tool_name: str
 
 

@@ -131,7 +131,7 @@ def test_the_edge_function_uses_the_same_slack_as_the_server():
     assert f"const ISSUED_SLACK = {app_site_store.ISSUED_SLACK};" in js
 
 
-def run_edge(tmp_path, uris, script="site.js"):
+def run_edge(tmp_path, uris, script="site.js", *, stamp_unavailable=False):
     """What a viewer-request function answers for each uri: a status when it
     refuses, otherwise the uri it would fetch. Runs the real file under node,
     with the KeyValueStore and the `cloudfront` module stubbed."""
@@ -139,7 +139,11 @@ def run_edge(tmp_path, uris, script="site.js"):
     if node is None:
         pytest.skip("node is needed to run the edge functions")
     source = (pathlib.Path(__file__).parents[2] / "infra/modules/app_hosting/functions" / script).read_text()
-    stub = "const cf = { kvs: () => ({ get: async (key) => { if (key === 'demo') { return 'demo/production/v1-x'; } throw new Error('absent'); } }) };"
+    existence = "throw new Error('unavailable')" if stamp_unavailable else "return false"
+    stub = """const cf = { kvs: () => ({
+      exists: async () => { %s; },
+      get: async (key) => { if (key === 'demo') return 'demo/production/v1-x'; throw new Error('absent'); }
+    }) };""" % existence
     source = source.replace("import cf from 'cloudfront';", stub)
     driver = source + f"""
 (async () => {{
@@ -176,6 +180,10 @@ def test_the_unsigned_pages_path_answers_its_two_pages_and_nothing_else(tmp_path
     answers = run_edge(tmp_path, ok + other, script="pages.js")
     assert answers[:2] == ok
     assert answers[2:] == [404] * len(other)
+
+
+def test_edge_blocks_content_when_revocation_status_cannot_be_read(tmp_path):
+    assert run_edge(tmp_path, ["/"], stamp_unavailable=True) == [503]
 
 
 def test_revoking_stamps_the_app_or_everyone_and_is_not_listed_as_a_host():

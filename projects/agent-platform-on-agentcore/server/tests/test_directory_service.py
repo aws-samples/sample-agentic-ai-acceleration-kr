@@ -22,6 +22,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.directory_service import DirectoryService  # noqa: E402
 
+from core import config
+from core.identity import cognito_issuer, principal_id
+
+
+def pool_key(subject):
+    return principal_id(cognito_issuer(config.COGNITO_REGION, "pool-1"), subject)
+
+
 
 class Cognito:
     """Just enough of cognito-idp: paginated, unfiltered `list_users`."""
@@ -51,7 +59,7 @@ def test_a_known_sub_resolves_to_its_email():
     cognito = Cognito({"sub-1": "alice@example.com", "sub-2": "bob@example.com"})
     svc = DirectoryService(cognito=cognito, user_pool_id="pool-1")
 
-    assert svc.emails(["sub-1"]) == {"sub-1": "alice@example.com"}
+    assert svc.emails([pool_key("sub-1")]) == {pool_key("sub-1"): "alice@example.com"}
     assert cognito.calls == [("pool-1", 60, None)]
 
 
@@ -62,7 +70,7 @@ def test_the_snapshot_follows_pagination_to_the_end():
     cognito = Cognito(users, page_size=60)
     svc = DirectoryService(cognito=cognito, user_pool_id="pool-1")
 
-    assert svc.emails(["sub-129"]) == {"sub-129": "user129@example.com"}
+    assert svc.emails([pool_key("sub-129")]) == {pool_key("sub-129"): "user129@example.com"}
     assert len(cognito.calls) == 3
 
 
@@ -80,8 +88,8 @@ def test_the_snapshot_is_reused_across_calls():
     cognito = Cognito({"sub-1": "alice@example.com"})
     svc = DirectoryService(cognito=cognito, user_pool_id="pool-1")
 
-    svc.emails(["sub-1", "ghost"])
-    svc.emails(["sub-1", "ghost"])
+    svc.emails([pool_key("sub-1"), "ghost"])
+    svc.emails([pool_key("sub-1"), "ghost"])
     svc.emails(["ghost"])
 
     assert len(cognito.calls) == 1
@@ -93,7 +101,7 @@ def test_a_directory_failure_yields_no_labels_and_no_exception():
     unavailable."""
     svc = DirectoryService(cognito=Cognito(fail=True), user_pool_id="pool-1")
 
-    assert svc.emails(["sub-1"]) == {}
+    assert svc.emails([pool_key("sub-1")]) == {}
 
 
 def test_a_failed_refresh_keeps_serving_the_last_snapshot():
@@ -101,10 +109,10 @@ def test_a_failed_refresh_keeps_serving_the_last_snapshot():
     were right a moment ago are still right enough."""
     cognito = Cognito({"sub-1": "alice@example.com"})
     svc = DirectoryService(cognito=cognito, user_pool_id="pool-1", cache_seconds=0)
-    assert svc.emails(["sub-1"]) == {"sub-1": "alice@example.com"}
+    assert svc.emails([pool_key("sub-1")]) == {pool_key("sub-1"): "alice@example.com"}
 
     cognito.fail = True
-    assert svc.emails(["sub-1"]) == {"sub-1": "alice@example.com"}
+    assert svc.emails([pool_key("sub-1")]) == {pool_key("sub-1"): "alice@example.com"}
 
 
 def test_an_unconfigured_pool_never_calls_cognito():
@@ -121,7 +129,7 @@ def test_blank_and_duplicate_subs_are_ignored():
     cognito = Cognito({"sub-1": "alice@example.com"})
     svc = DirectoryService(cognito=cognito, user_pool_id="pool-1")
 
-    assert svc.emails(["", None, "sub-1", "sub-1"]) == {"sub-1": "alice@example.com"}
+    assert svc.emails(["", None, pool_key("sub-1"), pool_key("sub-1")]) == {pool_key("sub-1"): "alice@example.com"}
 
 
 # ── OIDC users table ─────────────────────────────────────────────────────────
@@ -147,7 +155,7 @@ def test_an_entra_user_is_named_from_the_users_table():
     svc = DirectoryService(cognito=Cognito({"c-1": "carol@example.com"}), user_pool_id="pool-1",
                            users=Users({"e-1": "erin@corp.com"}))
 
-    assert svc.emails(["c-1", "e-1"]) == {"c-1": "carol@example.com", "e-1": "erin@corp.com"}
+    assert svc.emails([pool_key("c-1"), "e-1"]) == {pool_key("c-1"): "carol@example.com", "e-1": "erin@corp.com"}
 
 
 def test_the_users_table_resolves_without_a_pool():
@@ -159,11 +167,12 @@ def test_the_users_table_resolves_without_a_pool():
     assert cognito.calls == []
 
 
-def test_the_pool_wins_when_both_name_the_same_sub():
+def test_cognito_and_oidc_labels_have_independent_keys():
     svc = DirectoryService(cognito=Cognito({"s": "pool@example.com"}), user_pool_id="pool-1",
-                           users=Users({"s": "table@corp.com"}))
+                           users=Users({principal_id("https://oidc", "s"): "table@corp.com"}))
 
-    assert svc.emails(["s"]) == {"s": "pool@example.com"}
+    oidc = principal_id("https://oidc", "s")
+    assert svc.emails([pool_key("s"), oidc]) == {pool_key("s"): "pool@example.com", oidc: "table@corp.com"}
 
 
 def test_a_users_table_failure_keeps_the_previous_snapshot():
@@ -172,7 +181,7 @@ def test_a_users_table_failure_keeps_the_previous_snapshot():
     users = Users({"e-1": "erin@corp.com"})
     svc = DirectoryService(cognito=Cognito({"c-1": "carol@example.com"}), user_pool_id="pool-1",
                            users=users, cache_seconds=0)
-    assert svc.emails(["c-1", "e-1"]) == {"c-1": "carol@example.com", "e-1": "erin@corp.com"}
+    assert svc.emails([pool_key("c-1"), "e-1"]) == {pool_key("c-1"): "carol@example.com", "e-1": "erin@corp.com"}
 
     users.fail = True
-    assert svc.emails(["c-1", "e-1"]) == {"c-1": "carol@example.com", "e-1": "erin@corp.com"}
+    assert svc.emails([pool_key("c-1"), "e-1"]) == {pool_key("c-1"): "carol@example.com", "e-1": "erin@corp.com"}

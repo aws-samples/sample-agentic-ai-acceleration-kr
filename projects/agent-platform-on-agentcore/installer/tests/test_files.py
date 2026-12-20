@@ -70,6 +70,22 @@ def test_existing_file_is_backed_up_before_overwrite(repo):
     assert target.read_text() == "new = 2\n"
 
 
+def test_primary_and_backup_are_private_before_they_become_visible(repo, monkeypatch):
+    target = repo / "terraform.tfvars"
+    target.write_text("old")
+    target.chmod(0o644)
+    real_replace = os.replace
+    modes = []
+
+    def publish(temp, dest):
+        modes.append(stat.S_IMODE(os.stat(temp).st_mode))
+        real_replace(temp, dest)
+
+    monkeypatch.setattr(files.os, "replace", publish)
+    files.write_secret_file(target, "new")
+    assert modes == [0o600, 0o600]
+
+
 def test_no_backup_when_file_is_new(repo):
     result = files.write_secret_file(repo / "terraform.tfvars", "x = 1\n")
     assert result.backup is None

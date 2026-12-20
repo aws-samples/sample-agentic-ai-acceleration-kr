@@ -6,7 +6,7 @@ variable "project" {
 variable "mode" {
   description = "log_only: every call is judged and logged but goes on. enforce: a call without a valid pass is refused."
   type        = string
-  default     = "log_only"
+  default     = "enforce"
 
   validation {
     condition     = contains(["log_only", "enforce"], var.mode)

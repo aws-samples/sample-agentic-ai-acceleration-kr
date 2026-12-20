@@ -59,7 +59,11 @@ class RunRepository(DynamoDBRepository):
             return True
         except ClientError as exc:
             if _conditional_failed(exc):
-                return False
+                # A transport retry can observe the claim this very request
+                # already committed. Keep its run ID instead of stranding it.
+                existing = self.get(thread_id)
+                return bool(existing and existing.get("run_id") == run_id and
+                            int(existing["lease_until"]) >= now_ms)
             raise
 
     def renew(self, thread_id: str, run_id: str, now_ms: int, lease_ms: int) -> Optional[Dict[str, Any]]:
@@ -68,8 +72,9 @@ class RunRepository(DynamoDBRepository):
             resp = self.table.update_item(
                 Key={"thread_id": thread_id},
                 UpdateExpression="SET lease_until = :until, expires_at = :expires",
-                ConditionExpression="run_id = :run",
+                ConditionExpression="run_id = :run AND lease_until >= :now",
                 ExpressionAttributeValues={
+                    ":now": now_ms,
                     ":until": now_ms + lease_ms,
                     ":expires": (now_ms + lease_ms) // 1000 + _TTL_GRACE_SECONDS,
                     ":run": run_id,

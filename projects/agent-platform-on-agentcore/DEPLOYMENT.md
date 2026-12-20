@@ -184,7 +184,7 @@ terraform init -backend-config=backend.hcl
 ### tfvars 작성
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars
+install -m 600 terraform.tfvars.example terraform.tfvars
 ```
 
 필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(운영·
@@ -422,15 +422,13 @@ Code Interpreter 와 Browser 는 Gateway 타깃 타입이 없어 Lambda 로 중�
 ```bash
 cd infra/builtin_tools_gateway
 ./deploy.py up        # 생성 또는 갱신
-./deploy.py test      # MCP 로 툴 호출 확인
+./deploy.py test      # 목록 조회 및 통행증 없는 직접 호출의 거부 확인. 허용 호출은 플랫폼 대화에서 확인합니다.
 ```
 
-사용자 확인(아래 "툴 호출의 사용자 확인")을 쓰는 배포에서는 처음 켤 때 두 인자를 줍니다.
-그 뒤 인자 없이 `up` 을 돌리면 배포된 설정을 그대로 유지하고, 끄려면
-`--identity-gate-mode off` 를 직접 줍니다.
+내장 게이트웨이의 기본 모드는 `enforce`입니다. 인자 없는 `up`은 기존 사용자 지정 통행증 테이블을 유지하고 새 배포에서는 `<project>-turn-passes`를 사용합니다. 다른 모드는 배포할 때 명시합니다.
 
 ```bash
-./deploy.py up --identity-gate-mode log_only \
+./deploy.py up --identity-gate-mode enforce \
                --pass-table "$(terraform -chdir=../envs/standalone output -raw identity_gate_table_name)"
 ```
 
@@ -527,7 +525,7 @@ permissions boundary 부착) → 게이트웨이 Cedar 정책을 순서대로 �
 체크아웃에서는 `terraform init` 을 한 번 다시 합니다.
 
 ```hcl
-policy_mode           = "LOG_ONLY"   # 결정만 기록(드라이런). 기본값 ENFORCE 는 거부합니다
+policy_mode           = "ENFORCE"   # 허용 정책이 없는 호출은 거부
 ```
 
 ```bash
@@ -632,7 +630,7 @@ Terraform 의 `<project>_platform_team_only_forbid` 가 이미 있는 배포(bap
 테이블·검문 Lambda·로그 그룹은 `infra/modules/identity_gate` 가 만듭니다.
 
 ```hcl
-identity_gate_mode = "log_only"   # off | log_only(기본) | enforce
+identity_gate_mode = "enforce"   # 기본값. off 및 log_only는 명시적으로 선택
 # identity_gate_service_role_names = ["nightly-job"]   # 사람 없이 게이트웨이를 부르는 역할
 # identity_gate_log_retention_days = 90
 # identity_gate_runtime_role_name  = ""   # Runtime 을 <project>-agent-runtime 이 아닌 역할로 올렸을 때
@@ -651,7 +649,7 @@ identity_gate_mode = "log_only"   # off | log_only(기본) | enforce
 금액 조건이 설정돼 있으면 `demo_expense_teams`의 소속 여부와 Cedar의 금액 조건을 모두 적용합니다.
 관리자의 팀 검사 예외에도 실행 역할·Gateway 검사는 적용됩니다.
 
-기존 배포는 먼저 `log_only`에서 필요한 도구를 팀에 배정하고 공용 도구를 `team_shared_actions`에
+기존 배포는 필요한 도구를 팀에 배정하고 공용 도구를 `team_shared_actions`에
 명시합니다. 서버를 먼저 교체한 뒤 인터셉터를 갱신합니다. 새 인터셉터는 허용 목록 필드가 없는
 이전 서버의 통행증을 `tool_not_allowed`로 판정합니다. `enforce` 전환 전에 실제 일반 계정으로
 허용·거부를 각각 확인합니다. `off`와 `log_only`에서는 이 사용자 권한 검사가 호출을 막지 않습니다.
@@ -661,20 +659,13 @@ identity_gate_mode = "log_only"   # off | log_only(기본) | enforce
 | 게이트웨이 | 붙이는 방법 |
 | --- | --- |
 | Lambda 툴 게이트웨이 | `terraform apply` |
-| 내장 툴 게이트웨이 | `./deploy.py up --identity-gate-mode <모드> --pass-table <테이블>`. 한 번 켜면 인자 없는 `up` 은 설정을 유지합니다. 이 게이트웨이의 id 는 `identity_gate_platform_gateway_ids` 에도 적습니다(안 적으면 이 게이트웨이를 쓰는 Runtime 의 호출이 `gateway_not_allowed` 가 됩니다) |
+| 내장 툴 게이트웨이 | `./deploy.py up --identity-gate-mode <모드> --pass-table <테이블>`. 인자 없는 `up`도 enforce를 적용합니다. 이 게이트웨이의 id 는 `identity_gate_platform_gateway_ids` 에도 적습니다(안 적으면 이 게이트웨이를 쓰는 Runtime 의 호출이 `gateway_not_allowed` 가 됩니다) |
 | Knowledge Base 게이트웨이 | 새로 만드는 KB 는 서버가 붙입니다. 이미 있는 KB 는 admin 토큰으로 `POST /api/knowledge/identity-gate/sync` 를 한 번 부릅니다(`attached`·`already`·`failed`·`detached` 건수와 실패한 게이트웨이 id `failed_gateways` 를 돌려줍니다) |
 
-**전환 순서.** 한 번에 `enforce` 로 가지 않습니다.
-
-1. `identity_gate_mode = "log_only"` 로 apply 하고, `server` 이미지를 새로 올립니다.
-2. Runtime 에이전트 이미지를 다시 배포합니다. 통행 키를 헤더로 싣는 코드가 Runtime 쪽에
-   있어서, 옛 이미지는 `bad_key` 로 기록되고 `enforce` 에서는 툴을 쓰지 못합니다.
-3. 내장 툴 게이트웨이와 기존 KB 게이트웨이에 검문을 붙입니다(위 표).
-4. Runtime 에이전트, 기본 Harness, 팀 Harness 로 각각 툴을 한 번씩 부르고 로그에서
-   `allow` 를 확인합니다. Harness 가 세션 id 를 `baggage` 로 싣는 것은 문서에 없는 동작이라
-   이 확인이 그 가정을 지켜봅니다.
-5. 며칠 쓰면서 `would_deny` 를 봅니다. 남은 것이 실제로 막아야 할 호출뿐이면
-   `identity_gate_mode = "enforce"` 로 apply 하고 내장 툴 게이트웨이도 같은 값으로 다시 올립니다.
+**기존 스택 전환 순서**
+1. 통행 키를 전달하는 서버 및 Runtime 이미지를 배포하고 허용할 팀 도구를 설정합니다.
+2. `identity_gate_mode = "enforce"`로 Terraform을 적용합니다. 내장 게이트웨이의 ID를 `identity_gate_platform_gateway_ids`에 포함하고 내장·기존 KB 게이트웨이도 위 표에 따라 갱신합니다.
+3. 일반 계정으로 Runtime, 기본 Harness, 팀 Harness에서 각각 허용된 호출과 거부될 호출을 확인합니다.
 
 ```bash
 aws logs start-query --region <region> \
@@ -712,11 +703,9 @@ aws logs start-query --region <region> \
   뜨게 한 뒤 "다시 적용" 이 실제 정책 엔진에서 정책을 되돌리는지 봅니다.
 - (d) `/org`(툴 속성, 권한 요청, 사용자 시트, 팀 허용 툴의 사유)와 채팅("도구" 칩, 요청 버튼)을
   눈으로 한 번 훑어 깨진 곳이 없는지 봅니다.
-- (e) `create_ticket` 을 쓰기로 표시하고 `log_only` 에서 기본 에이전트로 일반 사용자가 부르면
-  `grant_required` 로 기록되고, 승인 뒤에는 `allow`, 회수 뒤 20초 안에 다시 `grant_required` 입니다.
+- (e) `create_ticket` 을 쓰기로 표시하고 `enforce` 에서 기본 에이전트로 일반 사용자가 부르면
+  `grant_required` 로 거부되고, 승인 뒤에는 `allow`, 회수 뒤 20초 안에 다시 `grant_required` 입니다.
 
-거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, Insights
-의 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
 거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, 에이전트 현황의
 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
 [README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
@@ -749,6 +738,8 @@ python scripts/seed_demo_users.py --password '<choose-a-password>' --teams finan
 aws ecs update-service --cluster bap-cluster --service server --force-new-deployment --region ap-northeast-1
 aws ecs update-service --cluster bap-cluster --service web    --force-new-deployment --region ap-northeast-1
 ```
+
+**기존 계정 데이터 이관.** 새 서버는 검증된 발급자와 사용자 ID의 조합으로 소유권, 비용 한도, 메모리를 구분합니다. 기존 배포에서는 쓰기를 중단하고 백업한 뒤, 발급자가 확인된 계정의 이관 계획을 검토·적용하고 새 서버에서 쓰기를 재개합니다. 같은 사용자 ID를 여러 발급자가 사용했다면 스레드별 소유자를 확인합니다. [계정·스레드 이관 절차](server/README.md#기존-계정-데이터-이관)
 
 **쓰레드 목록 인덱스(기존 배포 업그레이드).** 쓰레드 목록은 threads 테이블의 GSI 3개
 (`owner_sub`·`agent_record_id`·`scope` + `updated_at`)를 읽습니다. 이 인덱스가 없던 버전에서 올라왔다면

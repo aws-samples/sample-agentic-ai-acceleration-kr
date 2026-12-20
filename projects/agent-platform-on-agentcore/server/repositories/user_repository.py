@@ -7,7 +7,7 @@ the admin Insights views can get a name for them is a record this writes on
 login. Roles are not read back from it — they come from the token every
 request.
 
-Keys: `pk = f"{provider}#{sub}"`. One table, PAY_PER_REQUEST, no index.
+Keys: `pk = principal#<platform principal ID>`. Legacy rows lack an issuer.
 """
 from typing import Any, Dict, List, Optional
 
@@ -17,14 +17,16 @@ from repositories.base import DynamoDBRepository
 
 class UserRepository(DynamoDBRepository):
     @staticmethod
-    def _pk(provider: str, sub: str) -> str:
-        return f"{provider}#{sub}"
+    def _pk(sub: str) -> str:
+        return f"principal#{sub}"
 
     def upsert_on_login(
         self,
         *,
         sub: str,
         provider: str,
+        issuer: str,
+        idp_sub: str,
         email: str,
         name: str,
         groups: List[str],
@@ -32,14 +34,17 @@ class UserRepository(DynamoDBRepository):
     ) -> None:
         now = now_iso()
         self.table.update_item(
-            Key={"pk": self._pk(provider, sub)},
+            Key={"pk": self._pk(sub)},
             UpdateExpression=(
                 "SET #sub = :sub, #provider = :provider, #email = :email, "
                 "#display_name = :display_name, #groups = :groups, #role = :role, "
                 "#last_login = :now, #updated_at = :now, "
+                "#issuer = :issuer, #idp_sub = :idp_sub, "
                 "#created_at = if_not_exists(#created_at, :now)"
             ),
             ExpressionAttributeNames={
+                "#issuer": "issuer",
+                "#idp_sub": "idp_sub",
                 "#sub": "sub",
                 "#provider": "provider",
                 "#email": "email",
@@ -51,6 +56,8 @@ class UserRepository(DynamoDBRepository):
                 "#created_at": "created_at",
             },
             ExpressionAttributeValues={
+                ":issuer": issuer,
+                ":idp_sub": idp_sub,
                 ":sub": sub,
                 ":provider": provider,
                 ":email": email,
@@ -61,8 +68,8 @@ class UserRepository(DynamoDBRepository):
             },
         )
 
-    def get(self, provider: str, sub: str) -> Optional[Dict[str, Any]]:
-        item = self.table.get_item(Key={"pk": self._pk(provider, sub)}).get("Item")
+    def get(self, sub: str) -> Optional[Dict[str, Any]]:
+        item = self.table.get_item(Key={"pk": self._pk(sub)}).get("Item")
         return item if item else None
 
     def labels(self) -> Dict[str, str]:
@@ -70,14 +77,14 @@ class UserRepository(DynamoDBRepository):
         table holds one row per person who ever signed in, read once per
         directory cache window (services/directory_service.py)."""
         out: Dict[str, str] = {}
-        kwargs: Dict[str, Any] = {"ProjectionExpression": "#sub, #email, #display_name",
-                                  "ExpressionAttributeNames": {"#sub": "sub", "#email": "email", "#display_name": "display_name"}}
+        kwargs: Dict[str, Any] = {"ProjectionExpression": "#sub, #email, #display_name, #issuer",
+                                  "ExpressionAttributeNames": {"#issuer": "issuer", "#sub": "sub", "#email": "email", "#display_name": "display_name"}}
         while True:
             resp = self.table.scan(**kwargs)
             for item in resp.get("Items") or []:
                 sub = item.get("sub")
                 label = item.get("email") or item.get("display_name")
-                if sub and label:
+                if sub and label and item.get("issuer"):
                     out[str(sub)] = str(label)
             key = resp.get("LastEvaluatedKey")
             if not key:
@@ -91,7 +98,7 @@ class UserRepository(DynamoDBRepository):
         kwargs: Dict[str, Any] = {}
         while True:
             resp = self.table.scan(**kwargs)
-            out.extend(dict(i) for i in resp.get("Items") or [])
+            out.extend(dict(i) for i in resp.get("Items") or [] if i.get("issuer"))
             key = resp.get("LastEvaluatedKey")
             if not key:
                 return out

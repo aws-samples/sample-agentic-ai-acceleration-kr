@@ -77,9 +77,11 @@ class Directory:
         self.calls.append(("role", u.sub, role))
         self.users[u.sub] = u.model_copy(update={"role": role})
 
-    def set_teams(self, u, teams):
+    def set_teams(self, u, teams, *, on_change=None):
         self._only_cognito(u)
         self.calls.append(("teams", u.sub, tuple(teams)))
+        if on_change and set(teams) != set(u.teams):
+            on_change(u.teams, sorted(teams))
 
     def set_enabled(self, u, enabled):
         self._only_cognito(u)
@@ -286,3 +288,18 @@ def test_half_created_invite_is_reported_as_failed_and_audited():
     out = org.invite_users(org.InviteRequest(emails=["gina@example.com"], teams=["finance"]), user=ADMIN)
     assert out["invited"] == [] and "finance" in out["failed"][0]["detail"]
     assert org._table.audit[0]["result"] == "error"
+
+
+def test_partial_team_update_audits_applied_groups_and_invalidates_app_passes(monkeypatch):
+    d = org._directory_override
+    notified = []
+    monkeypatch.setattr(org, "_apps_people_changed", notified.append)
+    def partial(user, teams, *, on_change):
+        on_change(["finance"], [])
+        raise RuntimeError("failed adding hr")
+    monkeypatch.setattr(d, "set_teams", partial)
+    with pytest.raises(RuntimeError, match="failed adding hr"):
+        org.update_user("s-b", org.UserUpdate(teams=["hr"]), user=ADMIN)
+    entry, = org._table.audit
+    assert entry["before"] == {"teams": ["finance"]} and entry["after"] == {"teams": []}
+    assert notified == ["user.update"]

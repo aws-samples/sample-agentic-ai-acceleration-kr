@@ -27,6 +27,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
+from core import config
+from core.identity import cognito_issuer, principal_id
+
 logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 60
@@ -101,6 +104,7 @@ class OrgDirectoryService:
         # services/token_revocation.py; None in tests and without a users table.
         self._revocations = revocations
         self._pool = user_pool_id or ""
+        self._issuer = cognito_issuer(config.COGNITO_REGION, self._pool)
         self._users = users
         self._entra_teams = entra_teams or (lambda gids: [])
         self._cache_seconds, self._clock = cache_seconds, clock
@@ -226,7 +230,7 @@ class OrgDirectoryService:
         return sizes
 
     def member_subs(self, team: str) -> List[str]:
-        """Raw live `ListUsersInGroup team:<name>` subs, not filtered by the
+        """Live, issuer-qualified IDs from `ListUsersInGroup team:<name>`, unfiltered by the
         snapshot — a guard (delete refuses a team with people in it) must see a
         member the up-to-60-s-old snapshot has not caught up with. Raises when
         Cognito does; callers must not read a failure as "no members"."""
@@ -247,7 +251,8 @@ class OrgDirectoryService:
                 if exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
                     return subs
                 raise
-            subs.extend(_attrs(u).get("sub") or str(u.get("Username")) for u in resp.get("Users") or [])
+            for user in resp.get("Users") or []:
+                subs.append(principal_id(self._issuer, _attrs(user)["sub"]))
             token = resp.get("NextToken")
             if not token:
                 return subs
@@ -262,7 +267,7 @@ class OrgDirectoryService:
             resp = self._cognito.list_users(**kwargs)
             for u in resp.get("Users") or []:
                 a = _attrs(u)
-                sub = a.get("sub") or str(u.get("Username"))
+                sub = principal_id(self._issuer, a["sub"])
                 people[sub] = OrgUser(
                     sub=sub, username=str(u.get("Username")), email=a.get("email", ""),
                     name=a.get("name", ""), provider=COGNITO, status=str(u.get("UserStatus") or ""),
@@ -351,7 +356,7 @@ class OrgDirectoryService:
                 raise InviteFailed(f"{email} 은 이미 등록된 사용자입니다.") from exc
             raise
         username = str(created.get("Username"))
-        sub = _attrs(created).get("sub") or username
+        sub = principal_id(self._issuer, _attrs(created)["sub"])
         groups = [USER_GROUP] + ([ADMIN_GROUP] if role == "admin" else []) + [f"{TEAM_PREFIX}{t}" for t in teams]
         try:
             for g in groups:
@@ -421,18 +426,31 @@ class OrgDirectoryService:
                 self._end_sessions(user)
         self.invalidate()
 
-    def set_teams(self, user: OrgUser, teams: List[str]) -> None:
+    def set_teams(self, user: OrgUser, teams: List[str], *,
+                  on_change: Optional[Callable[[List[str], List[str]], None]] = None) -> None:
         self._cognito_only(user)
         user = self._fresh(user)
-        wanted, current = set(teams), set(user.teams)
-        with self._user_gone():
-            for t in sorted(current - wanted):
-                self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{t}")
-            for t in sorted(wanted - current):
-                self._cognito.admin_add_user_to_group(UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{t}")
-            if current - wanted:
+        wanted, before = set(teams), set(user.teams)
+        applied = before.copy()
+        try:
+            with self._user_gone():
+                for team in sorted(before - wanted):
+                    self._cognito.admin_remove_user_from_group(
+                        UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{team}"
+                    )
+                    applied.remove(team)
+                for team in sorted(wanted - before):
+                    self._cognito.admin_add_user_to_group(
+                        UserPoolId=self._pool, Username=user.username, GroupName=f"{TEAM_PREFIX}{team}"
+                    )
+                    applied.add(team)
+        finally:
+            if before - applied:
                 self._end_sessions(user)
-        self.invalidate()
+            if before != applied:
+                self.invalidate()
+                if on_change is not None:
+                    on_change(sorted(before), sorted(applied))
 
     # One team in or out needs no diff: both calls are idempotent in Cognito
     # (adding a member or removing a non-member succeeds), so they go straight

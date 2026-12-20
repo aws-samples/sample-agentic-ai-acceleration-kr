@@ -19,24 +19,32 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export interface McpAppBinding {
+  thread_id: string;
+  message_id?: string;
+  tool_call_id: string;
+  record_id: string;
+  record_revision: string;
+}
+
 export async function readUiResource(
-  recordId: string,
+  binding: McpAppBinding,
   uri: string,
 ): Promise<{ text: string; uiMeta: Record<string, unknown> }> {
   const body = await post<{ text: string; ui_meta: Record<string, unknown> }>(
     "/api/mcp-apps/resources/read",
-    { record_id: recordId, uri },
+    { ...binding, uri },
   );
   return { text: body.text, uiMeta: body.ui_meta ?? {} };
 }
 
 export async function callAppTool(
-  recordId: string,
+  binding: McpAppBinding,
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const body = await post<{ result: unknown }>("/api/mcp-apps/tools/call", {
-    record_id: recordId,
+    ...binding,
     tool_name: toolName,
     arguments: args,
   });
@@ -48,11 +56,11 @@ export async function callAppTool(
  * 부른 툴의 이름·스키마를 알 수 있게 한다. 실패해도 앱은 뜬다 — 호출자가 무시한다.
  */
 export async function describeAppTool(
-  recordId: string,
+  binding: McpAppBinding,
   toolName: string,
 ): Promise<Record<string, unknown>> {
   const body = await post<{ tool: Record<string, unknown> }>("/api/mcp-apps/tools/describe", {
-    record_id: recordId,
+    ...binding,
     tool_name: toolName,
   });
   return body.tool;

@@ -3,17 +3,26 @@
 엔드포인트 해석을 harness_service와 같은 방식(descriptor의 server.remotes[].url)으로
 맞춘다 — 두 곳이 다른 규칙을 쓰면 에이전트가 붙는 서버와 앱이 붙는 서버가 갈라진다.
 """
+import hashlib
+import json
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional
 
 from botocore.exceptions import ClientError
 
-from mcp_core.app_session import UiResourcePayload, parse_resource_result
+from mcp_core.app_session import (
+    UiResourcePayload,
+    _host_and_path,
+    _is_agentcore_gateway_url,
+    _signing_region,
+    parse_resource_result,
+)
 from mcp_core.ui_meta import resource_uri_of
 from models.registry import DESCRIPTOR_MCP
-from services.harness_service import _mcp_url, _tool_name
+from services.harness_service import HarnessService, _mcp_url, _tool_name
 from services.registry_service import RegistryService, gateway_arn_of
 from services.team_access import can_see, team_of, visibility_known
 
@@ -22,12 +31,7 @@ logger = logging.getLogger(__name__)
 # AgentCore 게이트웨이가 타깃 이름을 툴 이름에 붙일 때 쓰는 구분자.
 _GATEWAY_TOOL_SEPARATOR = "___"
 
-# 툴 목록 세션에 거는 상한. 앱 탐색(`_walk_app_tools`)은 모든 MCP 레코드에 세션을
-# 열고 라이브 SSE 턴 안에서 돈다. 엔드포인트가 망가진 레코드(`/mcp` 경로가 빠진
-# 게이트웨이 URL이 실제 사례)는 JSON-RPC가 아닌 응답을 주고 SDK가 영원히 기다려,
-# 나쁜 레코드를 스킵하려던 try/except가 발동하지 못한 채 턴 전체가 무한로딩이 됐다.
-# 정상 서버는 실측 1.5~2s에 응답하므로 넉넉하되, Next 프록시의 30s idle 상한과 walk가
-# 여러 레코드를 순회하는 점을 고려해 레코드당 상한을 그 아래로 둔다.
+# Discovery runs during the live SSE turn; bound the complete MCP handshake and listing.
 _LIST_TOOLS_TIMEOUT_SECONDS = 10.0
 
 
@@ -103,19 +107,20 @@ def _normalize_gateway_endpoint(url: str) -> str:
     return url
 
 
+def app_record_revision(detail: Any) -> str:
+    """Bind a mount to the registry revision and the exact descriptor it authorized."""
+    data = json.dumps([detail.version, detail.name, detail.descriptor_content, getattr(detail, "source_arn", None)],
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 class McpAppsRelay:
     def __init__(self, registry: Optional[RegistryService] = None):
         self._registry = registry or RegistryService()
-        # ui:// URI -> 그것을 제공하는 record_id. 탐색이 모든 MCP 레코드에 세션을
-        # 열기 때문에 필요하다 — 앱 호출마다 그 비용을 낼 수는 없다.
-        self._record_by_resource: Dict[str, str] = {}
-        # 툴 이름 -> (record_id, resourceUri). harness 경로가 쓴다.
-        self._app_by_tool: Dict[str, tuple] = {}
-        # 세션 개설이 실패한 엔드포인트 URL. 앱 없는 툴은 캐시되지 않아 `app_for_tool`이
-        # 툴 호출마다 다시 순회하는데, 망가진 엔드포인트는 상한(실측 10초)까지 기다렸다
-        # 실패하므로 매번 그 대기를 무는 것을 막는다. 프로세스 수명 동안만 유지한다 —
-        # 긍정 캐시(`_app_by_tool`)와 같은 staleness 특성이고, 재시작이 리셋이다.
-        self._bad_endpoints: set = set()
+        # Each entry belongs to one record revision and expires even if the server
+        # changed its tools without editing its registry record.
+        self._catalogs: Dict[str, tuple] = {}
+        self._gateways: Dict[str, HarnessService] = {}
         self._lock = threading.Lock()
 
     def _chattable(self, record_id: str, *, fresh: bool = False) -> Any:
@@ -176,8 +181,8 @@ class McpAppsRelay:
 
         # remotes[].url 이 없어도 게이트웨이 ARN 만 있으면 엔드포인트가 결정된다.
         # 손으로 등록한 게이트웨이 레코드가 그 모양이다 (자동 등록은 URL 을 넣는다).
-        gateway_arn = gateway_arn_of(detail.descriptor_content)
-        if gateway_arn:
+        gateway_arn = gateway_arn_of(detail.descriptor_content) or getattr(detail, "source_arn", None)
+        if gateway_arn and ":gateway/" in gateway_arn:
             composed = gateway_mcp_url(gateway_arn)
             if composed:
                 return composed
@@ -186,100 +191,116 @@ class McpAppsRelay:
             f"MCP record '{record_id}' has no endpoint URL and cannot serve apps."
         )
 
-    def record_for_resource(self, uri: str) -> Optional[str]:
-        """이 ui:// 리소스를 제공하는 MCP 레코드를 찾는다.
+    def _catalog(self, detail, url, revision):
+        key = detail.record_id
+        with self._lock:
+            cached = self._catalogs.get(key)
+        if cached and cached[0] == revision and time.monotonic() < cached[1]:
+            return cached[2]
+        try:
+            catalog = {tool.name: resource_uri_of(self._tool_info(tool)["meta"])
+                       for tool in self._session_list_tools(url)}
+            ttl = 60
+        except Exception:
+            logger.warning("Could not discover apps on MCP record %s", key, exc_info=True)
+            catalog, ttl = {}, 10
+        with self._lock:
+            self._catalogs[key] = (revision, time.monotonic() + ttl, catalog)
+        return catalog
 
-        `agent-runtime`은 레지스트리를 모른다 — MCP 서버에만 연결하므로 툴의
-        `_meta.ui.resourceUri`까지만 알고 record_id는 알 수 없다. 반면 릴레이 라우트는
-        record_id로만 엔드포인트를 해석한다(브라우저가 보낸 엔드포인트를 신뢰하지 않는
-        것이 그 라우트의 존재 이유다). 그 사이를 메우는 것이 이 메서드다.
+    def app_for_source(
+        self, endpoint: str, tool_name: str, *, server_name: str = "", resource_uri: Optional[str] = None,
+        pinned_peers: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, str]]:
+        """Resolve only the endpoint attached to the tool that produced this call.
 
-        키를 툴 이름이 아니라 `resourceUri`로 잡은 이유: 게이트웨이는 타깃 이름을
-        접두사로 붙여(`platform-status-app___get_platform_status`) 툴 이름을 바꾼다.
-        `resourceUri`는 원본 서버가 정한 값이라 경로 중간에서 바뀌지 않는다.
-
-        찾지 못하면 None. 예외를 던지지 않는 이유는 호출자(스트림)가 이것 때문에
-        대화를 중단하면 안 되기 때문이다.
+        Names and UI URIs can be reused by unrelated servers. A gateway's target
+        name identifies its upstream server; an aggregate gateway cannot identify
+        the origin of an unqualified resource URI.
         """
-        cached = self._record_by_resource.get(uri)
-        if cached:
-            return cached
+        if not endpoint or not tool_name:
+            return None
+        if pinned_peers is not None and any(_is_agentcore_gateway_url(url) for url in [endpoint, *pinned_peers]):
+            return None
+        execution_endpoint = endpoint
+        target = None
+        records = self._registry.list_records(descriptor_type=DESCRIPTOR_MCP)
+        if _is_agentcore_gateway_url(endpoint):
+            target, separator, bare = tool_name.partition(_GATEWAY_TOOL_SEPARATOR)
+            if not separator or not bare or not target:
+                return None
+            execution_endpoint = _normalize_gateway_endpoint(endpoint)
+            endpoint = self.gateway_target_endpoint(execution_endpoint, target)
+            if not endpoint or _is_agentcore_gateway_url(endpoint):
+                return None
+            tool_name = bare
+            server_name = ""
+            # Auto-detected gateways have AWS recordType GATEWAY. Manually
+            # registered gateways use MCP, so both listings are needed.
+            records = [*records, *self._registry.list_records(record_type="GATEWAY")]
 
-        for record_id, _name, resource_uri, _server in self._walk_app_tools():
-            if resource_uri == uri:
-                return record_id
-
-        return None
-
-    def app_for_tool(self, tool_name: str) -> Optional[tuple]:
-        """이 툴에 앱이 붙어 있으면 (record_id, resourceUri) 를 준다.
-
-        `record_for_resource` 의 역방향이고, harness 에이전트를 위해 있다. 런타임
-        에이전트는 `agent-runtime` 이 툴 객체의 `_meta` 를 직접 읽어 `mcpApp` 을
-        발행하지만, harness 는 AWS 가 실행하므로 서버가 받는 것은 Converse 이벤트뿐이다
-        — 툴 정의도 `_meta` 도 없다. 스트림에 남는 유일한 단서가 툴 이름이다.
-
-        접두사가 붙은 이름으로도 맞춰본다 (`_prefix_free`). harness 는 MCP 레코드를
-        게이트웨이 도구(`<target>___<tool>`)나 원격 MCP 도구(`<server>_<tool>`)로 붙이므로
-        이 경로에서는 접두사가 기본값이다.
-
-        찾지 못하면 None — 앱이 없는 툴이 대부분이고, 그것이 오류일 이유는 없다.
-        """
-        cached = self._app_by_tool.get(tool_name)
-        if cached:
-            return cached
-
-        for record_id, name, resource_uri, server in self._walk_app_tools():
-            if _prefix_free(tool_name, [name], server) is None:
-                continue
-            found = (record_id, resource_uri)
-            with self._lock:
-                self._app_by_tool[tool_name] = found
-            return found
-
-        return None
-
-    def _walk_app_tools(self):
-        """등록된 MCP 레코드의 앱 달린 툴을 (record_id, 툴 이름, resourceUri, harness 가
-        이 레코드의 툴에 붙이는 접두사) 로 훑는다.
-
-        찾은 것은 캐시에 넣는다 — 이 순회는 레코드마다 MCP 세션을 열기 때문에, 호출마다
-        반복할 수 있는 비용이 아니다.
-        """
-        for summary in self._registry.list_records(descriptor_type=DESCRIPTOR_MCP):
-            record_id = summary.record_id
-            if not record_id:
+        matches = {url: [] for url in (endpoint, execution_endpoint, *(pinned_peers or []))}
+        for record_id in {item.record_id for item in records}:
+            detail = self._chattable(record_id)
+            if detail.status != "APPROVED" or detail.descriptor_type != DESCRIPTOR_MCP:
                 continue
             try:
-                url = self.resolve_endpoint(record_id)
-            except Exception as exc:
-                # 게이트웨이만 등록된 레코드는 엔드포인트가 없어 ValueError가 된다.
-                # 하나 때문에 탐색을 멈추면 앱은 영원히 렌더링되지 않는다.
-                logger.debug("Skipping record %s while resolving apps: %s", record_id, exc)
+                url = self.resolve_endpoint(record_id, detail)
+            except ValueError:
                 continue
+            if url in matches:
+                matches[url].append(detail)
+        if any(len(found) != 1 for found in matches.values()):
+            return None
+        detail, execution = matches[endpoint][0], matches[execution_endpoint][0]
+        url = endpoint
+        revision = app_record_revision(detail)
+        catalog = self._catalog(detail, url, revision)
+        if pinned_peers is not None:
+            # A generic tool_use supplies no explicit server identity. Require its
+            # exact qualified name and rule out a bare-name collision on any peer.
+            prefix = server_name + "_"
+            if not server_name or not tool_name.startswith(prefix) or tool_name in catalog:
+                return None
+            if tool_name[len(prefix):] not in catalog:
+                return None
+            for peer_url in pinned_peers:
+                peer = matches[peer_url][0]
+                peer_catalog = self._catalog(peer, peer_url, app_record_revision(peer))
+                if not peer_catalog or tool_name in peer_catalog:
+                    return None
+        # Some harnesses report the agent-facing name, others the server's
+        # tool name. If both exist on this endpoint the event is ambiguous.
+        names = {tool_name}
+        if server_name and tool_name.startswith(server_name + "_"):
+            names.add(tool_name[len(server_name) + 1:])
+        candidates = names.intersection(catalog)
+        if len(candidates) != 1:
+            return None
+        name = candidates.pop()
+        uri = catalog[name]
+        if not uri or (resource_uri is not None and uri != resource_uri):
+            return None
+        return {
+            "recordId": detail.record_id,
+            "recordRevision": revision,
+            "executionRecordId": execution.record_id,
+            "executionRevision": app_record_revision(execution),
+            **({"gatewayTarget": target} if target else {}),
+            "serverToolName": name,
+            "resourceUri": uri,
+        }
 
-            # An endpoint that failed once (a timeout on a malformed gateway URL is
-            # the case this guards) is skipped without paying the bound again.
-            if url in self._bad_endpoints:
-                continue
-
-            try:
-                tools = self._session_list_tools(url)
-            except Exception as exc:
-                with self._lock:
-                    self._bad_endpoints.add(url)
-                logger.warning("Could not list tools of %s: %s", record_id, exc)
-                continue
-
-            for tool in tools:
-                meta = getattr(tool, "meta", None)
-                resource_uri = resource_uri_of(meta if isinstance(meta, dict) else None)
-                if not resource_uri:
-                    continue
-                name = getattr(tool, "name", None)
-                with self._lock:
-                    self._record_by_resource.setdefault(resource_uri, record_id)
-                yield record_id, name, resource_uri, _tool_name(summary.name or "")
+    def gateway_target_endpoint(self, gateway_url: str, target: str) -> Optional[str]:
+        if not _is_agentcore_gateway_url(gateway_url):
+            return None
+        gateway_id = _host_and_path(gateway_url)[0].split(".", 1)[0]
+        region = _signing_region(gateway_url)
+        with self._lock:
+            if region not in self._gateways:
+                self._gateways[region] = HarnessService(region=region)
+            gateways = self._gateways[region]
+        return gateways.gateway_target_endpoints(gateway_id, only_target=target).get(target)
 
     def _harness_prefix(self, record_id: str) -> Optional[str]:
         """The name a harness gives this record's tools, or None if it cannot be read.
@@ -295,7 +316,7 @@ class McpAppsRelay:
     def list_tools(self, record_id: str) -> tuple:
         """(endpoint, 툴 정보 리스트). 레코드 하나를 검사하기 위한 목록이다.
 
-        `_walk_app_tools`와 달리 앱이 달린 툴만 고르지 않고 전부 준다 — 호출자는
+        앱이 달린 툴만 고르지 않고 전부 준다 — 호출자는
         인스펙터이고, 앱이 없는 툴도 검사 대상이다.
 
         Returns:
@@ -379,8 +400,6 @@ class McpAppsRelay:
         naming `user`, so the gate there records and judges the person, not
         the server. None for any other endpoint, without a person, or with
         the gate off — the call is then exactly what it was."""
-        from mcp_core.app_session import _host_and_path, _is_agentcore_gateway_url
-
         service = getattr(self, "turn_pass_service", None)
         if service is None or not _is_agentcore_gateway_url(url):
             yield None
@@ -405,7 +424,8 @@ class McpAppsRelay:
             return self._session_call_tool(url, tool_name, arguments)
 
     def call_app_tool_checked(
-        self, record_id: str, tool_name: str, arguments: Dict[str, Any], user: Any = None, *, detail: Any = None
+        self, record_id: str, tool_name: str, arguments: Dict[str, Any], user: Any = None, *, detail: Any = None,
+        require_pass: bool = False,
     ) -> Any:
         """visibility를 확인하고 같은 세션에서 툴을 호출한다.
 
@@ -424,6 +444,9 @@ class McpAppsRelay:
         """
         url = self.resolve_endpoint(record_id, detail)
         with self._pass_headers(url, user) as headers:
+            if require_pass and not (headers and headers.get("X-Platform-Pass") and headers.get("X-Agent-Session-Scope")):
+                from services.turn_pass_service import PassUnavailable
+                raise PassUnavailable("A gateway app call requires a pass for the authenticated caller")
             verdict, result = self._session_list_and_call(
                 url, tool_name, arguments, _tool_name(detail.name) if detail is not None else self._harness_prefix(record_id),
                 **({"headers": headers} if headers else {}),
@@ -444,10 +467,7 @@ class McpAppsRelay:
             return session.read_resource(uri)
 
     def _session_list_tools(self, url: str) -> List[Any]:
-        # Time-bounded: a record whose endpoint answers a non-JSON-RPC body makes
-        # the SDK client wait forever, and this is reached from the live SSE turn
-        # via `_walk_app_tools`. A bound turns that hang into a TimeoutError the
-        # walk's `try/except` already skips. See `_LIST_TOOLS_TIMEOUT_SECONDS`.
+        # Bound the full session, including an unresponsive initialize handshake.
         from mcp_core.app_session import list_tools
 
         return list_tools(url, timeout=_LIST_TOOLS_TIMEOUT_SECONDS)
@@ -469,7 +489,6 @@ class McpAppsRelay:
         group이 ExceptionGroup으로 감싸서 호출자의 except가 타입을 놓친다.
         """
         from mcp_core.app_session import open_session
-        from mcp_core.app_session import _is_agentcore_gateway_url
         from mcp_core.ui_meta import declares_app_visibility, is_app_callable
 
         with open_session(url, **({"headers": headers} if headers else {})) as session:
@@ -481,7 +500,7 @@ class McpAppsRelay:
             # 에이전트는 접두사가 붙은 이름으로 부른다 (`_prefix_free`). 원본 서버는 그
             # 이름을 모르므로 벗긴 이름으로 찾는다 — 이 세션 안에서 해야 목록을 두 번
             # 읽지 않는다.
-            resolved = _prefix_free(tool_name, by_name, server)
+            resolved = tool_name if _is_agentcore_gateway_url(url) else _prefix_free(tool_name, by_name, server)
             tool = by_name.get(resolved)
             if tool is None:
                 return "not_found", None
@@ -521,8 +540,7 @@ class McpAppsRelay:
             )
 
 
-# One instance process-wide: the resource→record cache and its boto client are worth
-# sharing between the relay routes and the stream that stamps app events.
+# Share the bounded tool catalogs and registry client with streams and relay routes.
 _shared = McpAppsRelay()
 
 

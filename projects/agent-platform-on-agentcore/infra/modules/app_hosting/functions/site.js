@@ -25,13 +25,10 @@ function issuedAt(request) {
 }
 
 async function stamp(key) {
-  try {
-    // (This runtime does not take `await` inside a call's arguments.)
-    const value = await pointers.get(key);
-    return parseInt(value, 10) || 0;
-  } catch (e) {
-    return 0;
-  }
+  if (!(await pointers.exists(key))) return 0;
+  const value = await pointers.get(key);
+  if (!/^[0-9]+$/.test(value)) throw new Error('Invalid revocation timestamp');
+  return Number(value);
 }
 
 // A path that could mean something other than what it reads as. CloudFront
@@ -67,9 +64,14 @@ async function handler(event) {
   }
 
   const app = label.endsWith('--preview') ? label.slice(0, -9) : label;
-  const forApp = await stamp('nb:' + app);
-  const forAll = await stamp('nb:*');
-  const notBefore = Math.max(forApp, forAll);
+  let notBefore;
+  try {
+    const forApp = await stamp('nb:' + app);
+    const forAll = await stamp('nb:*');
+    notBefore = Math.max(forApp, forAll);
+  } catch (e) {
+    return answer(503, 'Service Unavailable');
+  }
   if (notBefore && issuedAt(request) < notBefore) {
     // The same page an unsigned request gets: it takes the browser to the
     // platform and back, with a fresh pass if the person may still have one.

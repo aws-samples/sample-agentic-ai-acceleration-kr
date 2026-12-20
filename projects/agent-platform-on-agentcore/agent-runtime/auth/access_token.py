@@ -1,6 +1,7 @@
 """게이트웨이(AWS_IAM) MCP 툴 로딩. 실행 역할 SigV4로 서명한다."""
 import logging
 import os
+import sys
 import time
 
 from auth.mcp_transport import streamablehttp_client
@@ -14,6 +15,11 @@ SESSION_SCOPE_HEADER = "X-Agent-Session-Scope"
 # on the gateway checks it against the pass the server wrote for the person in
 # the chat (infra/modules/identity_gate). Never logged.
 PASS_HEADER = "X-Platform-Pass"
+
+
+def mcp_endpoint(gateway_endpoint):
+    base = gateway_endpoint.rstrip("/")
+    return base if base.endswith("/mcp") else f"{base}/mcp"
 
 
 def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
@@ -38,8 +44,7 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
     # ends in `/mcp` and older terraform outputs passed it through, so both shapes
     # reach this code. Appending unconditionally produced `/mcp/mcp` → 400 → zero
     # tools loaded. Join idempotently, like infra/builtin_tools_gateway/mcp_client.py.
-    base = gateway_endpoint.rstrip("/")
-    client_kwargs = {"url": base if base.endswith("/mcp") else f"{base}/mcp"}
+    client_kwargs = {"url": mcp_endpoint(gateway_endpoint)}
     if factory:
         client_kwargs["httpx_client_factory"] = factory
     headers = {}
@@ -51,7 +56,20 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
         client_kwargs["headers"] = headers
 
     mcp_client = MCPClient(lambda: streamablehttp_client(**client_kwargs))
-    mcp_client.__enter__()
+    try:
+        mcp_client.__enter__()
+        tools = _list_pages(mcp_client)
+    except BaseException:
+        # MCPClient.stop also handles a partially initialized transport.
+        try:
+            mcp_client.__exit__(*sys.exc_info())
+        except Exception:
+            logger.exception("Could not close MCP client after initialization failed")
+        raise
+    return tools, mcp_client
+
+
+def _list_pages(mcp_client):
     # tools/list is paginated: the gateway returns one page plus a `nextCursor`,
     # which Strands surfaces as `PaginatedList.pagination_token`. A single
     # `list_tools_sync()` yields only the first page and silently drops the rest —
@@ -93,4 +111,4 @@ def load_tools_from_mcp(gateway_endpoint, session_scope=None, pass_key=None):
         if not token:
             break
     logger.info(f"Loaded {len(tools)} tools from MCP server")
-    return tools, mcp_client
+    return tools

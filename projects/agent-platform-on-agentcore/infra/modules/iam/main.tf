@@ -817,6 +817,32 @@ resource "aws_iam_role_policy_attachment" "task_org" {
   policy_arn = aws_iam_policy.task_org[0].arn
 }
 
+# Keep the two scoped thread persistence grants outside the main inline policy,
+# which approaches IAM's role-wide size limit on fully configured deployments.
+data "aws_iam_policy_document" "task_thread_state" {
+  statement {
+    sid       = "RunLeaseFence"
+    actions   = ["dynamodb:ConditionCheckItem"]
+    resources = [var.runs_table_arn]
+  }
+
+  statement {
+    sid       = "ThreadSnapshotVersions"
+    actions   = ["s3:GetObjectVersion", "s3:DeleteObjectVersion"]
+    resources = ["${var.artifacts_bucket_arn}/thread-state/*"]
+  }
+}
+
+resource "aws_iam_policy" "task_thread_state" {
+  name   = "${var.project}-ecs-task-thread-state"
+  policy = data.aws_iam_policy_document.task_thread_state.json
+}
+
+resource "aws_iam_role_policy_attachment" "task_thread_state" {
+  role       = aws_iam_role.task.name
+  policy_arn = aws_iam_policy.task_thread_state.arn
+}
+
 resource "aws_iam_role_policy" "task" {
   name   = "${var.project}-ecs-task-policy"
   role   = aws_iam_role.task.id

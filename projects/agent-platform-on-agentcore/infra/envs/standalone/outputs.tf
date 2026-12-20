@@ -186,6 +186,15 @@ output "identity_gate_mode" {
   value = var.identity_gate_mode
 }
 
+output "identity_gate_server_env" {
+  description = "Turn authorization settings for a local server connected to this stack."
+  value = { for key in [
+    "IDENTITY_GATE_MODE", "TURN_PASS_TABLE", "IDENTITY_GATE_LAMBDA_ARN", "IDENTITY_GATE_RUNTIME_ROLE",
+    "IDENTITY_GATE_SERVER_ROLE", "IDENTITY_GATE_PLATFORM_GATEWAYS", "MCP_GATEWAY_ID", "MCP_GATEWAY_ARN",
+    "TEAM_SHARED_ACTIONS", "TEAM_CONDITIONED_ACTIONS", "DEMO_EXPENSE_TEAMS", "TEAMS_TABLE", "USERS_TABLE", "PLATFORM"
+  ] : key => local.server_env[key] }
+}
+
 output "identity_gate_table_name" {
   description = "Turn pass table. Give it to infra/builtin_tools_gateway/deploy.py as --pass-table."
   value       = local.identity_gate_table_name

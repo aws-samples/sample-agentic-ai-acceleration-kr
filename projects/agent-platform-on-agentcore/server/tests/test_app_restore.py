@@ -16,6 +16,11 @@ APP = {
     "toolName": "drawio_create_diagram",
     "resourceUri": "ui://drawio/mcp-app.html",
     "recordId": "rec-1",
+    "recordRevision": "v1",
+    "executionRecordId": "rec-1",
+    "executionRevision": "v1",
+    "gatewayTarget": None,
+    "serverToolName": "create_diagram",
     "messageId": "msg-1",
 }
 
@@ -90,3 +95,11 @@ def test_a_failing_store_does_not_raise():
 
 def test_a_missing_thread_is_ignored():
     service(Threads(None))._remember_app("t", APP)
+
+
+def test_separate_messages_may_reuse_a_tool_call_id():
+    threads = Threads(Thread())
+    svc = service(threads)
+    svc._remember_app("t", APP)
+    svc._remember_app("t", {**APP, "messageId": "msg-2", "recordId": "second"})
+    assert [a["recordId"] for a in threads.thread.values["mcpApps"]] == ["rec-1", "second"]

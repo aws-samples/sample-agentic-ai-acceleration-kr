@@ -148,6 +148,8 @@ class HostedApp(BaseModel):
     # What the last reconcile found different from this record, and when.
     drift: List[Dict[str, Any]] = []
     reconciled_at: str = ""
+    revocation_pending: bool = False
+    deletion_id: str = ""
 
     # Optimistic lock: every write names the revision it read.
     rev: int = 0

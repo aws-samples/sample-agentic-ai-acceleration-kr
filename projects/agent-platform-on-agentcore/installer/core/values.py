@@ -27,7 +27,7 @@ DERIVED_OUTPUTS = (
     "ecr_repository_urls", "usage_table_name", "guardrail_id", "guardrail_version",
     # writes._RUNTIME_KEYS maps this to EXECUTION_ROLE; it was missing here, so
     # derived() never returned it and .env kept the commented-out template line.
-    "agent_runtime_role_arn",
+    "agent_runtime_role_arn", "identity_gate_server_env",
 )
 
 

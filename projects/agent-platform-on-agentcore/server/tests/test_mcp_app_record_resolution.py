@@ -1,18 +1,4 @@
-"""앱을 제공하는 MCP 레코드를 서버가 찾아 스트림 이벤트에 채운다.
-
-왜 서버가 채우는가: `agent-runtime`은 MCP 서버에만 연결하므로 레지스트리 record_id를
-모른다. 그래서 `_mcp_app_event`는 `resourceUri`까지만 실어 보낸다. 반면 릴레이
-라우트(`/api/mcp-apps/*`)는 record_id로만 엔드포인트를 해석한다 — 브라우저가 보낸
-엔드포인트를 신뢰하지 않는 것이 그 라우트의 존재 이유다.
-
-그 사이를 브라우저가 메우고 있었던 것이 버그였다. `useStream.ts`가 채팅 상대인
-**에이전트(A2A) 레코드** id를 넣었고, 릴레이는 그 레코드에 MCP 엔드포인트가 없으니
-400을 돌려줬다. 앱은 실측 배포에서 항상 오류 카드로 떴다.
-
-식별 키를 `resourceUri`로 잡은 이유: 툴 이름은 게이트웨이가 타깃 이름을 접두사로
-붙여(`platform-status-app___get_platform_status`) 원본 서버의 이름과 달라진다.
-`resourceUri`는 원본 서버가 정한 값이라 경로 중간에서 바뀌지 않는다.
-"""
+"""An app can receive call data only through a verified source binding."""
 import asyncio
 import os
 import sys
@@ -20,7 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models.common import StreamRequest  # noqa: E402
-from models.registry import RegistryRecordSummary  # noqa: E402
+from models.registry import RegistryRecordDetail  # noqa: E402
 from services.mcp_apps_service import McpAppsRelay  # noqa: E402
 from services.streaming_service import StreamingService  # noqa: E402
 
@@ -38,116 +24,62 @@ class StubTool:
 
 
 class StubRegistry:
-    """레지스트리 스텁. MCP 레코드만 돌려준다."""
+    def __init__(self, endpoints):
+        self.records = {
+            rid: RegistryRecordDetail(record_id=rid, name=rid, descriptor_type="MCP", status="APPROVED",
+                                      version="1", descriptor_content={"server": {"url": url}})
+            for rid, url in endpoints.items()
+        }
 
-    def __init__(self, records):
-        self._records = records
-        self.list_calls = 0
+    def list_records(self, descriptor_type=None, record_type=None):
+        return [] if record_type else list(self.records.values())
 
-    def list_records(self, descriptor_type=None, status=None, name=None):
-        self.list_calls += 1
-        return [
-            RegistryRecordSummary(
-                record_id=rid, name=rid, descriptor_type="MCP", status="APPROVED"
-            )
-            for rid in self._records
-        ]
+    def get_record(self, rid):
+        return self.records[rid]
 
 
-class ProbeRelay(McpAppsRelay):
-    """세션을 열지 않고 툴 목록을 흉내 낸다. 어느 레코드를 뒤졌는지 기록한다."""
-
-    def __init__(self, registry, tools_by_record, endpointless=()):
-        super().__init__(registry=registry)
-        self._tools_by_record = tools_by_record
-        self._endpointless = set(endpointless)
-        self.listed = []
-
-    def resolve_endpoint(self, record_id):
-        if record_id in self._endpointless:
-            raise ValueError(f"MCP record '{record_id}' has no endpoint URL")
-        return f"https://mcp.example/{record_id}/mcp"
-
-    def _session_list_tools(self, url):
-        record_id = url.split("/")[-2]
-        self.listed.append(record_id)
-        return self._tools_by_record.get(record_id, [])
+SOURCE = "https://mcp.example/source"
 
 
-def test_finds_the_record_whose_tool_carries_the_resource_uri():
-    registry = StubRegistry(["other", "apps"])
-    relay = ProbeRelay(
-        registry,
-        {
-            "other": [StubTool("unrelated")],
-            "apps": [StubTool("get_platform_status", APP_URI)],
-        },
-    )
-
-    assert relay.record_for_resource(APP_URI) == "apps"
-
-
-def test_a_record_without_an_endpoint_is_skipped_not_fatal():
-    """엔드포인트 없는 MCP 레코드가 앞에 있어도 탐색이 멈추지 않는다.
-
-    게이트웨이만 등록된 레코드는 `_mcp_url`이 None을 돌려줘 ValueError가 된다. 실제
-    레지스트리에 그런 레코드가 있으므로, 하나 때문에 전체 탐색이 죽으면 앱은 영원히
-    렌더링되지 않는다.
-    """
-    registry = StubRegistry(["broken", "apps"])
-    relay = ProbeRelay(
-        registry,
-        {"apps": [StubTool("get_platform_status", APP_URI)]},
-        endpointless=["broken"],
-    )
-
-    assert relay.record_for_resource(APP_URI) == "apps"
+def test_same_name_and_resource_on_another_endpoint_cannot_win(monkeypatch):
+    registry = StubRegistry({"other": "https://other.example", "apps": SOURCE})
+    relay = McpAppsRelay(registry)
+    calls = []
+    monkeypatch.setattr(relay, "_session_list_tools", lambda url: calls.append(url) or [StubTool("draw", APP_URI)])
+    app = relay.app_for_source(SOURCE, "draw", resource_uri=APP_URI)
+    assert app["recordId"] == "apps" and app["recordRevision"]
+    assert relay.app_for_source(SOURCE, "draw", resource_uri="ui://another") is None
+    assert relay.app_for_source("https://unregistered.example", "draw") is None
+    assert calls == [SOURCE]
+    # A cached hit cannot override ambiguity introduced by a new record.
+    registry.records["other"].descriptor_content["server"]["url"] = SOURCE
+    assert relay.app_for_source(SOURCE, "draw") is None
 
 
-def test_a_failing_endpoint_is_tried_once_then_remembered():
-    """탐색은 라이브 SSE 턴에서 돈다. 응답을 끝내지 않는 엔드포인트는 이제
-    TimeoutError로 스킵되지만, 앱이 없는 툴은 캐시되지 않아 `app_for_tool`이 툴
-    호출마다 다시 순회한다 — 매번 그 상한(실측 10초)을 물면 KB 에이전트가 툴을 부를
-    때마다 10초씩 멈춘다. 한 번 실패한 엔드포인트는 프로세스 안에서 기억해 건너뛴다.
-    """
-    registry = StubRegistry(["broken", "apps"])
+def test_discovery_retries_after_expiry_or_revision_change(monkeypatch):
+    import services.mcp_apps_service as module
 
-    class Counting(ProbeRelay):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.attempts = {}
+    clock = [1.]
+    registry = StubRegistry({"apps": SOURCE})
+    relay = McpAppsRelay(registry)
+    attempts = []
 
-        def _session_list_tools(self, url):
-            record_id = url.split("/")[-2]
-            self.attempts[record_id] = self.attempts.get(record_id, 0) + 1
-            if record_id == "broken":
-                raise TimeoutError()
-            return self._tools_by_record.get(record_id, [])
+    def list_tools(url):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise TimeoutError()
+        return [StubTool("draw", APP_URI)]
 
-    relay = Counting(registry, {"apps": [StubTool("get_platform_status", APP_URI)]})
-
-    assert relay.record_for_resource(APP_URI) == "apps"
-    # A tool with no app never caches, so this walks the records again.
-    assert relay.app_for_tool("nonexistent-tool") is None
-
-    assert relay.attempts["broken"] == 1
-
-
-def test_unknown_resource_resolves_to_nothing():
-    registry = StubRegistry(["other"])
-    relay = ProbeRelay(registry, {"other": [StubTool("unrelated")]})
-
-    assert relay.record_for_resource(APP_URI) is None
-
-
-def test_a_resolved_record_is_not_looked_up_twice():
-    """탐색은 모든 MCP 레코드에 세션을 연다. 앱 호출마다 그러면 안 된다."""
-    registry = StubRegistry(["apps"])
-    relay = ProbeRelay(registry, {"apps": [StubTool("get_platform_status", APP_URI)]})
-
-    assert relay.record_for_resource(APP_URI) == "apps"
-    assert relay.record_for_resource(APP_URI) == "apps"
-    assert relay.listed == ["apps"]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(relay, "_session_list_tools", list_tools)
+    assert relay.app_for_source(SOURCE, "draw") is None
+    assert relay.app_for_source(SOURCE, "draw") is None
+    assert len(attempts) == 1
+    clock[0] += 11
+    assert relay.app_for_source(SOURCE, "draw") is None
+    assert len(attempts) == 2
+    registry.records["apps"].version = "2"
+    assert relay.app_for_source(SOURCE, "draw")["recordId"] == "apps"
 
 
 # ── 스트림 보강 ──────────────────────────────────────────────────────────────
@@ -200,9 +132,10 @@ class StubResolver:
         self._record_id = record_id
         self.calls = []
 
-    def record_for_resource(self, uri):
-        self.calls.append(uri)
-        return self._record_id
+    def app_for_source(self, endpoint, name, *, resource_uri):
+        self.calls.append((endpoint, name, resource_uri))
+        if self._record_id:
+            return {"recordId": self._record_id, "recordRevision": "v1", "serverToolName": name, "resourceUri": resource_uri}
 
 
 def streamed_app_events(events, resolver):
@@ -230,6 +163,7 @@ def streamed_app_events(events, resolver):
 def app_event(**overrides):
     payload = {
         "toolCallId": "tool-1",
+        "sourceEndpoint": SOURCE,
         "toolName": "platform-status-app___get_platform_status",
         "resourceUri": APP_URI,
         "messageId": None,
@@ -245,16 +179,15 @@ def test_stream_fills_in_the_serving_record_id():
 
     assert len(seen) == 1
     assert '"recordId": "apps"' in seen[0]
-    assert resolver.calls == [APP_URI]
+    assert resolver.calls == [(SOURCE, "platform-status-app___get_platform_status", APP_URI)]
+    assert '"recordRevision": "v1"' in seen[0] and "sourceEndpoint" not in seen[0]
 
 
-def test_a_record_id_already_on_the_event_is_left_alone():
-    """런타임이 언젠가 record_id를 알게 되면 그쪽이 이긴다 — 탐색은 폴백이다."""
+def test_a_legacy_record_or_uri_alone_cannot_mount():
     resolver = StubResolver("apps")
-
-    seen = streamed_app_events([app_event(recordId="from-runtime")], resolver)
-
-    assert '"recordId": "from-runtime"' in seen[0]
+    seen = streamed_app_events([app_event(sourceEndpoint=None, recordId="old", recordRevision="unverified")], resolver)
+    assert len(seen) == 1
+    assert "recordId" not in seen[0] and "recordRevision" not in seen[0]
     assert resolver.calls == []
 
 
@@ -274,7 +207,7 @@ def test_a_failing_resolver_does_not_break_the_stream():
     """탐색은 네트워크를 탄다. 그것이 대화 전체를 죽이면 안 된다."""
 
     class Exploding:
-        def record_for_resource(self, uri):
+        def app_for_source(self, *args, **kwargs):
             raise RuntimeError("registry down")
 
     seen = streamed_app_events([app_event()], Exploding())

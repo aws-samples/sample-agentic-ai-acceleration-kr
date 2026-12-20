@@ -494,8 +494,8 @@ app_hosting_service = AppHostingService(
     region=AWS_REGION,
     enabled=APP_HOSTING_ENABLED,
     teams=team_service,
-    # A live group read, not the session's claim: someone just removed from a
-    # team must not get a new pass.
+    # Cognito team membership is read live. OIDC uses the verified and mapped
+    # groups on the request because the directory snapshot reflects past logins.
     team_member_subs=org_directory_service.member_subs,
     # Likewise the role and whether the account is still enabled.
     person=org_directory_service.get_user,

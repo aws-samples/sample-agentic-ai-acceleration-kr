@@ -88,6 +88,7 @@ web_search_backend = "agentcore"
 # gateway. Teams (Cognito group, execution role, Cedar permits) are created on
 # the Organization page (/org), not here. The engine uses the hashicorp/time
 # provider: an existing checkout must run `terraform init` once before `plan`.
+identity_gate_mode = "enforce"
 # enable_gateway_policy = true         # default. false = no engine; team tool lists are then not enforced
 # policy_mode           = "ENFORCE"    # default: denies. "LOG_ONLY" only records, for a dry run
 # Roles that call the gateway but are not <project>-agent-runtime (e.g. a runtime

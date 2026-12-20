@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core.auth as auth  # noqa: E402
 import core.oidc_verifier as ov  # noqa: E402
 from core import config  # noqa: E402
+from core.identity import principal_id  # noqa: E402
 from core.config import OIDCProvider  # noqa: E402
 
 POOL = "us-east-1_pool"
@@ -217,7 +218,7 @@ def test_the_subject_is_carried_because_it_owns_per_user_resources(monkeypatch):
     })
     response = _app().get("/sub", headers={"Authorization": f"Bearer {_cognito_token()}"})
     assert response.status_code == 200
-    assert response.json()["sub"] == "11111111-2222-3333-4444-555555555555"
+    assert response.json()["sub"] == principal_id(COGNITO_ISS, "11111111-2222-3333-4444-555555555555")
     assert response.json()["provider"] == "cognito"
 
 
@@ -249,7 +250,7 @@ def test_entra_id_token_resolves_the_user(entra, monkeypatch):
     })
     res = _app().get("/sub", headers={"Authorization": f"Bearer {_entra_token()}"})
     assert res.status_code == 200
-    assert res.json() == {"sub": "e-1", "provider": "entra", "role": "admin", "email": "alice@corp.com"}
+    assert res.json() == {"sub": principal_id(ENTRA.issuer, "e-1"), "provider": "entra", "role": "admin", "email": "alice@corp.com"}
 
 
 def test_entra_admin_group_is_the_providers_not_cognitos(entra, monkeypatch):
@@ -375,7 +376,7 @@ def test_an_oidc_token_issued_before_the_block_is_refused(entra, monkeypatch):
     revocations = _Revocations(cutoff=1_000)
     res = _entra_who(monkeypatch, revocations, iat=999)
     assert res.status_code == 401 and res.json()["detail"] == "다시 로그인해 주세요."
-    assert revocations.asked == [("e-1", 999, False)]
+    assert revocations.asked == [(principal_id(ENTRA.issuer, "e-1"), 999, False)]
 
 
 def test_an_oidc_token_issued_after_the_block_is_accepted(entra, monkeypatch):
@@ -421,3 +422,39 @@ def test_cognito_signing_key_outage_is_retryable(monkeypatch):
     monkeypatch.setattr(auth, "_jwks", lambda: UnavailableKeys())
     response = _app().get("/who", headers={"Authorization": f"Bearer {_cognito_token()}"})
     assert response.status_code == 503
+
+
+def test_same_subject_is_two_owners_and_two_memory_actors(entra, monkeypatch):
+    from services.thread_service import ThreadForbidden, ThreadService
+    from types import SimpleNamespace
+    _stub_cognito(monkeypatch, {"token_use": "access", "sub": "shared"})
+    _stub_oidc(monkeypatch, {"sub": "shared"})
+    monkeypatch.setattr(auth, "_revocations", lambda: None)
+    first = auth._user_from_cognito(_cognito_token())
+    second = auth._user_from_oidc("verified")
+    assert first.idp_sub == second.idp_sub == "shared"
+    assert first.sub != second.sub
+    assert first.sub == principal_id(COGNITO_ISS, "shared")
+    assert second.sub == principal_id(ENTRA.issuer_url, "shared")
+    row = SimpleNamespace(owner_sub=first.sub)
+    threads = ThreadService(SimpleNamespace(get=lambda _: row))
+    assert threads.require_owned("thread", first.sub) is row
+    with pytest.raises(ThreadForbidden):
+        threads.require_owned("thread", second.sub)
+    row.owner_sub = "shared"
+    for user in (first, second):
+        with pytest.raises(ThreadForbidden):
+            threads.require_owned("thread", user.sub)
+
+
+def test_legacy_cutoff_applies_conservatively_without_merging_new_revocations(entra, monkeypatch):
+    from types import SimpleNamespace
+    _stub_oidc(monkeypatch, {"sub": "shared", "iat": 999})
+    denied = {principal_id(COGNITO_ISS, "shared")}
+    revocations = SimpleNamespace(revoked=lambda key, *args, **kwargs: key in denied)
+    monkeypatch.setattr(auth, "_revocations", lambda: revocations)
+    assert auth._user_from_oidc("verified").sub == principal_id(ENTRA.issuer_url, "shared")
+    denied.add("shared")
+    with pytest.raises(auth.HTTPException) as failure:
+        auth._user_from_oidc("verified")
+    assert failure.value.status_code == 401

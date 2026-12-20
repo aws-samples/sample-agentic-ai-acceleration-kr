@@ -4,7 +4,7 @@
  *   cd web && npx tsx src/lib/mcp-apps/frame.selftest.ts
  */
 import assert from "node:assert/strict";
-import { clampFrameHeight, isStandInResult, messageText, parsePartialJson } from "./frame";
+import { asCallToolResult, boundAppCall, clampFrameHeight, isStandInResult, messageText, parsePartialJson } from "./frame";
 
 const checks: Array<[string, () => void]> = [
   ["harness 가 큰 결과 대신 남긴 안내문은 결과가 아니다", () => {
@@ -15,6 +15,18 @@ const checks: Array<[string, () => void]> = [
     assert.equal(isStandInResult("<mxGraphModel/>"), false);
     assert.equal(isStandInResult({ content: [] }), false);
     assert.equal(isStandInResult(undefined), false);
+  }],
+  ["only a unique pinned tool call receives its original result", () => {
+    const calls = [{ id: "other", name: "write", result: "wrong" }, { id: "c", name: "write", result: "original" }];
+    const app = { recordId: "r", recordRevision: "v1", toolCallId: "c", toolName: "write", serverToolName: "write" };
+    assert.equal(boundAppCall(calls, app)?.result, "original");
+    assert.equal(boundAppCall(calls, { ...app, recordRevision: undefined }), undefined);
+    assert.equal(boundAppCall(calls, { ...app, toolName: "other" }), undefined);
+    assert.equal(boundAppCall([...calls, calls[1]], app), undefined);
+    assert.equal(isStandInResult("preview …[clipped to fit the 400 KB store]"), true);
+    assert.deepEqual(asCallToolResult([{ json: { saved: 1 } }]), {
+      content: [{ type: "text", text: '{"saved":1}' }], structuredContent: { saved: 1 },
+    });
   }],
   ["보고된 높이를 그대로 쓴다 (정수로 올림)", () => {
     assert.equal(clampFrameHeight(240.2, 1000), 241);

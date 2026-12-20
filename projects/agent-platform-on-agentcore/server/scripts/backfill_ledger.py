@@ -818,7 +818,10 @@ def main() -> None:
     threads: List[Any] = []
     response = thread_repo.table.scan()
     while True:
-        threads.extend(thread_repo._to_thread(item) for item in response.get("Items", []))
+        for item in response.get("Items", []):
+            thread = thread_repo.from_scan_item(item)
+            if thread is not None:
+                threads.append(thread)
         key = response.get("LastEvaluatedKey")
         if not key:
             break

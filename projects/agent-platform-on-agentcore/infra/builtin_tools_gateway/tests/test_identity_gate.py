@@ -166,12 +166,13 @@ def test_the_interceptor_role_reads_pass_rows_only():
 
 def test_an_up_without_gate_flags_keeps_the_deployed_gate():
     deployed = {"mode": "enforce", "pass_table": "bap-turn-passes"}
-    assert deploy.resolve_gate_args(None, "", deployed) == ("enforce", "bap-turn-passes")
+    assert deploy.resolve_gate_args(None, "", deployed, "bap") == ("enforce", "bap-turn-passes")
+    assert deploy.resolve_gate_args(None, "", {"mode": "log_only", "pass_table": "custom"}, "bap") == ("enforce", "custom")
     # An explicit value wins, and the table is kept when only the mode is given.
-    assert deploy.resolve_gate_args("log_only", "", deployed) == ("log_only", "bap-turn-passes")
-    assert deploy.resolve_gate_args("off", "", deployed) == ("off", "")
-    assert deploy.resolve_gate_args(None, "", None) == ("off", "")
-    assert deploy.resolve_gate_args("enforce", "other", None) == ("enforce", "other")
+    assert deploy.resolve_gate_args("log_only", "", deployed, "bap") == ("log_only", "bap-turn-passes")
+    assert deploy.resolve_gate_args("off", "", deployed, "bap") == ("off", "")
+    assert deploy.resolve_gate_args(None, "", None, "bap") == ("enforce", "bap-turn-passes")
+    assert deploy.resolve_gate_args("enforce", "other", None, "bap") == ("enforce", "other")
 
 
 def test_the_deployed_gate_is_read_back_from_the_package():
@@ -182,6 +183,15 @@ def test_the_deployed_gate_is_read_back_from_the_package():
         deploy.gate_in_package(b"not a zip")
     with pytest.raises(SystemExit):
         deploy.gate_in_package(deploy.interceptor_package({"mode": None}))
+
+
+def test_up_retains_an_existing_cedar_engine_unless_explicitly_detached(monkeypatch):
+    from unittest.mock import Mock
+    ctl = Mock()
+    ctl.get_gateway.return_value = {"policyEngineConfiguration": {"arn": "test-engine", "mode": "LOG_ONLY"}}
+    monkeypatch.setattr(deploy, "find_gateway", lambda ctl, name: {"gatewayId": "test-id"})
+    assert deploy.selected_policy_engine(ctl, "test", None) == "test-engine"
+    assert deploy.selected_policy_engine(ctl, "test", "") == ""
 
 
 @pytest.mark.parametrize("value", ["{not json", "[]", "{}", '{"mode":"off"}'])

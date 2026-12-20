@@ -82,22 +82,71 @@ DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 
 새 대화에서는 `POST /threads`로 먼저 스레드를 생성하고, 반환된 `thread_id`로 첨부를 업로드하거나 첫 턴을 시작합니다. 존재하지 않거나 삭제된 ID로 첨부 또는 스트리밍을 요청하면 `404`를 반환합니다.
 
+스레드 저장은 행 리비전을 검사하고 충돌한 변경을 최신 행에 다시 적용합니다. 전체 행이 DynamoDB의 400 KiB 한도를 넘으면 서버가 원문을 `ARTIFACTS_BUCKET`의 `thread-state/`에 저장합니다. 목록은 요약을, 스레드를 열면 전체 본문을 반환합니다. 로컬에서 버킷을 구성하지 않으면 긴 메시지를 축약하고, 그래도 담을 수 없는 파일이나 메타데이터의 상태 변경에는 `413`을 반환합니다.
+
+여러 서버 태스크를 사용할 때는 `RUNS_TABLE`을 설정하세요. 잠금 저장소에 접근할 수 없으면 턴 시작이 `503`으로 실패합니다. 실행 중 잠금 갱신에 실패하거나 유효시간이 지나면 서버가 해당 실행을 취소합니다. 각 실행의 스레드 쓰기는 같은 트랜잭션에서 잠금 소유권을 확인합니다.
+
+이 변경을 배포할 때는 기존 대화 실행을 마치고 이전 서버 태스크의 쓰기를 중단한 뒤 새 버전의 쓰기 트래픽을 여세요. 이전 서버는 행 전체를 덮어쓸 때 리비전과 S3 원문 참조를 제거합니다.
+
+S3 업로드 직후의 프로세스 종료 등으로 남은 원문은 운영자가 다음 명령으로 조회할 수 있습니다(`server/`에서 실행). 적용 전에는 같은 배포의 버킷·테이블인지 확인하고, 스레드 쓰기 트래픽을 중단한 뒤 진행 중인 쓰기가 끝날 때까지 기다리세요. 업로드와 참조 저장 사이에는 아직 참조 없는 후보가 존재하기 때문입니다.
+
+```bash
+python scripts/reconcile_thread_snapshots.py --bucket "$ARTIFACTS_BUCKET" --table "$DYNAMODB_THREADS_TABLE"
+python scripts/reconcile_thread_snapshots.py --bucket "$ARTIFACTS_BUCKET" --table "$DYNAMODB_THREADS_TABLE" --apply
+```
+
+명령은 `thread-state/`의 버전과 삭제 마커만 열거하며 각 삭제 전에 해당 스레드의 최신 참조를 확인합니다. 삭제가 중단되면 같은 명령을 다시 실행하세요. 운영 역할에는 버킷의 `s3:ListBucketVersions`(접두사 조건 `thread-state/`)와 스레드 테이블의 `dynamodb:GetItem`이 필요합니다. 적용 시 삭제 권한 `s3:DeleteObjectVersion`과 `s3:DeleteObject`은 해당 버킷의 `thread-state/*`에 한정하세요.
+
 역할 강제는 서버에서 합니다. bearer 의 `iss` 가 Cognito 풀이면 access token 으로,
 설정된 OIDC 공급자(Entra ID)면 id_token 으로 각자의 JWKS 에 검증하고, 관리자 판정은
 Cognito 는 `cognito:groups` 의 `admin`, Entra 는 공급자 설정의 `admin_groups` 또는 검증된 `email`(`email_verified=true`)에 대한 `admin_emails` 설정을 사용합니다.
 조회 경로는 로그인만, 생성·편집·상태변경·삭제·sync와 harness·MCP Tools는 admin을
 요구합니다. 스레드는 `owner_sub`에 귀속되어 소유자만 스트리밍합니다.
 
-여러 로그인 발급자를 운영하는 경우, 스레드의 `owner_sub`에는 발급자(`iss`)가 저장되지 않습니다.
-서로 다른 발급자가 두 사람에게 같은 `sub`를 발급하면 현재 소유권 검사로는 두 사람을 구분할 수 없습니다.
-그러한 기존 스레드를 이전할 때는 발급자별 로그인 기록과 감사 로그로 소유자를 확인해야 합니다.
+서버는 검증한 발급자와 원본 `sub` 쌍을 고정 길이 플랫폼 ID(`p1-…`)로 변환합니다.
+스레드 소유권과 목록 인덱스, AgentCore Memory의 actor, 지식 베이스, 호스팅 앱, 사용량 및 사용자별 한도가 이 ID를 사용합니다.
+OIDC 공급자의 표시 이름이나 로그인 이메일이 바뀌어도 ID는 유지됩니다.
+
+### 기존 계정 데이터 이관
+
+기존 배포에서는 쓰기를 일시 중지하고 데이터를 백업한 뒤 이전 서버 태스크를 종료하세요.
+이전 행의 원본 `sub`만으로 발급자를 확정할 수 없으므로 자동 연결하지 않습니다.
+발급자별 로그인 기록과 감사 로그로 한 발급자가 해당 원본 ID의 모든 이전 데이터를 소유했음을 확인할 수 있다면,
+다음 명령을 사용하세요. `--verified-subject`는 여러 번 지정할 수 있습니다.
+서버 환경의 `DYNAMODB_THREADS_TABLE`, `KNOWLEDGE_TABLE`, `APPS_TABLE`, `TEAMS_TABLE`,
+`USAGE_TABLE`, `PREFS_TABLE`, `USERS_TABLE` 이름을 전달하고 출력된 대상 테이블과 변경할 행을 검토하세요.
+기본값은 읽기 전용입니다. OIDC 디렉터리 행을 옮길 때는 원래 공급자 ID를 `--provider`로 지정하세요.
+
+```bash
+cd server
+python scripts/migrate_legacy_principals.py --issuer "$VERIFIED_ISSUER" --verified-subject "$RAW_SUB"
+# 검토한 동일 인자에 --apply를 추가해 적용
+```
+
+이 명령은 스레드, 지식 베이스·호스팅 앱 소유자와 게시 요청자·업로더, 개인 예산과 일별 사용량,
+사용자별 설정과 로그인 디렉터리 행의 키를 이전합니다. 개인별 도구 권한(`GRANT`)은 대상자·요청자·결정자의 확인된 ID를 이전하고 권한 상태와 만료 시각을 보존합니다. 기존 지식 베이스 S3 경로는 유지됩니다.
+기본키를 옮길 때 삭제·생성을 하나의 트랜잭션으로 처리하며, 목적지 행이 이미 있으면 덮어쓰지 않고 실패합니다.
+쓰기 재개 전 같은 명령을 읽기 전용으로 다시 실행해 미처리 행이 없는지 확인하세요.
+기존 토큰의 폐기 시각은 원본 키에서도 계속 확인합니다.
+아직 이전되지 않은 기존 개인 한도와 당일 사용액은 보수적으로 차단에만 반영하며, 다른 발급자의 사용자에게 기존 사용액을 노출하지 않습니다.
+메모리는 새 actor에서 시작합니다.
+
+두 발급자가 같은 원본 ID를 사용했다면 계정 전체를 이전하지 마세요. 스레드별 소유자를 확인한 후
+아래 명령을 실행하고, 검토한 동일 인자에서 `--dry-run`을 빼서 적용하세요.
+소유자 필드가 없는 스레드는 `--unowned`를 추가합니다. 첨부와 산출물은 스레드의 소유권을 따릅니다.
+이 경우 소유권을 확인할 수 없는 자원과 과거 사용량은 원본 키에 남기고 확인된 각 계정에 별도로 예산을 설정하세요.
+
+```bash
+python scripts/backfill_thread_owner.py --table "$DYNAMODB_THREADS_TABLE" \
+  --thread-id "$THREAD_ID" --issuer "$VERIFIED_ISSUER" --owner-sub "$RAW_SUB" --dry-run
+```
 
 ## MCP Apps (SEP-1865)
 
 MCP 서버가 제공하는 대화형 UI 도구를 호스트가 렌더링하는 공식 확장입니다
 ([SEP-1865](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)).
 
-- `POST /api/mcp-apps/resources/read` — `record_id` + `_meta.ui.resourceUri`로 HTML·CSP·권한 메타 조회
+- `POST /api/mcp-apps/resources/read` — 호출에 저장한 `record_id`·`record_revision`과 `_meta.ui.resourceUri`로 HTML·CSP·권한 메타 조회
 - `POST /api/mcp-apps/tools/call` — iframe 앱이 호출한 MCP 도구를 서버로 릴레이
 
 두 엔드포인트는 **로그인만** 요구합니다(저권한). 엔드포인트는 `record_id`로만 정하고

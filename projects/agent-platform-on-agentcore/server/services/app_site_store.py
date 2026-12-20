@@ -255,7 +255,9 @@ class AppSiteStore:
             )
             keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
             if keys:
-                self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
+                response = self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
+                if response.get("Errors"):
+                    raise DeployError("게시 파일 일부를 삭제하지 못했습니다.")
             token = page.get("NextContinuationToken")
             if not token:
                 return
@@ -366,8 +368,21 @@ class AppSiteStore:
         decides again; people still allowed notice nothing."""
         self._require()
         key = _REVOKE_PREFIX + app_id if app_id else _REVOKE_ALL
-        stamp = str(int(time.time()) + 1)
-        self._write(lambda etag: self.kvs.put_key(KvsARN=self.kvs_arn, IfMatch=etag, Key=key, Value=stamp))
+        stamp = int(time.time()) + 1
+
+        def write(etag: str) -> None:
+            # A delayed retry from another task must never roll back a newer stamp.
+            try:
+                current = self.kvs.get_key(KvsARN=self.kvs_arn, Key=key)["Value"]
+            except ClientError as exc:
+                if _code(exc) != "ResourceNotFoundException":
+                    raise
+            else:
+                if int(current) >= stamp:
+                    return
+            self.kvs.put_key(KvsARN=self.kvs_arn, IfMatch=etag, Key=key, Value=str(stamp))
+        self._write(write)
+        logger.info("app.revoke app=%s", app_id or "*")
 
     # ── passes ───────────────────────────────────────────────────────────────
     def _key_pem(self) -> bytes:

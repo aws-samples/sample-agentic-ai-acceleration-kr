@@ -26,8 +26,11 @@ run is local. The frames never need to leave the task that fills them.
 """
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Set
+
+from services.run_leases import RunFence, RunLeaseUnavailable, current_fence
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +76,8 @@ class ActiveRun:
         # The lease row this run holds (services/run_leases.py), if it took one.
         self.run_id: Optional[str] = None
         self.lease_held = False
+        self.fence: Optional[RunFence] = None
+        self.expiry: Optional[asyncio.TimerHandle] = None
 
     def publish(self, frame: str) -> None:
         # Append and enqueue with no await between: a subscriber registering at
@@ -93,7 +98,8 @@ class ActiveRun:
     def finish(self) -> None:
         self.done = True
         for queue in self._subscribers:
-            queue.put_nowait(_DONE)
+            if not queue.full():
+                queue.put_nowait(_DONE)
 
     async def subscribe(self, heartbeat_interval: float) -> AsyncIterator[str]:
         """Replay what has happened, then follow the run live until it ends.
@@ -114,6 +120,8 @@ class ActiveRun:
             if finished:
                 return
             while True:
+                if self.done and queue.empty():
+                    return
                 if queue in self._overflowed:
                     # Fell too far behind and was cut off. Ending here rather
                     # than draining the backlog: the frames after the cut are
@@ -159,26 +167,39 @@ class RunBroker:
     async def claim(self, thread_id: str, owner_sub: Optional[str] = None) -> ActiveRun:
         """`reserve`, and across tasks too when leases are configured.
 
-        The local reservation comes first, so two requests on this task never
-        both reach DynamoDB. A lease already live elsewhere is RunAlreadyActive,
-        as a local one is. A lease write that fails outright (not the
-        condition: DynamoDB itself) lets the run go ahead unleased: the turn
-        matters more than the cross-task guard, and this task still refuses a
-        second request on its own.
+        A configured lease is required for every run across tasks.
         """
         run = self.reserve(thread_id, owner_sub)
         if self.leases is None:
             return run
         run.run_id = uuid.uuid4().hex
+        run.fence = RunFence(self.leases, thread_id, run.run_id)
+        started = time.monotonic()
+        acquire = asyncio.create_task(asyncio.to_thread(self.leases.acquire, thread_id, run.run_id, owner_sub))
         try:
-            acquired = await asyncio.to_thread(self.leases.acquire, thread_id, run.run_id, owner_sub)
-        except Exception:
-            logger.warning("Run lease for thread %s could not be written; running unleased", thread_id, exc_info=True)
-            return run
+            acquired = await asyncio.shield(acquire)
+        except asyncio.CancelledError:
+            # The worker may still acquire after its request has disconnected.
+            self._finished(run)
+            def release_after_acquire(task):
+                if not task.cancelled():
+                    task.exception()  # consume any transport failure
+                self._release_lease_soon(run)
+            acquire.add_done_callback(release_after_acquire)
+            raise
+        except Exception as exc:
+            self._finished(run)
+            self._release_lease_soon(run)  # also safe after an ambiguous write
+            raise RunLeaseUnavailable("Run lease storage is unavailable. Retry the turn.") from exc
         if not acquired:
             self._finished(run)
             raise RunAlreadyActive(thread_id)
         run.lease_held = True
+        if run.done:
+            self._finished(run)
+            raise RunLeaseUnavailable("The run was stopped during setup")
+        self._arm_expiry(run, started)
+        run.fence.check(thread_id)
         return run
 
     def remote_holder(self, thread_id: str) -> Optional[str]:
@@ -193,12 +214,22 @@ class RunBroker:
         source: AsyncIterator[str],
         baseline_message_ids: Iterable[str] = (),
     ) -> ActiveRun:
+        if self.leases is not None and run.fence is None:
+            raise RunLeaseUnavailable("Distributed runs must claim a lease before launch")
+        if run.fence is not None:
+            run.fence.check(run.thread_id)
+        if run.done:
+            raise RunLeaseUnavailable("The run was stopped during setup")
         assert run.task is None, "launch needs a fresh reservation"
         # Re-read here: the task lives on whatever loop launches it, which is the
         # reserving loop in the server but need not be elsewhere.
         run.loop = asyncio.get_running_loop()
         run.baseline_message_ids = list(baseline_message_ids)
-        run.task = asyncio.create_task(self._pump(run, source), name=f"run-{run.thread_id}")
+        token = current_fence.set(run.fence)
+        try:
+            run.task = asyncio.create_task(self._pump(run, source), name=f"run-{run.thread_id}")
+        finally:
+            current_fence.reset(token)
         # Finishing lives on the task, not in `_pump`'s finally: a task cancelled
         # before its first step never enters the coroutine, so a finally there
         # never runs — and the thread would answer 409 until the process died.
@@ -220,15 +251,44 @@ class RunBroker:
         self, thread_id: str, source: AsyncIterator[str], owner_sub: Optional[str] = None
     ) -> ActiveRun:
         """reserve + launch for callers with nothing to set up in between."""
+        if self.leases is not None:
+            raise RunLeaseUnavailable("Distributed runs must claim a lease before launch")
         return self.launch(self.reserve(thread_id, owner_sub), source)
 
     def _finished(self, run: ActiveRun) -> None:
-        run.finish()
-        if self._runs.get(run.thread_id) is run:
-            del self._runs[run.thread_id]
-        if run.lease_held:
-            run.lease_held = False
-            self._release_lease_soon(run)
+        try:
+            run.finish()
+        finally:
+            if run.fence is not None:
+                run.fence.revoked.set()
+            if run.expiry is not None:
+                run.expiry.cancel()
+            if self._runs.get(run.thread_id) is run:
+                del self._runs[run.thread_id]
+            if run.lease_held:
+                run.lease_held = False
+                self._release_lease_soon(run)
+
+    def _arm_expiry(self, run: ActiveRun, started: float) -> None:
+        # Count from before the I/O. A stuck renewal cannot extend the
+        # last confirmed lease or keep a stalled model/tool call running.
+        if run.expiry is not None:
+            run.expiry.cancel()
+        run.fence.deadline = started + self.leases.lease_ms / 1000
+        remaining = run.fence.deadline - time.monotonic()
+        if remaining <= 0:
+            self._lose_lease(run)
+        else:
+            run.expiry = run.loop.call_later(remaining, self._lose_lease, run)
+
+    def _lose_lease(self, run: ActiveRun) -> None:
+        if self._runs.get(run.thread_id) is not run or run.done:
+            return
+        run.fence.revoked.set()
+        if run.task is None:
+            self.release(run)
+        else:
+            self._request_cancel(run)
 
     def _release_lease_soon(self, run: ActiveRun) -> None:
         # Called from a task's done callback, on the loop: the delete is a
@@ -260,22 +320,24 @@ class RunBroker:
         runs = [r for r in self._runs.values() if r.lease_held and not r.done]
         if not runs:
             return
-        rows = await asyncio.gather(
-            *(asyncio.to_thread(self.leases.renew, r.thread_id, r.run_id) for r in runs),
-            return_exceptions=True,
-        )
-        for run, row in zip(runs, rows):
-            if isinstance(row, BaseException):
-                logger.warning("Run lease for thread %s not renewed: %s", run.thread_id, row)
-            elif row is None:
-                # Expired and claimed by someone else (this task stalled past
-                # the lease). Nothing to undo; stop pretending to hold it.
-                logger.warning("Run lease for thread %s was taken over", run.thread_id)
-                run.lease_held = False
-            elif row.get("cancel_requested"):
-                # Flagged by a task that could not reach this one; the flag was
-                # only set for the run's owner (RunRepository.request_cancel).
-                self.cancel(run.thread_id)
+        async def renew(run):
+            started = time.monotonic()
+            try:
+                row = await asyncio.to_thread(self.leases.renew, run.thread_id, run.run_id)
+            except Exception:
+                logger.warning("Run lease for thread %s could not be renewed", run.thread_id, exc_info=True)
+                self._lose_lease(run)
+                return
+            if self._runs.get(run.thread_id) is not run or run.fence.revoked.is_set():
+                return
+            if row is None:
+                self._lose_lease(run)
+            else:
+                self._arm_expiry(run, started)
+                if row.get("cancel_requested"):
+                    self.cancel(run.thread_id)
+
+        await asyncio.gather(*(renew(run) for run in runs))
 
     async def _pump(self, run: ActiveRun, source: AsyncIterator[str]) -> None:
         try:
@@ -287,6 +349,8 @@ class RunBroker:
             # Stop, or server shutdown. The generator has already written
             # `interrupted` on its way out; nothing to add.
             logger.info("Run on thread %s was cancelled", run.thread_id)
+        except RunLeaseUnavailable:
+            logger.warning("Run on thread %s lost its lease", run.thread_id)
         except Exception:
             # The generator turns its own failures into `error` events, so this
             # is a bug in the plumbing, not a failed turn. Log it; the done
@@ -328,8 +392,7 @@ class RunBroker:
         tasks = []
         for run in runs:
             if run.task is None:
-                # Still reserved: its launch, if it comes, must die at once.
-                run.cancel_requested = True
+                self.release(run)
             else:
                 run.task.cancel()
                 tasks.append(run.task)
