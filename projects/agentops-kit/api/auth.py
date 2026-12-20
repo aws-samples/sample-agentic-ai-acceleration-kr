@@ -2,7 +2,6 @@
 Cognito JWT 인증 모듈.
 
 JWKS를 캐싱하여 id_token 서명을 검증하고 UserCtx를 반환한다.
-AUTH_MODE=jwt|cognito(기본)에서 사용. AUTH_MODE=header(로컬 개발 전용)에서는 사용하지 않음.
 """
 
 import os
@@ -12,6 +11,7 @@ import json
 from typing import Optional
 
 from fastapi import HTTPException, Header
+from pydantic import ValidationError
 from jose import jwt, JWTError
 
 from api.users import UserCtx
@@ -62,7 +62,13 @@ def verify_jwt(token: str) -> UserCtx:
             algorithms=["RS256"],
             audience=CLIENT_ID,
             issuer=ISSUER,
-            options={"verify_at_hash": False},
+            options={
+                "require_sub": True,
+                "require_exp": True,
+                "require_aud": True,
+                "require_iss": True,
+                "verify_at_hash": False,
+            },
         )
     except JWTError as e:
         raise HTTPException(status_code=401, detail=f"Invalid token: {e}")
@@ -70,23 +76,20 @@ def verify_jwt(token: str) -> UserCtx:
     if claims.get("token_use") != "id":
         raise HTTPException(status_code=401, detail="Not an id_token")
 
-    groups = claims.get("cognito:groups") or []
-    # admin 권한은 사용자가 스스로 바꿀 수 없는 Cognito 그룹 멤버십으로만 부여한다.
-    # custom:role은 표시/팀 내 역할 용도이며 'admin'으로 승격하는 데 사용하지 않는다.
-    if "admin" in groups:
-        role = "admin"
-    else:
-        role = claims.get("custom:role", "member")
-        if role not in ("member", "team_admin"):
-            role = "member"
-    team_groups = [g for g in groups if g != "admin"]
-    team_id = team_groups[0] if team_groups else ("admin" if "admin" in groups else "default")
-
-    return UserCtx(
-        user_id=claims["sub"],
-        team_id=team_id,
-        role=role,
-    )
+    groups = claims.get("cognito:groups", [])
+    if not isinstance(groups, list) or any(not isinstance(g, str) or not g for g in groups):
+        raise HTTPException(status_code=401, detail="Invalid Cognito groups")
+    # 과거 미배정 사용량이 공유된 "default"는 팀 소유권을 나타낼 수 없다.
+    team_id = next((group for group in groups if group not in {"admin", "default"}), None)
+    try:
+        return UserCtx(
+            user_id=claims.get("sub"),
+            team_id=team_id,
+            role="admin" if "admin" in groups else "member",
+            expires_at=claims.get("exp"),
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=401, detail="Invalid Cognito identity") from exc
 
 
 def get_authenticated_user(

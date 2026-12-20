@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, Fragment, startTransition } from "react";
+import { Hub } from "aws-amplify/utils";
 import { api } from "./api";
 import {
   ChatMessage,
@@ -10,7 +11,7 @@ import {
   SessionCostState,
   OptimizationStatus,
 } from "./types";
-import { isAuthenticated, getCurrentUser, signOut as authSignOut, configureAuth } from "./auth";
+import { AuthUser, getCurrentUser, signOut } from "./auth";
 import LoginForm from "./components/LoginForm";
 import ChatPanel from "./components/ChatPanel";
 import TraceViewer from "./components/TraceViewer";
@@ -123,14 +124,51 @@ const PANEL_LABELS: Record<PanelId, { label: string; icon: React.ReactNode }> = 
 };
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<Tab>("overview");
+  const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
+
+  useEffect(() => {
+    let revision = 0;
+    const readUser = async () => {
+      const currentRevision = ++revision;
+      const current = await getCurrentUser();
+      if (currentRevision === revision) setUser(current);
+    };
+    const stop = Hub.listen("auth", ({ payload }) => {
+      if (payload.event === "tokenRefresh") readUser();
+      if (payload.event === "signedOut") {
+        revision++;
+        setUser(null);
+      }
+    });
+    readUser();
+    return () => { revision++; stop(); };
+  }, []);
+
+  if (user === undefined) {
+    return <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100vh", color: "#666" }}>Loading...</div>;
+  }
+  if (!user) {
+    return <LoginForm onSuccess={async () => {
+      const current = await getCurrentUser();
+      if (!current) throw new Error("Unable to load your session. Please sign in again.");
+      setUser(current);
+    }} />;
+  }
+  return <Dashboard key={`${user.userId}:${user.isAdmin}`} user={user} onLogout={async () => {
+    await signOut();
+    setUser(null);
+  }} />;
+}
+
+function Dashboard({ user, onLogout }: { user: AuthUser; onLogout: () => Promise<void> }) {
+  const { isAdmin, userId } = user;
+  const [activeTab, setActiveTab] = useState<Tab>(isAdmin ? "overview" : "chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [traces, setTraces] = useState<Trace[]>([]);
   const [selectedTrace, setSelectedTrace] = useState<Trace | null>(null);
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
   const [promptVersion, setPromptVersion] = useState("v1");
   const [loading, setLoading] = useState(false);
-  const [connected, setConnected] = useState(false);
 
   // New: production validation state
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -158,25 +196,6 @@ export default function App() {
     return initial as Record<Tab, PanelId[]>;
   });
 
-  // Auth state
-  const [authed, setAuthed] = useState<boolean | null>(null);
-  const [authUser, setAuthUser] = useState<string>("");
-  const [authUserId, setAuthUserId] = useState<string>("");
-
-  useEffect(() => {
-    configureAuth();
-    isAuthenticated().then(ok => {
-      setAuthed(ok);
-      if (ok) getCurrentUser().then(u => { setAuthUser(u?.username || ""); setAuthUserId(u?.userId || ""); });
-    });
-  }, []);
-
-  const handleLogout = async () => {
-    await authSignOut();
-    setAuthed(false);
-    setAuthUser("");
-  };
-
   const toggleCompanion = (tab: Tab, panelId: PanelId) => {
     setActiveCompanions(prev => {
       const current = prev[tab];
@@ -187,53 +206,40 @@ export default function App() {
     });
   };
 
-  // Health check
-  useEffect(() => {
-    api
-      .getHealth()
-      .then((h) => {
-        setConnected(true);
-        setPromptVersion(h.prompt_version);
-      })
-      .catch(() => setConnected(false));
-  }, []);
-
   const refreshData = useCallback(async () => {
-    try {
-      const calls: Promise<any>[] = [
-        api.getTraces(20, traceHours),
-        api.getMetrics(metricsHours, selectedAgentId, metricsScope === "me" ? authUserId || undefined : undefined),
-        api.getCostOverview(),
-        api.getOptimizationStatus(),
-        api.getAgents(),
-      ];
-      if (currentSessionId) {
-        calls.push(api.getSession(currentSessionId));
-      }
-      const results = await Promise.all(calls);
-      setTraces(results[0].traces || []);
-      setMetrics(results[1]);
-      setCostGlobal(results[2]);
-      setOptimizationStatus(results[3] || { stage: "idle", history: [] });
-      setAgents(results[4]?.agents || []);
-      if (currentSessionId && results[5]) {
-        setSessionState(results[5]);
-        setSessionCost(results[5].cost_state);
-      }
-    } catch {
-      // silent
+    if (!isAdmin) return;
+    const calls = [
+      api.getTraces(20, traceHours).then(data => setTraces(data.traces || [])),
+      api.getMetrics(metricsHours, selectedAgentId, metricsScope === "me" ? userId : undefined).then(setMetrics),
+      api.getCostOverview().then(setCostGlobal),
+      api.getOptimizationStatus().then(setOptimizationStatus),
+      api.getAgents().then(data => setAgents(data.agents)),
+      api.getPromptVersions().then(data => setPromptVersion(data.current)),
+    ];
+    if (currentSessionId) {
+      calls.push(api.getSession(currentSessionId).then(session => {
+        setSessionState(session);
+        setSessionCost(session.cost_state);
+      }));
     }
-  }, [currentSessionId, selectedAgentId, metricsHours, metricsScope, authUserId, traceHours]);
+    await Promise.allSettled(calls);
+  }, [currentSessionId, selectedAgentId, metricsHours, metricsScope, userId, isAdmin, traceHours]);
 
   useEffect(() => {
-    if (connected) {
+    if (isAdmin) {
       refreshData();
       const iv = setInterval(refreshData, 5000);
       return () => clearInterval(iv);
     }
-  }, [connected, refreshData]);
+  }, [isAdmin, refreshData]);
+
+  const chatRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => chatRequest.current?.abort(), []);
 
   const handleSend = async (prompt: string) => {
+    if (chatRequest.current) return;
+    const controller = new AbortController();
+    chatRequest.current = controller;
     const userMsg: ChatMessage = {
       role: "user",
       content: prompt,
@@ -243,7 +249,6 @@ export default function App() {
     setLoading(true);
 
     // Streaming assistant message — 서버에서 text_delta가 오는 대로 누적.
-    const assistantIdx = (prevLen: number) => prevLen;
     let finalPayload: any = null;
 
     const placeholder: ChatMessage = {
@@ -251,11 +256,7 @@ export default function App() {
       content: "",
       timestamp: new Date().toISOString(),
     };
-    let placeholderIndex = -1;
-    setMessages((prev) => {
-      placeholderIndex = assistantIdx(prev.length);
-      return [...prev, placeholder];
-    });
+    setMessages((prev) => [...prev, placeholder]);
 
     // ── 스무스 렌더링을 위한 RAF 기반 문자 드립 큐 ─────────────────
     // Bedrock은 토큰을 5~20자 burst로 내보냄. 데이터는 그대로 받되
@@ -332,18 +333,15 @@ export default function App() {
     try {
       await api.streamChat(prompt, {
         sessionId: currentSessionId || undefined,
+        signal: controller.signal,
         onEvent: (ev) => {
           switch (ev.type) {
             case "session":
               if (!currentSessionId) setCurrentSessionId(ev.session_id);
               mergeMeta({ turn_id: ev.turn_id });
-              // 스트림이 열렸으니 '로딩 닷'은 숨긴다 — 텍스트가 바로 나오기 시작함.
-              setLoading(false);
               break;
             case "text_delta":
               appendDelta(ev.delta);
-              // session 이벤트를 못 받았을 경우에도 첫 delta에서 로딩 닷 제거.
-              setLoading(false);
               break;
             case "tool_use":
               // 메시지의 현재 tools_used에 누적 추가 (중복 방지)
@@ -390,16 +388,16 @@ export default function App() {
           guardrails: complete.guardrails,
           redacted: complete.redacted,
           circuit_state: complete.circuit_state,
-          evalLoading: true,
+          evalLoading: isAdmin,
         });
       }
-      refreshData();
+      if (!controller.signal.aborted) refreshData();
     } catch (e: any) {
       mergeMeta({ content: `Error: ${e.message}` });
     } finally {
+      chatRequest.current = null;
       setLoading(false);
     }
-    void placeholderIndex;
   };
 
 
@@ -516,16 +514,8 @@ export default function App() {
     window.addEventListener("mouseup", onUp);
   };
 
-  // Auth gate
-  if (authed === null) {
-    return <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100vh", color: "#666" }}>Loading...</div>;
-  }
-  if (!authed) {
-    return <LoginForm onSuccess={() => { setAuthed(true); getCurrentUser().then(u => { setAuthUser(u?.username || ""); setAuthUserId(u?.userId || ""); }); }} />;
-  }
-
   const config = TAB_CONFIG[activeTab];
-  const companions = activeCompanions[activeTab].filter(id => config.companions.includes(id));
+  const companions = isAdmin ? activeCompanions[activeTab].filter(id => config.companions.includes(id)) : [];
   const companionKey = companions.join(",");
   const cHeights = companionHeights[companionKey] || Array(companions.length).fill(1);
 
@@ -581,19 +571,19 @@ export default function App() {
             <span>AgentOps</span>
           </div>
           <span className="header-subtitle">
-            이커머스 분석 에이전트 대시보드 · 운영 검증 파이프라인
+            {isAdmin ? "이커머스 분석 에이전트 대시보드 · 운영 검증 파이프라인" : "이커머스 분석 에이전트"}
           </span>
         </div>
         <div className="header-right">
-          {costGlobal && (
+          {isAdmin && costGlobal && (
             <div className="prompt-badge">
               <DollarSign size={10} style={{ verticalAlign: "middle" }} />
               ${costGlobal.total_cost.toFixed(4)}
             </div>
           )}
           <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ color: "var(--gray-400)", fontSize: 12 }}>{authUser}</span>
-            <button onClick={handleLogout} style={{
+            <span style={{ color: "var(--gray-400)", fontSize: 12 }}>{user.username}</span>
+            <button onClick={onLogout} style={{
               background: "transparent", border: "1px solid var(--gray-700)",
               color: "var(--gray-300)", borderRadius: 4, padding: "4px 10px",
               fontSize: 11, cursor: "pointer",
@@ -603,7 +593,7 @@ export default function App() {
       </header>
 
       {/* Navigation */}
-      <nav className="nav">
+      {isAdmin && <nav className="nav">
         {tabGroups.map((group, gi) => (
           <Fragment key={group.name}>
             {gi > 0 && <span className="nav-group-divider" aria-hidden />}
@@ -620,7 +610,7 @@ export default function App() {
             ))}
           </Fragment>
         ))}
-      </nav>
+      </nav>}
 
       {/* Content */}
       <main className="main">
@@ -634,7 +624,7 @@ export default function App() {
           </div>
         ) : (
           <>
-            {config.companions.length > 0 && (
+            {isAdmin && config.companions.length > 0 && (
               <div className="companion-toggle-bar">
                 {config.companions.map(id => (
                   <button
@@ -648,7 +638,7 @@ export default function App() {
                 ))}
               </div>
             )}
-            {activeTab === "chat" && <GatewayJourneyStrip />}
+            {isAdmin && activeTab === "chat" && <GatewayJourneyStrip />}
             <div ref={gridRef} className={`flex-grid ${companions.length === 0 ? "full" : ""}`}>
               <div className="flex-grid-main" style={{ flex: companions.length > 0 ? mainFlex : 1 }}>
                 {renderPanel(config.main, false)}

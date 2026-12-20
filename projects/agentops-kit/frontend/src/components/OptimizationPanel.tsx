@@ -50,7 +50,7 @@ export default function OptimizationPanel({ status, promptVersion, compact }: Pr
   const [error, setError] = useState<string | null>(null);
   const [recommendation, setRecommendation] = useState<Recommendation | null>(status.active_recommendation || null);
   const [abTest, setAbTest] = useState<OptimizationStatus["active_test"]>(status.active_test || null);
-  const [pollingRec, setPollingRec] = useState(false);
+  const pendingId = status.stage === "recommending" ? status.active_recommendation?.recommendation_id : undefined;
 
   const activeIdx = stageIndex(status.stage);
 
@@ -60,18 +60,21 @@ export default function OptimizationPanel({ status, promptVersion, compact }: Pr
   }, [status]);
 
   useEffect(() => {
-    if (!pollingRec || !recommendation?.recommendation_id) return;
-    const interval = setInterval(async () => {
+    if (!pendingId) return;
+    let cancelled = false;
+    let timer: number;
+    const refresh = async () => {
       try {
-        const rec = await api.getRecommendation(recommendation.recommendation_id);
+        const rec = await api.refreshRecommendation(pendingId);
+        if (cancelled) return;
         setRecommendation(rec);
-        if (rec.status === "COMPLETED" || rec.status === "FAILED") {
-          setPollingRec(false);
-        }
-      } catch { /* ignore */ }
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [pollingRec, recommendation?.recommendation_id]);
+        if (rec.status === "COMPLETED" || rec.status === "FAILED") return;
+      } catch { /* retry while this run is active */ }
+      if (!cancelled) timer = window.setTimeout(refresh, 5000);
+    };
+    refresh();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [pendingId]);
 
   const handleGenerateRecommendation = useCallback(async () => {
     setLoading(true);
@@ -79,7 +82,6 @@ export default function OptimizationPanel({ status, promptVersion, compact }: Pr
     try {
       const rec = await api.generateRecommendation("Builtin.GoalSuccessRate", 7);
       setRecommendation(rec);
-      setPollingRec(true);
     } catch (e: any) {
       setError(e.message || "추천 생성 실패");
     } finally {

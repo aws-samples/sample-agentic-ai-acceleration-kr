@@ -2,11 +2,11 @@
 
 # API bind address — loopback by default. Override only behind an authenticated proxy.
 API_HOST ?= 127.0.0.1
-# Cognito id_token for the demo-* curl targets (AUTH_MODE=jwt). Admin role is required for POST routes.
-#   make demo-recommend API_TOKEN=$$(aws cognito-idp initiate-auth --auth-flow USER_PASSWORD_AUTH \
-#     --client-id $$COGNITO_APP_CLIENT_ID --auth-parameters USERNAME=admin@demo.local,PASSWORD=... \
-#     --query AuthenticationResult.IdToken --output text)
-API_AUTH = $(if $(API_TOKEN),-H "Authorization: Bearer $(API_TOKEN)",)
+# Export API_TOKEN from the calling shell for the authenticated demo targets.
+# A make command-line assignment would expose the token in argv and MAKEFLAGS.
+ifeq ($(origin API_TOKEN),command line)
+$(error Export API_TOKEN in the shell before running make)
+endif
 
 # === Setup ===
 setup: install data
@@ -63,17 +63,17 @@ demo-eval-full:
 
 demo-recommend:
 	@echo "Generating recommendation via AgentCore Optimization..."
-	curl -s -X POST http://localhost:8000/optimization/recommendations $(API_AUTH) \
+	bash infra/demo-curl.sh -X POST http://localhost:8000/optimization/recommendations \
 		-H "Content-Type: application/json" \
 		-d '{"evaluator_id": "Builtin.GoalSuccessRate", "lookback_days": 7}' | python -m json.tool
 
 demo-ab-status:
 	@echo "A/B test status..."
-	curl -s $(API_AUTH) http://localhost:8000/optimization/ab-tests | python -m json.tool
+	bash infra/demo-curl.sh http://localhost:8000/optimization/ab-tests | python -m json.tool
 
 demo-deploy:
 	@echo "Optimization status..."
-	curl -s $(API_AUTH) http://localhost:8000/optimization/status | python -m json.tool
+	bash infra/demo-curl.sh http://localhost:8000/optimization/status | python -m json.tool
 
 demo-optimize:
 	@echo "Full optimization loop: recommend → evaluate..."
@@ -87,7 +87,7 @@ demo-compare:
 
 demo-reset:
 	@echo "Resetting optimization pipeline..."
-	curl -s -X POST http://localhost:8000/optimization/reset $(API_AUTH) \
+	bash infra/demo-curl.sh -X POST http://localhost:8000/optimization/reset \
 		-H "Content-Type: application/json" | python -m json.tool
 
 # === Gateway ===

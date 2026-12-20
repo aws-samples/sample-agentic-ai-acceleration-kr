@@ -150,18 +150,21 @@ export const api = {
 
   getTrace: (traceId: string) => request<any>(`/traces/${traceId}`),
 
-  connectTraceStream: (onEvent: (event: TraceSSEEvent) => void): (() => void) => {
+  connectTraceStream: (onEvent: (event: TraceSSEEvent) => void, onDisconnect: () => void): (() => void) => {
     // EventSource는 Authorization 헤더를 보낼 수 없으므로 fetch 스트리밍으로 SSE를 읽는다.
     const controller = new AbortController();
     const types: TraceSSEEventType[] = ["trace_start", "span_start", "span_end", "trace_end"];
 
-    (async () => {
+    let retryTimer: number | undefined;
+    const connect = async () => {
       const token = await getIdToken();
-      const headers: Record<string, string> = { Accept: "text/event-stream" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-
-      const res = await fetch(`${API_BASE}/traces/stream`, { headers, signal: controller.signal });
-      if (!res.ok || !res.body) return;
+      if (!token || controller.signal.aborted) return;
+      const res = await fetch(`${API_BASE}/traces/stream`, {
+        headers: { Accept: "text/event-stream", Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      if (res.status === 401 || res.status === 403) return;
+      if (!res.ok || !res.body) throw new Error("Trace stream unavailable");
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
@@ -186,9 +189,19 @@ export const api = {
           } catch {}
         }
       }
-    })().catch(() => { /* aborted or network error */ });
+      retry();
+    };
 
-    return () => controller.abort();
+    const retry = () => {
+      if (controller.signal.aborted) return;
+      onDisconnect();
+      retryTimer = window.setTimeout(() => { connect().catch(retry); }, 3000);
+    };
+    connect().catch(retry);
+    return () => {
+      controller.abort();
+      window.clearTimeout(retryTimer);
+    };
   },
 
   getAgents: () => request<{ agents: { agent_id: string; name: string; resource_arn: string }[]; count: number }>("/agents"),
@@ -227,6 +240,7 @@ export const api = {
     request<any>("/optimization/recommendations", { method: "POST", body: JSON.stringify({ evaluator_id: evaluatorId, lookback_days: lookbackDays }) }),
   getRecommendations: () => request<any>("/optimization/recommendations"),
   getRecommendation: (id: string) => request<any>(`/optimization/recommendations/${id}`),
+  refreshRecommendation: (id: string) => request<any>(`/optimization/recommendations/${id}/refresh`, { method: "POST" }),
   getBundles: () => request<any>("/optimization/bundles"),
   getBundle: (bundleId: string, versionId?: string) => {
     const params = versionId ? `?version_id=${versionId}` : "";

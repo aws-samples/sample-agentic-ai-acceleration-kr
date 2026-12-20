@@ -103,6 +103,7 @@ class PersistenceLayer:
             turn_id = entry.get("turn_id", "")
             item = {
                 "session_id": entry.get("session_id", ""),
+                "owner_id": entry.get("owner_id"),
                 "sort_key": f"turn#{ts}#{turn_id}",
                 "turn_id": turn_id,
                 "trace_id": entry.get("trace_id", ""),
@@ -206,11 +207,24 @@ class PersistenceLayer:
     def persist_session(self, session) -> None:
         self._writer.submit(self.persist_session_sync, session)
 
+    def create_session(self, session) -> None:
+        self._session_table().put_item(
+            Item={
+                "session_id": session.session_id,
+                "owner_id": session.owner_id,
+                "created_at": session.created_at.isoformat(),
+                "last_activity": session.last_activity.isoformat(),
+                "ttl": _ttl_epoch(hours=_TTL_SESSION_HOURS),
+            },
+            ConditionExpression="attribute_not_exists(session_id)",
+        )
+
     def persist_session_sync(self, session) -> None:
         try:
             cb = session.circuit_breaker
             item = {
                 "session_id": session.session_id,
+                "owner_id": session.owner_id,
                 "created_at": session.created_at.isoformat() if isinstance(session.created_at, datetime) else str(session.created_at),
                 "last_activity": session.last_activity.isoformat() if isinstance(session.last_activity, datetime) else str(session.last_activity),
                 "turn_counter": session.turn_counter,
@@ -226,48 +240,54 @@ class PersistenceLayer:
                 "recent_messages": session.recent_messages[-10:],
                 "ttl": _ttl_epoch(hours=_TTL_SESSION_HOURS),
             }
-            self._session_table().put_item(Item=_to_dynamodb(item))
+            self._session_table().put_item(
+                Item=_to_dynamodb(item),
+                ConditionExpression="owner_id = :owner",
+                ExpressionAttributeValues={":owner": session.owner_id},
+            )
         except Exception as e:
             print(f"[persistence] session write failed: {e}")
 
+    @staticmethod
+    def _restore_session(item):
+        from api.session import SessionState, CircuitState
+
+        item = _deserialize_item(item)
+        session = SessionState(session_id=item["session_id"], owner_id=item.get("owner_id"))
+        session.turn_counter = int(item.get("turn_counter", 0))
+        session.context_tokens_used = int(item.get("context_tokens_used", 0))
+        session.recent_messages = item.get("recent_messages", [])
+
+        created = item.get("created_at", "")
+        if created:
+            try:
+                session.created_at = datetime.fromisoformat(created)
+            except (ValueError, TypeError):
+                pass
+        last_act = item.get("last_activity", "")
+        if last_act:
+            try:
+                session.last_activity = datetime.fromisoformat(last_act)
+            except (ValueError, TypeError):
+                pass
+
+        cb_data = item.get("circuit_breaker", {})
+        if cb_data:
+            session.circuit_breaker.state = CircuitState(cb_data.get("state", "closed"))
+            session.circuit_breaker.consecutive_failures = int(cb_data.get("consecutive_failures", 0))
+            session.circuit_breaker.total_failures = int(cb_data.get("total_failures", 0))
+            session.circuit_breaker.total_successes = int(cb_data.get("total_successes", 0))
+        return session
+
+    def load_session(self, session_id: str):
+        response = self._session_table().get_item(Key={"session_id": session_id}, ConsistentRead=True)
+        item = response.get("Item")
+        return self._restore_session(item) if item else None
+
     def load_sessions(self) -> dict:
         try:
-            from api.session import SessionState, CircuitBreaker, CircuitState
             resp = self._session_table().scan(Limit=200)
-            items = resp.get("Items", [])
-            sessions = {}
-            for item in items:
-                item = _deserialize_item(item)
-                sid = item.get("session_id", "")
-                if not sid:
-                    continue
-                session = SessionState(session_id=sid)
-                session.turn_counter = int(item.get("turn_counter", 0))
-                session.context_tokens_used = int(item.get("context_tokens_used", 0))
-                session.recent_messages = item.get("recent_messages", [])
-
-                created = item.get("created_at", "")
-                if created:
-                    try:
-                        session.created_at = datetime.fromisoformat(created)
-                    except (ValueError, TypeError):
-                        pass
-                last_act = item.get("last_activity", "")
-                if last_act:
-                    try:
-                        session.last_activity = datetime.fromisoformat(last_act)
-                    except (ValueError, TypeError):
-                        pass
-
-                cb_data = item.get("circuit_breaker", {})
-                if cb_data:
-                    session.circuit_breaker.state = CircuitState(cb_data.get("state", "closed"))
-                    session.circuit_breaker.consecutive_failures = int(cb_data.get("consecutive_failures", 0))
-                    session.circuit_breaker.total_failures = int(cb_data.get("total_failures", 0))
-                    session.circuit_breaker.total_successes = int(cb_data.get("total_successes", 0))
-
-                sessions[sid] = session
-            return sessions
+            return {item["session_id"]: self._restore_session(item) for item in resp.get("Items", [])}
         except Exception as e:
             print(f"[persistence] sessions load failed: {e}")
             return {}
