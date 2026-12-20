@@ -330,6 +330,8 @@ SAFE = list(ENDPOINT_SAFE_BUILTINS)
      ["@gw", "@gw/orders___*", "@*/sales___lookup", "read"]),
     # A server glob keeps its tool part only for an exact gateway tool name.
     (["@*/a___b c", "@*/x___*"], ["gw"], ["@gw/a___b c", "@gw/x___*"]),
+    (["@*/___tool", "@*/target___"], ["gw"], ["@gw/___tool", "@gw/target___"]),
+    (["@*/____tool", "@*/target____"], ["gw"], ["@*/____tool", "@*/target____"]),
 ])
 def test_shell_is_rewritten_out_of_every_pattern(allowed, names, expected):
     if expected is None:
