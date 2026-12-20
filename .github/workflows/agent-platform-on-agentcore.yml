@@ -1,0 +1,104 @@
+name: Agent platform tests and image scans
+
+on:
+  push:
+    paths:
+      - projects/agent-platform-on-agentcore/**
+      - .github/workflows/agent-platform-on-agentcore.yml
+  pull_request:
+    paths:
+      - projects/agent-platform-on-agentcore/**
+      - .github/workflows/agent-platform-on-agentcore.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_DEFAULT_REGION: ap-northeast-1
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [server, agent-runtime, installer, gates]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Test component
+        working-directory: projects/agent-platform-on-agentcore
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -eu
+          python -m pip install pytest pytest-asyncio
+          case "$COMPONENT" in
+            gates)
+              python -m pip install boto3
+              python -m pytest -q --import-mode=importlib infra/modules/identity_gate/lambda/tests infra/builtin_tools_gateway/tests
+              python -m pytest -q infra/modules/tool_approval/lambda
+              ;;
+            installer)
+              python -m pip install -r installer/requirements.txt -r installer/requirements-dev.txt
+              python -m pytest -q installer/tests
+              ;;
+            *)
+              cd "$COMPONENT"
+              python -m pip install -r requirements.txt
+              PYTHONPATH=. python -m pytest -q tests
+              ;;
+          esac
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
+      - name: Run frontend tests
+        working-directory: projects/agent-platform-on-agentcore/web
+        run: |
+          npm install --global yarn@1.22.22
+          yarn install --frozen-lockfile
+          yarn tsc --noEmit
+          git ls-files -z '*.test.mjs' | xargs -0 node --test
+          git ls-files -z '*.selftest.ts' | xargs -0 npx --yes --package=tsx@4.22.4 -- tsx --test
+
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: server
+            runner: ubuntu-24.04
+            dockerfile: Dockerfile
+          - component: web
+            runner: ubuntu-24.04
+            dockerfile: Dockerfile
+          - component: agent-runtime
+            runner: ubuntu-24.04-arm
+            dockerfile: Dockerfile.runtime
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build release image
+        working-directory: projects/agent-platform-on-agentcore
+        env:
+          COMPONENT: ${{ matrix.component }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: docker build --pull -f "$COMPONENT/$DOCKERFILE" -t "platform-ci:$COMPONENT" "$COMPONENT"
+      - name: Check image for fixable high or critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: platform-ci:${{ matrix.component }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          version: v0.77.0

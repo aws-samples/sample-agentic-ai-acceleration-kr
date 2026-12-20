@@ -47,20 +47,6 @@ export function approveDays(requested) {
 }
 
 /**
- * Which save re-applies the platform forbid policy. The server rewrites the
- * whole policy on every tool save, so any live tool saved with the marks it
- * already has does it; one that is already marked is preferred so the save
- * changes nothing else. `view` is the GET /tools body; null when it has no tool.
- */
-export function reapplyTarget(view) {
-  const teamOnly = new Set(view.team_only || []);
-  const write = new Set(view.write || []);
-  const tool = (view.team_only || [])[0] ?? (view.write || [])[0] ?? (view.tools || [])[0];
-  if (tool === undefined) return null;
-  return { tool, write: write.has(tool), team_only: teamOnly.has(tool) };
-}
-
-/**
  * The `tool_reasons` a team save sends: for the given (selected write) tools,
  * what was typed and differs from the stored reason. A reason sent for a tool
  * must be 10+ characters, so blank input is left out rather than sent empty.

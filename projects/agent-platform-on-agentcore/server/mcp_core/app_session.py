@@ -6,7 +6,7 @@ resources/read 경로만 raw MCP SDK를 쓴다.
 import base64
 import logging
 import re
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -235,39 +235,29 @@ async def _async_session(url, streamablehttp_client, ClientSession, headers=None
             yield session
 
 
-@contextmanager
-def open_session(url: str, headers: Optional[Dict[str, str]] = None):
-    """Streamable-HTTP MCP session. Initializes with MCP Apps capability enabled.
-    `headers` are sent with every request of the session.
+# Allow a cold AgentCore runtime to start, then release the synchronous worker
+# even if the MCP peer never finishes initialization, an operation or shutdown.
+SESSION_TIMEOUT_SECONDS = 90.0
+MAX_TOOL_PAGES = 100
 
-    Strands MCPClient는 read_resource가 없어서 이 저수준 API를 쓴다.
-    """
+
+def run_session(url, operation, *, headers=None, timeout=None, _client_factory=None, _session_cls=None):
+    """Run an async operation and the complete MCP lifecycle in one cancellation scope."""
     from mcp import ClientSession
-
     from mcp_core.transport import streamablehttp_client
 
-    class _Sync:
-        def __init__(self, portal, session):
-            self._portal = portal
-            self._session = session
-
-        def read_resource(self, uri):
-            return self._portal.call(self._session.read_resource, uri)
-
-        def list_tools(self):
-            return self._portal.call(_list_all_tools, self._session)
-
-        def call_tool(self, name, arguments):
-            return self._portal.call(self._session.call_tool, name, arguments)
+    async def run():
+        with anyio.fail_after(SESSION_TIMEOUT_SECONDS if timeout is None else timeout):
+            async with _async_session(
+                url, _client_factory or streamablehttp_client, _session_cls or ClientSession, headers=headers,
+            ) as session:
+                return await operation(session)
 
     with anyio.from_thread.start_blocking_portal() as portal:
-        with portal.wrap_async_context_manager(
-            _async_session(url, streamablehttp_client, ClientSession, headers=headers)
-        ) as session:
-            yield _Sync(portal, session)
+        return portal.call(run)
 
 
-async def _list_all_tools(session):
+async def list_session_tools(session):
     """Every tool the server lists, following `next_cursor` to the last page.
 
     An AgentCore gateway pages tools/list six at a time, so a first-page-only
@@ -278,49 +268,23 @@ async def _list_all_tools(session):
     """
     tools = []
     cursor = None
-    while True:
+    seen = set()
+    for _ in range(MAX_TOOL_PAGES):
         # mcp 2.x takes the cursor as `params`, and its model field is `next_cursor`
         # (the wire key is nextCursor). Reading the camelCase name would return None
         # and silently stop after the first page.
         result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor else None)
         tools.extend(result.tools)
         cursor = result.next_cursor
-        if not cursor:
+        if cursor is None:
             return tools
+        if not cursor or cursor in seen:
+            raise RuntimeError("MCP tools/list returned an invalid or repeated cursor")
+        seen.add(cursor)
+    raise RuntimeError(f"MCP tools/list exceeded {MAX_TOOL_PAGES} pages")
 
 
 def list_tools(url: str, timeout: float | None = None, *, _client_factory=None, _session_cls=None):
-    """List an MCP server's tools, optionally time-bounded so a stuck endpoint
-    fails fast instead of hanging.
-
-    App discovery lists tools on the executing MCP endpoint during a live SSE turn. A record
-    whose stored endpoint is malformed — a gateway URL missing its `/mcp` path was
-    the real case — answers with a non-JSON-RPC body; the SDK client then waits for
-    a valid message that never arrives and blocks forever. The `try/except` that is
-    meant to skip a bad record never fires, because a hang is not an exception, so
-    the whole turn stalls (the browser shows infinite loading). `anyio.fail_after`
-    turns that hang into a `TimeoutError` the caller catches and skips.
-
-    Unlike `open_session`, the whole session lifecycle — connect, initialize,
-    list — is inside one coroutine, so the bound can span the initialize round-trip
-    where the hang actually happens, not just the list call. The `_client_factory`
-    / `_session_cls` seams exist for tests; production passes neither.
-    """
-    from mcp import ClientSession
-
-    from mcp_core.transport import streamablehttp_client
-
-    client = _client_factory or streamablehttp_client
-    session_cls = _session_cls or ClientSession
-
-    async def _run():
-        cm = _async_session(url, client, session_cls)
-        if timeout is None:
-            async with cm as session:
-                return await _list_all_tools(session)
-        with anyio.fail_after(timeout):
-            async with cm as session:
-                return await _list_all_tools(session)
-
-    with anyio.from_thread.start_blocking_portal() as portal:
-        return portal.call(_run)
+    """List every tool within the session deadline, including initialization and close."""
+    return run_session(url, list_session_tools, timeout=timeout,
+                       _client_factory=_client_factory, _session_cls=_session_cls)

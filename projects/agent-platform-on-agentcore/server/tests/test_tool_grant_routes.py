@@ -85,6 +85,10 @@ def admin_client(h):
     return h.as_(ADMIN)
 
 
+def revision(row):
+    return {key: row[key] for key in ("request_id", "version")}
+
+
 def _request(client, tool=TOOL, reason=REASON, days=7, **extra):
     return client.post("/api/tool-grants/requests", json={"tool": tool, "reason": reason, "days": days, **extra})
 
@@ -120,16 +124,16 @@ def test_invalid_request_is_400_and_unaudited(user_client, h):
 
 
 def test_cancelling_a_pending_request_is_204_and_unaudited(user_client, h):
-    _request(user_client)
-    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}").status_code == 204
+    seen = revision(_request(user_client).json())
+    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}", params=seen).status_code == 204
     assert user_client.get("/api/tool-grants/mine").json()["grants"] == []
     assert h.actions() == ["tool_grant.request"]
 
 
 def test_cancelling_what_is_not_pending_maps_404_and_409(user_client, h):
-    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}").status_code == 404
+    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}", params={"request_id": "gone", "version": 1}).status_code == 409
     h.service.grant(ADMIN, "u1", TOOL, REASON, 3)
-    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}").status_code == 409
+    assert user_client.delete(f"/api/tool-grants/requests/{TOOL}", params={"request_id": "gone", "version": 1}).status_code == 409
 
 
 def test_user_routes_are_501_without_the_table(h):
@@ -149,8 +153,8 @@ def test_user_cannot_reach_admin_endpoints(user_client):
 
 
 def test_admin_approves_and_it_is_audited(user_client, admin_client, h):
-    _request(user_client)
-    done = admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 14, "note": "확인함"})
+    seen = revision(_request(user_client).json())
+    done = admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={**seen, "days": 14, "note": "확인함"})
     assert done.status_code == 200
     body = done.json()
     assert body["status"] == "active" and body["decided_by"] == "a1" and body["expires_at"] > 0
@@ -161,26 +165,26 @@ def test_admin_approves_and_it_is_audited(user_client, admin_client, h):
 
 
 def test_reject_and_revoke_are_audited_with_their_note(user_client, admin_client, h):
-    _request(user_client)
-    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/reject", json={"note": "불필요"}).json()["status"] == "rejected"
+    seen = revision(_request(user_client).json())
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/reject", json={**seen, "note": "불필요"}).json()["status"] == "rejected"
     reject = h.table.audit[-1]
     assert reject["action"] == "tool_grant.reject" and reject["after"] == {"note": "불필요"}
-    h.service.grant(ADMIN, "u1", TOOL, REASON, 3)
-    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/revoke", json={}).json()["status"] == "revoked"
+    active = h.service.grant(ADMIN, "u1", TOOL, REASON, 3)
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/revoke", json=revision(active.model_dump())).json()["status"] == "revoked"
     revoke = h.table.audit[-1]
     assert revoke["action"] == "tool_grant.revoke" and revoke["target"] == f"u1:{TOOL}"
 
 
 def test_decision_errors_map_to_404_and_409(admin_client, h):
-    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 3}).status_code == 404
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 3, "request_id": "gone", "version": 1}).status_code == 409
     h.service.grant(ADMIN, "u1", TOOL, REASON, 3)
-    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 3}).status_code == 409
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 3, "request_id": "gone", "version": 1}).status_code == 409
     assert h.table.audit == []  # the refused approval left no entry
 
 
 def test_approving_beyond_the_cap_is_400(user_client, admin_client):
-    _request(user_client)
-    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 9999}).status_code == 400
+    seen = revision(_request(user_client).json())
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={**seen, "days": 9999}).status_code == 400
 
 
 def test_admin_direct_grant_is_audited(admin_client, h):
@@ -250,3 +254,21 @@ def test_the_list_reads_the_cached_gateway_catalog(admin_client, h, monkeypatch)
     h.service.grant(ADMIN, "u1", "ticket___close", REASON, 3)
     rows = admin_client.get("/api/org/grants").json()["grants"]
     assert calls == [False] and rows[0]["stale"] is True
+
+
+def test_stale_form_cannot_decide_or_cancel_a_replacement(user_client, admin_client, h):
+    first = revision(_request(user_client).json())
+    path = f"/api/tool-grants/requests/{TOOL}"
+    assert user_client.delete(path, params=first).status_code == 204
+    second = revision(_request(user_client).json())
+    assert second["request_id"] != first["request_id"]
+    for action in ("approve", "reject", "revoke"):
+        assert admin_client.post(f"/api/org/grants/u1/{TOOL}/{action}", json={**first, "days": 2}).status_code == 409
+    assert user_client.delete(path, params=first).status_code == 409
+    assert h.actions() == ["tool_grant.request", "tool_grant.request"]
+    assert revision(user_client.get("/api/tool-grants/mine").json()["grants"][0]) == second
+
+
+def test_decision_requires_revision_from_the_list(user_client, admin_client):
+    _request(user_client)
+    assert admin_client.post(f"/api/org/grants/u1/{TOOL}/approve", json={"days": 3}).status_code == 422

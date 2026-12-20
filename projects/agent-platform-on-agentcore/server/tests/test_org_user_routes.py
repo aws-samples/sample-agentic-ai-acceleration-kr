@@ -46,7 +46,22 @@ class Table:
 
 
 class Directory:
+    def account_write(self):
+        from services.governance_lock import exclusive
+        return exclusive(self.accounts, "accounts")
+
+    def current_account(self, person):
+        if person.provider != "cognito":
+            raise NotCognitoUser("Entra 사용자는 Entra ID 에서 바꾸세요.")
+        return self.users[person.sub]
+
+    def another_active_admin(self, sub):
+        return any(u.sub != sub and u.role == "admin" and u.enabled for u in self.users.values())
+
+
     def __init__(self, users):
+        from team_table_stub import Table as Accounts
+        self.accounts = Accounts()
         self.users = {u.sub: u for u in users}
         self.calls = []
 
@@ -86,6 +101,7 @@ class Directory:
     def set_enabled(self, u, enabled):
         self._only_cognito(u)
         self.calls.append(("enabled", u.sub, enabled))
+        self.users[u.sub] = self.users[u.sub].model_copy(update={"enabled": enabled})
 
     def reset_password(self, u):
         self._only_cognito(u)
@@ -303,3 +319,51 @@ def test_partial_team_update_audits_applied_groups_and_invalidates_app_passes(mo
     entry, = org._table.audit
     assert entry["before"] == {"teams": ["finance"]} and entry["after"] == {"teams": []}
     assert notified == ["user.update"]
+
+
+@pytest.mark.parametrize("first", ["demote", "disable", "delete"])
+@pytest.mark.parametrize("second", ["demote", "disable", "delete"])
+def test_concurrent_last_admin_mutations_keep_a_survivor(first, second, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    d = org._directory_override
+    d.users["s-b"] = d.users["s-b"].model_copy(update={"role": "admin"})
+    actor = AuthUser(sub="operator", username="operator", groups=["admin"])
+    entered, resume = Event(), Event()
+    check = d.another_active_admin
+
+    def pause(sub):
+        entered.set()
+        assert resume.wait(2)
+        return check(sub)
+
+    def call(action, sub):
+        if action == "delete":
+            return org.delete_user(sub, user=actor)
+        body = {"role": "user"} if action == "demote" else {"enabled": False}
+        return org.update_user(sub, org.UserUpdate(**body), user=actor)
+
+    monkeypatch.setattr(d, "another_active_admin", pause)
+    with ThreadPoolExecutor() as pool:
+        change = pool.submit(call, first, "s-a")
+        assert entered.wait(2)
+        try:
+            with pytest.raises(HTTPException) as busy:
+                call(second, "s-b")
+            assert busy.value.status_code == 409
+        finally:
+            resume.set()
+        change.result()
+    with pytest.raises(HTTPException) as last_admin:
+        call(second, "s-b")
+    assert last_admin.value.status_code == 400
+    assert d.users["s-b"].role == "admin" and d.users["s-b"].enabled
+
+
+def test_unsupported_account_deletion_preserves_grants():
+    _grant("e-1")
+    with pytest.raises(HTTPException) as refused:
+        org.delete_user("e-1", user=ADMIN)
+    assert refused.value.status_code == 400
+    assert tool_grant_routes.service().active_tools("e-1") == {"t___w"}

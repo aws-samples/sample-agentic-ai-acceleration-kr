@@ -5,8 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { driftTitle } from "../orgTable.mjs";
 import type { DriftItem } from "@/lib/org";
-import { deleteOrgTeam, fetchGatewayTools, provisionOrgTeam, updateToolAttributes } from "@/lib/org";
-import { reapplyTarget } from "../toolGrants.mjs";
+import { deleteOrgTeam, provisionOrgTeam, reconcileToolPolicy } from "@/lib/org";
 
 const ACTION_LABEL: Record<string, string> = {
   register: "등록",
@@ -42,11 +41,7 @@ export function DriftBand({ items, onChanged }: { items: DriftItem[]; onChanged:
       } else if (action === "retry_delete") {
         await deleteOrgTeam(item.team);
       } else if (action === "reapply") {
-        // The server rewrites the whole platform forbid policy on any tool save,
-        // so saving one tool with the marks it already has re-syncs it.
-        const target = reapplyTarget(await fetchGatewayTools());
-        if (!target) throw new Error("게이트웨이에 도구가 없어 다시 적용할 수 없습니다.");
-        await updateToolAttributes(target.tool, { write: target.write, team_only: target.team_only });
+        await reconcileToolPolicy();
       }
       onChanged();
     } catch (e) {

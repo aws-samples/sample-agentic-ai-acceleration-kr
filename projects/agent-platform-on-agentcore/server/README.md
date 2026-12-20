@@ -95,7 +95,9 @@ python scripts/reconcile_thread_snapshots.py --bucket "$ARTIFACTS_BUCKET" --tabl
 python scripts/reconcile_thread_snapshots.py --bucket "$ARTIFACTS_BUCKET" --table "$DYNAMODB_THREADS_TABLE" --apply
 ```
 
-명령은 `thread-state/`의 버전과 삭제 마커만 열거하며 각 삭제 전에 해당 스레드의 최신 참조를 확인합니다. 삭제가 중단되면 같은 명령을 다시 실행하세요. 운영 역할에는 버킷의 `s3:ListBucketVersions`(접두사 조건 `thread-state/`)와 스레드 테이블의 `dynamodb:GetItem`이 필요합니다. 적용 시 삭제 권한 `s3:DeleteObjectVersion`과 `s3:DeleteObject`은 해당 버킷의 `thread-state/*`에 한정하세요.
+명령은 현재 스레드가 참조하지 않는 버전에 최초 확인 시각과 테이블 ID를 S3 태그로 기록합니다. 이후 적용 시 같은 테이블에서 처음 확인한 뒤 35일이 지난 버전만 삭제합니다. 이 기간은 DynamoDB 시점 복구용입니다. 원문이 생성된 날짜는 기준에 포함하지 않습니다. 현재 참조된 키의 모든 버전과 삭제 마커는 보존합니다. 같은 버킷을 사용하는 별도 복구 테이블이 있으면 해당 본문을 분리된 버킷에 백업한 뒤 정리하세요. 운영 역할에는 버킷의 `s3:ListBucketVersions`, 원문 버전의 `s3:GetObjectVersionTagging`, 테이블의 `dynamodb:DescribeTable`과 `dynamodb:GetItem`이 필요합니다. 적용에는 원문 버전의 `s3:PutObjectVersionTagging`과 `s3:DeleteObjectVersion`도 필요합니다.
+
+도구 확인을 사용하는 배포에서는 기존 실행을 마치고 확인 훅 Lambda와 서버를 함께 갱신하세요. 훅은 질문에 실행 ID를 저장하며 중지는 해당 실행이 만든 질문만 거절합니다.
 
 역할 강제는 서버에서 합니다. bearer 의 `iss` 가 Cognito 풀이면 access token 으로,
 설정된 OIDC 공급자(Entra ID)면 id_token 으로 각자의 JWKS 에 검증하고, 관리자 판정은

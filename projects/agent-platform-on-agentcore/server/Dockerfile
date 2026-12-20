@@ -1,23 +1,27 @@
-FROM python:3.15-slim
-WORKDIR /app
-
-ENV PYTHONUNBUFFERED=1
-
-# libatomic1: the Node driver Playwright ships (app thumbnails) links against it,
-# and the slim image does not have it; without it the driver dies on start with
-# "Connection closed while reading from the driver".
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
-    && rm -rf /var/lib/apt/lists/*
-
+# syntax=docker/dockerfile:1.14
+FROM python:3.13-slim-trixie AS dependencies
+WORKDIR /build
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Playwright's packaged Node driver dynamically loads libatomic for thumbnails.
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && cp -L "$(dpkg-query -L libatomic1 | grep '/libatomic.so.1$')" /tmp/libatomic.so.1 \
+    && dpkg-query -s libatomic1 > /tmp/libatomic1.status \
+    && cp -L /usr/share/doc/libatomic1/copyright /tmp/libatomic1.copyright \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -s /usr/local/bin/python /usr/bin/python \
+    && /usr/bin/python -m venv --without-pip /opt/venv \
+    && python -m pip --python /opt/venv install --no-compile --no-cache-dir -r requirements.txt \
+    && python -m pip --python /opt/venv check
 
-COPY . .
-
-# Not root: a bug in the server (or a dependency) then cannot rewrite the code
-# it runs or the system around it. The app writes nothing to its own tree.
-RUN useradd --system --uid 10001 --create-home app
-USER app
+FROM gcr.io/distroless/python3-debian13:nonroot
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PATH=/opt/venv/bin:${PATH}
+COPY --from=dependencies /opt/venv /opt/venv
+COPY --from=dependencies /tmp/libatomic.so.1 /usr/lib/libatomic.so.1
+COPY --from=dependencies /tmp/libatomic1.status /var/lib/dpkg/status.d/libatomic1
+COPY --from=dependencies /tmp/libatomic1.copyright /usr/share/doc/libatomic1/copyright
+COPY --chmod=u=rwX,go=rX . .
+ENTRYPOINT []
 
 EXPOSE 8000
 # --timeout-graceful-shutdown: uvicorn sends the lifespan shutdown (which cancels

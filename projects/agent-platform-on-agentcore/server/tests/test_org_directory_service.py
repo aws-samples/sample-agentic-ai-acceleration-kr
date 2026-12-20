@@ -26,7 +26,7 @@ class Cognito:
     """Users keyed by Username (= sub in an email-alias pool); groups → set of usernames."""
 
     def __init__(self, users=None, groups=None, page_size=60):
-        self.users = dict(users or {})
+        self.users = {name: dict(attrs) for name, attrs in (users or {}).items()}
         self.groups = {g: set(m) for g, m in (groups or {}).items()}
         self.page_size = page_size
         self.calls = []
@@ -46,6 +46,12 @@ class Cognito:
         return {"Username": username, "UserStatus": a.get("status", "CONFIRMED"), "Enabled": a.get("enabled", True),
                 "UserCreateDate": a.get("created", "2026-10-01T00:00:00+00:00"),
                 "Attributes": [{"Name": "sub", "Value": username}, {"Name": "email", "Value": a["email"]}]}
+
+    def admin_get_user(self, UserPoolId, Username):
+        if Username not in self.users:
+            raise err("UserNotFoundException")
+        row = self._user(Username, self.users[Username])
+        return {**row, "UserAttributes": row["Attributes"]}
 
     def list_groups(self, UserPoolId, Limit=60, NextToken=None):
         self.calls.append("list_groups")
@@ -391,3 +397,35 @@ def test_partial_team_change_revokes_and_retry_diffs_the_pool_again():
     svc.set_teams(bob, ["hr", "ops"])
     assert svc.get_user(bob.sub).teams == ["hr", "ops"]
     assert cognito.calls.count(("remove", "sub-b", "team:finance")) == 1
+
+def test_stale_directory_cannot_supply_a_disabled_or_demoted_surviving_admin():
+    pool = Cognito(POOL, GROUPS)
+    pool.groups["admin"].add("sub-b")
+    svc, _ = service(cognito=pool)
+    target = pool_key("sub-a")
+    assert svc.another_active_admin(target)
+    svc.list_users()
+    pool.users["sub-b"] = {**POOL["sub-b"], "enabled": False}
+    assert not svc.another_active_admin(target)
+    pool.users["sub-b"] = {**POOL["sub-b"], "enabled": True}
+    pool.groups["admin"].discard("sub-b")
+    assert not svc.another_active_admin(target)
+
+
+def test_ambiguous_disable_cannot_later_be_used_as_surviving_admin(monkeypatch):
+    from team_table_stub import Table
+
+    pool = Cognito(POOL, GROUPS)
+    pool.groups["admin"].add("sub-b")
+    svc, _ = service(cognito=pool)
+    svc._version = Table()
+    person = svc.current_account(svc._read_people()[pool_key("sub-b")])
+
+    def timeout(**kwargs):
+        raise TimeoutError("response lost")
+
+    monkeypatch.setattr(pool, "admin_disable_user", timeout)
+    with pytest.raises(TimeoutError):
+        svc.set_enabled(person, False)
+    assert not svc.another_active_admin(pool_key("sub-a"))
+    assert svc.another_active_admin(person.sub)

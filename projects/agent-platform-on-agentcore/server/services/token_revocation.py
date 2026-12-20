@@ -72,7 +72,7 @@ class TokenRevocations:
         letting a demoted admin's old token through."""
         with self._lock:
             hit = self._cache.get(sub)
-            if hit and self._clock() - hit[0] < self._cache_seconds:
+            if not fail_closed and hit and self._clock() - hit[0] < self._cache_seconds:
                 return hit[1]
         try:
             item = self._table.get_item(Key=self._key(sub), ConsistentRead=True).get("Item") or {}

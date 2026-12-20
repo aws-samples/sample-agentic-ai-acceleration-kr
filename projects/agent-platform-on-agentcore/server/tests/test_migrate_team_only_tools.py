@@ -12,17 +12,25 @@ from scripts.migrate_team_only_tools import migrate  # noqa: E402
 from services.tool_attribute_service import ToolAttributes  # noqa: E402
 
 
-class FakeAttrs:
+from services.tool_attribute_service import ToolAttributeService
+from team_table_stub import Table
+
+
+class FakeAttrs(ToolAttributeService):
     def __init__(self, rows=None):
-        self.rows = dict(rows or {})
         self.puts = []
+        super().__init__(Table())
+        for tool, attrs in (rows or {}).items():
+            self._repo.put_item("TOOL", tool, attrs.model_dump())
 
-    def all(self, fresh=False):
-        return dict(self.rows)
-
-    def put(self, tool, *, write, team_only, by):
-        self.puts.append((tool, write, team_only, by))
-        self.rows[tool] = ToolAttributes(write=write, team_only=team_only, updated_by=by)
+    def apply(self, provisioner, changes, by):
+        before = self.all()
+        try:
+            return super().apply(provisioner, changes, by)
+        finally:
+            for tool, mark in self.all().items():
+                if before.get(tool) != mark:
+                    self.puts.append((tool, mark.write, mark.team_only, mark.updated_by))
 
 
 class FakeProv:
@@ -119,7 +127,7 @@ def test_missing_configuration_is_one_line_and_touches_nothing(monkeypatch, caps
     assert "TEAMS_TABLE" not in lines[0]
 
 
-def test_a_policy_the_engine_refuses_marks_nothing_and_fails_in_one_line():
+def test_failed_policy_keeps_the_mark_pending_and_preserves_the_terraform_forbid():
     # Seen on a live engine: the create returned, then validation ended in CREATE_FAILED.
     from services.team_provisioner import STEP_POLICY, ProvisionError
 
@@ -129,5 +137,5 @@ def test_a_policy_the_engine_refuses_marks_nothing_and_fails_in_one_line():
 
     attrs = FakeAttrs()
     code, lines = run(["a"], attrs, Refusing())
-    assert code == 1 and attrs.puts == []
+    assert code == 1 and attrs.all()["a"].team_only
     assert "CREATE_FAILED" in lines[-1] and "do not remove the Terraform forbid" in lines[-1]

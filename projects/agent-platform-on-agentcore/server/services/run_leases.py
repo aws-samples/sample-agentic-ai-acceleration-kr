@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 # own memory and never forwards again, so two tasks that disagree about a lease
 # cannot bounce a request between them.
 FORWARDED_HEADER = "x-run-forwarded"
+RUN_ID_HEADER = "x-run-id"
 
 
 class RunLeaseUnavailable(Exception):
@@ -121,7 +122,9 @@ class RunLeases:
         lease_seconds: float = 60,
         clock: Callable[[], float] = time.time,
         address: Callable[[int], str] = task_address,
+        threads_table: str = "",
     ):
+        self.threads_table = threads_table
         self.repository = repository
         self.lease_ms = int(lease_seconds * 1000)
         self._port = port
@@ -152,16 +155,21 @@ class RunLeases:
     def release(self, thread_id: str, run_id: str) -> None:
         _write_lease(self.repository.release, thread_id, run_id)
 
-    def remote_holder(self, thread_id: str) -> Optional[str]:
+    def interrupt_orphan(self, thread_id: str) -> bool:
+        if not self.threads_table:
+            return False
+        return self.repository.interrupt_orphan(thread_id, self.threads_table, self._now_ms())
+
+    def remote_run(self, thread_id: str) -> Optional[Dict[str, Any]]:
         """The other task running a turn on this thread, if one is."""
         row = self.repository.get(thread_id)
         if not row or int(row.get("lease_until") or 0) < self._now_ms():
             return None
         holder = str(row.get("holder") or "")
-        return holder if holder and holder != self.holder else None
+        return row if holder and holder != self.holder and row.get("run_id") else None
 
-    def request_cancel(self, thread_id: str, owner_sub: Optional[str]) -> bool:
-        return _write_lease(self.repository.request_cancel, thread_id, owner_sub, self._now_ms())
+    def request_cancel(self, thread_id: str, run_id: str, owner_sub: Optional[str]) -> bool:
+        return _write_lease(self.repository.request_cancel, thread_id, run_id, owner_sub, self._now_ms())
 
 
 def _peer_headers(authorization: Optional[str]) -> Dict[str, str]:
@@ -173,10 +181,11 @@ def _peer_headers(authorization: Optional[str]) -> Dict[str, str]:
     return headers
 
 
-def forward_cancel(holder: str, path: str, authorization: Optional[str]) -> Optional[bool]:
+def forward_cancel(holder: str, path: str, authorization: Optional[str], run_id: str) -> Optional[bool]:
     """POST the Stop to the holder; its `cancelled`, or None if unreachable."""
     try:
-        resp = httpx.post(f"http://{holder}{path}", headers=_peer_headers(authorization), timeout=5.0)
+        headers = {**_peer_headers(authorization), RUN_ID_HEADER: run_id}
+        resp = httpx.post(f"http://{holder}{path}", headers=headers, timeout=5.0)
         resp.raise_for_status()
         return bool(resp.json().get("cancelled"))
     except Exception:

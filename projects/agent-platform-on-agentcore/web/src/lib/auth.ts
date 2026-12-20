@@ -267,10 +267,14 @@ async function exchangeRefreshToken(current: AuthTokens): Promise<AuthTokens | n
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ refresh_token: current.refreshToken }),
   });
-  if (response.status === 401 || response.status === 403) return null;
   if (!response.ok) throw new Error(`refresh failed: ${response.status}`);
   const data = await response.json();
-  if (!data.success || !data.access_token || !data.id_token) return null;
+  // Only the refresh handler's explicit rejection ends this login. An edge
+  // block or an incomplete token response leaves the credential available.
+  if (data.success === false) return null;
+  if (data.success !== true || !data.access_token || !data.id_token) {
+    throw new Error("Incomplete refresh response");
+  }
   return {
     ...current,
     accessToken: data.access_token,

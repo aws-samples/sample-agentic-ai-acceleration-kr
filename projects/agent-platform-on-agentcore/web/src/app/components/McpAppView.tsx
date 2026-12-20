@@ -30,42 +30,7 @@ import {
 } from "@/lib/mcp-apps/frame";
 import { readHostStyles } from "@/lib/mcp-apps/host-styles";
 
-/**
- * 런타임에 ECS/ALB에서 결정되는 샌드박스 출처를 가져온다.
- * 빌드 시점 고정이 아니므로 /client-config 엔드포인트에서 런타임에 조회한다.
- *
- * 응답: { sandboxOrigin: string }
- *   - 배포 환경: process.env.SANDBOX_ORIGIN 값 (ALB 리스너 dns:8081)
- *   - 로컬: run.sh의 SANDBOX_PORT (기본 3001)
- *   - 미설정: 빈 문자열 (fallback 단계에서 처리)
- *
- * 메모이제이션: 모듈 수준의 Promise로 한 번만 fetch해서 재사용한다.
- * 같은 페이지 수명 내에 여러 컴포넌트가 이 값을 필요로 할 수 있기 때문.
- */
-let sandboxOriginPromise: Promise<string> | null = null;
-
-async function fetchRuntimeSandboxOrigin(): Promise<string> {
-  if (sandboxOriginPromise) return sandboxOriginPromise;
-
-  sandboxOriginPromise = (async () => {
-    try {
-      const response = await fetch("/client-config", {
-        method: "GET",
-        cache: "no-store",
-      });
-      if (!response.ok) {
-        throw new Error(`/client-config 요청 실패: ${response.status}`);
-      }
-      const data = (await response.json()) as { sandboxOrigin?: string };
-      return data.sandboxOrigin ?? "";
-    } catch {
-      // fetch 실패 시 빈 문자열 반환. fallback 단계에서 로컬 판정.
-      return "";
-    }
-  })();
-
-  return sandboxOriginPromise;
-}
+import { closeViewerTransport, fetchRuntimeSandboxOrigin } from "@/lib/mcp-apps/viewer";
 
 type ToolStatus = "pending" | "completed" | "error" | "interrupted";
 
@@ -122,7 +87,6 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const bridgeRef = useRef<AppBridge | null>(null);
-  const transportRef = useRef<PostMessageTransport | null>(null);
   const readyRef = useRef(false);
   const pendingRef = useRef<{
     partial?: Record<string, unknown>;
@@ -137,6 +101,8 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
   const [csp, setCsp] = useState<string | null>(null);
   // 규격 `_meta.ui.prefersBorder`: 앱이 테두리와 배경을 원할 때만 그린다.
   const [prefersBorder, setPrefersBorder] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const [sandboxOrigin, setSandboxOrigin] = useState<string | null>(null);
   const htmlRef = useRef<string | null>(null);
   const permissionsRef = useRef<string>("");
@@ -219,18 +185,18 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
 
   // 0) 샌드박스 출처를 런타임에 가져온다 (빌드 시점 고정 불가).
   // 이 fetch는 ui:// 리소스 fetch보다 먼저 완료되어야 한다 (CSP 파라미터 완성 전).
-  // sandboxOrigin === null은 로딩 중, "" (빈 문자열)은 fetch 실패/미설정.
   useEffect(() => {
     let cancelled = false;
     fetchRuntimeSandboxOrigin()
       .then((origin) => {
         if (cancelled) return;
         setSandboxOrigin(origin);
-      });
+      })
+      .catch((err: Error) => !cancelled && setConfigError(err.message));
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [configAttempt]);
 
   // 1) ui:// 리소스를 가져온다. CSP가 정해져야 샌드박스 URL을 만들 수 있다.
   useEffect(() => {
@@ -276,27 +242,6 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame || csp === null || sandboxOrigin === null) return;
-
-    // sandboxOrigin이 빈 문자열이고 로컬이 아니면 에러 표시.
-    // 로컬 판정: localhost, 127.0.0.1, 또는 포트 3000/8000 (run.sh 기본값).
-    if (!sandboxOrigin) {
-      const isLocalhost =
-        window.location.hostname === "localhost" ||
-        window.location.hostname === "127.0.0.1" ||
-        window.location.hostname.endsWith(".local");
-      const localPort = [3000, 8000, 3001, 8001].includes(
-        parseInt(window.location.port, 10),
-      );
-      if (!isLocalhost || !localPort) {
-        setError(
-          "샌드박스 출처를 구성할 수 없습니다. 환경 변수 SANDBOX_ORIGIN을 확인하세요.",
-        );
-        return;
-      }
-      // 로컬 환경에서 빈 문자열인 경우 기본값으로 폴백.
-      setSandboxOrigin("http://localhost:3001");
-      return;
-    }
 
     const bridge = new AppBridge(
       null, // no MCP client; we handle requests manually
@@ -422,7 +367,6 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
     if (!contentWindow) return;
 
     const transport = new PostMessageTransport(contentWindow, contentWindow);
-    transportRef.current = transport;
 
     // Store flush in ref so toolInput/toolResult effects can call it
     flushRef.current = flush;
@@ -459,8 +403,9 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
     window.addEventListener("message", onMessage);
 
     // Connect transport
+    let mounted = true;
     bridge.connect(transport).catch((err: Error) => {
-      setError(`Failed to connect bridge: ${err.message}`);
+      if (mounted) setError(`Failed to connect bridge: ${err.message}`);
     });
 
     // Cleanup function
@@ -471,15 +416,10 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
         observerRef.current = null;
       }
       resizeObserver?.disconnect();
-      // 규격 SHOULD: teardown 응답을 기다린 뒤 정리한다 (데이터 유실 방지).
-      // teardownResource는 Promise를 반환한다 - 기다린다.
-      bridge
-        .teardownResource({})
-        .catch((err: Error) => {
-          console.error("Teardown error:", err);
-        });
+      mounted = false;
+      void closeViewerTransport(bridge, transport).catch(console.error);
       bridgeRef.current = null;
-      transportRef.current = null;
+      flushRef.current = null;
       readyRef.current = false;
       // 새 bridge는 핸드셰이크를 처음부터 다시 하므로, 다음 View에도 tool-input을
       // 다시 보내야 한다.
@@ -529,10 +469,16 @@ export const McpAppView: React.FC<McpAppViewProps> = ({
     flushRef.current?.();
   }, [toolCancelled, toolResult]);
 
-  if (error) {
+  if (error || configError) {
     return (
       <div className="my-4 rounded-md border border-border p-3 text-sm text-muted-foreground">
-        앱을 불러오지 못했습니다: {error}
+        앱을 불러오지 못했습니다: {error || configError}
+        {configError && !error && (
+          <button type="button" className="ml-2 text-primary underline" onClick={() => {
+            setConfigError(null);
+            setConfigAttempt((attempt) => attempt + 1);
+          }}>다시 시도</button>
+        )}
       </div>
     );
   }

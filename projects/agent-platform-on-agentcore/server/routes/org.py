@@ -30,6 +30,7 @@ from services.mcp_apps_service import gateway_mcp_url
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
 from services.budget_service import MODES as BUDGET_MODES, validate_limit
 from services.org_directory_service import InviteFailed, NotCognitoUser, UserGone
+from services.governance_lock import GovernanceBusy
 from services.org_drift import compute_drift
 from services.registry_service import ReadThroughCache, RegistryNotConfigured
 from services.team_access import team_of
@@ -775,8 +776,13 @@ def _apps_people_changed(why: str) -> None:
         raise HTTPException(status_code=503, detail="조직 변경은 저장되었지만 앱 입장권 회수에 실패했습니다.") from exc
 
 
-def _admins_left_without(sub: str) -> int:
-    return sum(1 for p in _directory().list_users() if p.role == "admin" and p.sub != sub and p.enabled)
+def _current_account(sub):
+    try:
+        return _directory().current_account(_person_or_404(sub))
+    except NotCognitoUser as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserGone as exc:
+        raise HTTPException(status_code=404, detail="사용자가 없습니다.") from exc
 
 
 def _check_cost_limit(limit: CostLimitUpdate) -> None:
@@ -814,11 +820,20 @@ def _restore_cost_limit(person, before: dict) -> None:
 
 @router.patch("/users/{sub}")
 def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_admin)) -> dict:
+    if body.role is not None or body.enabled is not None:
+        try:
+            with _directory().account_write():
+                return _update_user(sub, body, user, _current_account(sub))
+        except GovernanceBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _update_user(sub, body, user, _person_or_404(sub))
+
+
+def _update_user(sub, body, user, person):
     if body.role is not None:
         _check_role(body.role)
     if body.teams is not None:
         _check_teams(body.teams)
-    person = _person_or_404(sub)
     is_self = sub == user.sub
     if is_self and body.enabled is False:
         raise HTTPException(status_code=400, detail="자기 자신을 비활성화할 수 없습니다.")
@@ -826,8 +841,9 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
     # would lose this page mid-session with no confirmation.
     if is_self and body.role == "user" and person.role == "admin":
         raise HTTPException(status_code=400, detail="자기 자신의 관리자 역할은 내릴 수 없습니다.")
-    if body.role == "user" and person.role == "admin" and _admins_left_without(sub) == 0:
-        raise HTTPException(status_code=400, detail="마지막 관리자의 역할은 내릴 수 없습니다.")
+    if (person.enabled and person.role == "admin" and (body.role == "user" or body.enabled is False)
+            and not _directory().another_active_admin(sub)):
+        raise HTTPException(status_code=400, detail="마지막 관리자의 역할 또는 상태는 변경할 수 없습니다.")
     if body.cost_limit is not None:
         _check_cost_limit(body.cost_limit)
     # Two stores and no transaction between them. The limit is ours and can be
@@ -905,15 +921,22 @@ def reset_user_password(sub: str, user: AuthUser = Depends(require_admin)) -> No
 
 @router.delete("/users/{sub}", status_code=204)
 def delete_user(sub: str, user: AuthUser = Depends(require_admin)) -> None:
-    person = _person_or_404(sub)
+    try:
+        with _directory().account_write():
+            _delete_user(sub, user, _current_account(sub))
+    except GovernanceBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _delete_user(sub, user, person) -> None:
     if sub == user.sub:
         raise HTTPException(status_code=400, detail="자기 자신은 지울 수 없습니다.")
-    if person.role == "admin" and _admins_left_without(sub) == 0:
+    if person.enabled and person.role == "admin" and not _directory().another_active_admin(sub):
         raise HTTPException(status_code=400, detail="마지막 관리자는 지울 수 없습니다.")
     # Before the account goes: a failure here must surface, and while the person
     # still exists the admin can retry. A leftover grant would come back to life
     # if the same sub ever reappeared. Removing grants never widens rights.
-    tool_grants.service().delete_for(sub)
+    tool_grants.run(lambda: tool_grants.service().delete_for(sub))
     try:
         _directory().delete(person)
     except NotCognitoUser as exc:
@@ -984,11 +1007,10 @@ def _forbid_probe() -> Optional[Dict[str, List[str]]]:
         live = prov.platform_forbid_actions()
         # Fresh: another task's 60 s cache would show a false band right after a save.
         attrs = _tool_attributes().all(fresh=True)
-        names = set(known_gateway_tools())
     except Exception:
         logger.warning("Platform forbid drift check skipped", exc_info=True)
         return None
-    return {"live": live or [], "wanted": sorted(t for t, a in attrs.items() if a.team_only and t in names)}
+    return {"live": live or [], "wanted": sorted(t for t, a in attrs.items() if a.team_only)}
 
 
 @router.get("/drift")
@@ -1021,8 +1043,7 @@ def audit(from_: str = Query("", alias="from"), to: str = Query(""), actor: str 
 
 
 def _tools_view() -> dict:
-    """The tool list plus the admin's marks. Marks on tools the gateway no longer
-    has are `stale`: kept visible so they can be cleared, never enforced."""
+    """List visible tools and separately identify marks outside the visible catalog."""
     try:
         names = known_gateway_tools()
     except Exception as exc:
@@ -1056,11 +1077,26 @@ class ToolAttributesBody(BaseModel):
     team_only: bool
 
 
+def _apply_tool_changes(changes, user):
+    try:
+        return _tool_attributes().apply(_provisioner(), changes, _actor(user))
+    except GovernanceBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ToolAttributesUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProvisionError as exc:
+        logger.warning("Platform forbid sync pending", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"정책 동기화 대기 중: {exc.message}") from exc
+
+
+@router.post("/tools/reconcile", status_code=204)
+def reconcile_tools(user: AuthUser = Depends(require_admin)) -> None:
+    _apply_tool_changes({}, user)
+
+
 @router.put("/tools/{tool}")
 def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(require_admin)) -> dict:
-    """Set a tool's marks. The platform forbid policy is rewritten first and on
-    every call, even when `team_only` is unchanged, so saving again is how the
-    drift band re-applies it; the row is saved only once the policy is."""
+    """Save the tool attributes and reconcile the platform forbid policy."""
     view = _tools_view()
     live = set(view["tools"])
     marking = body.write or body.team_only
@@ -1071,17 +1107,7 @@ def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(requi
     if body.team_only and not _provisioner().policies_enabled:
         # Team-only means the Cedar forbid exists; without an engine nothing would enforce it.
         raise HTTPException(status_code=400, detail="정책 엔진이 없어 팀 전용을 적용할 수 없습니다.")
-    before = _tool_attributes().all().get(tool)
-    # Stale rows (not in `view["team_only"]`) stay out of the policy: Cedar rejects unknown actions.
-    forbidden = set(view["team_only"]) - {tool}
-    if body.team_only:
-        forbidden.add(tool)
-    try:
-        _provisioner().sync_platform_forbid(sorted(forbidden))
-    except ProvisionError as exc:
-        logger.warning("Platform forbid sync failed", exc_info=True)
-        raise HTTPException(status_code=502, detail=f"{exc.step}: {exc.message}")
-    _tool_attributes().put(tool, write=body.write, team_only=body.team_only, by=_actor(user))
+    before = _apply_tool_changes({tool: (body.write, body.team_only)}, user).get(tool)
     _audit().record(user, "tool.attributes", tool,
                     before={"write": bool(before and before.write), "team_only": bool(before and before.team_only)},
                     after={"write": body.write, "team_only": body.team_only})
@@ -1089,12 +1115,17 @@ def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(requi
 
 
 # ── personal tool grants ───────────────────────────────────────────────────
-class ApproveBody(BaseModel):
+class GrantRevision(BaseModel):
+    request_id: str
+    version: int
+
+
+class ApproveBody(GrantRevision):
     days: int
     note: str = ""
 
 
-class NoteBody(BaseModel):
+class NoteBody(GrantRevision):
     note: str = ""
 
 
@@ -1132,7 +1163,7 @@ def list_grants(status: str = Query(""), user: AuthUser = Depends(require_admin)
 
 @router.post("/grants/{sub}/{tool}/approve")
 def approve_grant(sub: str, tool: str, body: ApproveBody, user: AuthUser = Depends(require_admin)) -> dict:
-    grant = tool_grants.run(lambda: tool_grants.service().approve(user, sub, tool, body.days, body.note))
+    grant = tool_grants.run(lambda: tool_grants.service().approve(user, sub, tool, body.days, body.note, expected=(body.request_id, body.version)))
     tool_grants.audit_grant(user, "tool_grant.approve", grant, days=body.days, note=body.note,
                             expires_at=grant.expires_at)
     return grant.model_dump()
@@ -1140,14 +1171,14 @@ def approve_grant(sub: str, tool: str, body: ApproveBody, user: AuthUser = Depen
 
 @router.post("/grants/{sub}/{tool}/reject")
 def reject_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
-    grant = tool_grants.run(lambda: tool_grants.service().reject(user, sub, tool, body.note))
+    grant = tool_grants.run(lambda: tool_grants.service().reject(user, sub, tool, body.note, expected=(body.request_id, body.version)))
     tool_grants.audit_grant(user, "tool_grant.reject", grant, note=body.note)
     return grant.model_dump()
 
 
 @router.post("/grants/{sub}/{tool}/revoke")
 def revoke_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
-    grant = tool_grants.run(lambda: tool_grants.service().revoke(user, sub, tool, body.note))
+    grant = tool_grants.run(lambda: tool_grants.service().revoke(user, sub, tool, body.note, expected=(body.request_id, body.version)))
     tool_grants.audit_grant(user, "tool_grant.revoke", grant, note=body.note)
     return grant.model_dump()
 

@@ -74,10 +74,11 @@ class ActiveRun:
         self._subscribers: Set[asyncio.Queue] = set()
         self._overflowed: Set[asyncio.Queue] = set()
         # The lease row this run holds (services/run_leases.py), if it took one.
-        self.run_id: Optional[str] = None
+        self.run_id = uuid.uuid4().hex
         self.lease_held = False
         self.fence: Optional[RunFence] = None
         self.expiry: Optional[asyncio.TimerHandle] = None
+        self.renewal: Optional[asyncio.Task] = None
 
     def publish(self, frame: str) -> None:
         # Append and enqueue with no await between: a subscriber registering at
@@ -172,7 +173,6 @@ class RunBroker:
         run = self.reserve(thread_id, owner_sub)
         if self.leases is None:
             return run
-        run.run_id = uuid.uuid4().hex
         run.fence = RunFence(self.leases, thread_id, run.run_id)
         started = time.monotonic()
         acquire = asyncio.create_task(asyncio.to_thread(self.leases.acquire, thread_id, run.run_id, owner_sub))
@@ -206,7 +206,8 @@ class RunBroker:
         """The other task whose run this thread is on, if any. Blocking (DynamoDB)."""
         if self.leases is None or thread_id in self._runs:
             return None
-        return self.leases.remote_holder(thread_id)
+        remote = self.leases.remote_run(thread_id)
+        return remote["holder"] if remote else None
 
     def launch(
         self,
@@ -256,6 +257,7 @@ class RunBroker:
         return self.launch(self.reserve(thread_id, owner_sub), source)
 
     def _finished(self, run: ActiveRun) -> None:
+        repair = run.task is None or (run.fence is not None and run.fence.revoked.is_set())
         try:
             run.finish()
         finally:
@@ -267,7 +269,7 @@ class RunBroker:
                 del self._runs[run.thread_id]
             if run.lease_held:
                 run.lease_held = False
-                self._release_lease_soon(run)
+                self._release_lease_soon(run, repair)
 
     def _arm_expiry(self, run: ActiveRun, started: float) -> None:
         # Count from before the I/O. A stuck renewal cannot extend the
@@ -290,7 +292,7 @@ class RunBroker:
         else:
             self._request_cancel(run)
 
-    def _release_lease_soon(self, run: ActiveRun) -> None:
+    def _release_lease_soon(self, run: ActiveRun, repair: bool = False) -> None:
         # Called from a task's done callback, on the loop: the delete is a
         # blocking boto3 call, so it goes to the executor. Off a loop (a test,
         # a sync caller) it simply runs.
@@ -299,45 +301,54 @@ class RunBroker:
         except RuntimeError:
             loop = None
         if loop is None:
-            self._release_lease(run.thread_id, run.run_id)
+            self._release_lease(run.thread_id, run.run_id, repair)
         else:
-            loop.run_in_executor(None, self._release_lease, run.thread_id, run.run_id)
+            loop.run_in_executor(None, self._release_lease, run.thread_id, run.run_id, repair)
 
-    def _release_lease(self, thread_id: str, run_id: Optional[str]) -> None:
+    def _release_lease(self, thread_id: str, run_id: str, repair: bool = False) -> None:
         try:
             self.leases.release(thread_id, run_id)
+            if repair:
+                self.leases.interrupt_orphan(thread_id)
         except Exception:
             # Left to expire: the next claim takes it RUN_LEASE_SECONDS later.
-            logger.warning("Run lease for thread %s was not released", thread_id, exc_info=True)
+            logger.warning("Could not finish lease cleanup for thread %s", thread_id, exc_info=True)
 
     async def heartbeat_forever(self) -> None:
         """Renew every lease this task holds; act on Stops flagged by other tasks."""
         while True:
             await asyncio.sleep(self.heartbeat_seconds)
-            await self.renew_leases()
+            self._schedule_renewals()
+
+    def _schedule_renewals(self) -> List[asyncio.Task]:
+        pending = []
+        for run in self._runs.values():
+            if not run.lease_held or run.done or run.fence.revoked.is_set():
+                continue
+            if run.renewal is None or run.renewal.done():
+                run.renewal = asyncio.create_task(self._renew(run))
+            pending.append(run.renewal)
+        return pending
 
     async def renew_leases(self) -> None:
-        runs = [r for r in self._runs.values() if r.lease_held and not r.done]
-        if not runs:
-            return
-        async def renew(run):
-            started = time.monotonic()
-            try:
-                row = await asyncio.to_thread(self.leases.renew, run.thread_id, run.run_id)
-            except Exception:
-                logger.warning("Run lease for thread %s could not be renewed", run.thread_id, exc_info=True)
-                self._lose_lease(run)
-                return
-            if self._runs.get(run.thread_id) is not run or run.fence.revoked.is_set():
-                return
-            if row is None:
-                self._lose_lease(run)
-            else:
-                self._arm_expiry(run, started)
-                if row.get("cancel_requested"):
-                    self.cancel(run.thread_id)
+        await asyncio.gather(*self._schedule_renewals())
 
-        await asyncio.gather(*(renew(run) for run in runs))
+    async def _renew(self, run: ActiveRun) -> None:
+        started = time.monotonic()
+        try:
+            row = await asyncio.to_thread(self.leases.renew, run.thread_id, run.run_id)
+        except Exception:
+            logger.warning("Run lease for thread %s could not be renewed", run.thread_id, exc_info=True)
+            self._lose_lease(run)
+            return
+        if self._runs.get(run.thread_id) is not run or run.fence.revoked.is_set():
+            return
+        if row is None:
+            self._lose_lease(run)
+        else:
+            self._arm_expiry(run, started)
+            if row.get("cancel_requested"):
+                self.cancel(run.thread_id, run_id=run.run_id)
 
     async def _pump(self, run: ActiveRun, source: AsyncIterator[str]) -> None:
         try:
@@ -350,6 +361,8 @@ class RunBroker:
             # `interrupted` on its way out; nothing to add.
             logger.info("Run on thread %s was cancelled", run.thread_id)
         except RunLeaseUnavailable:
+            if run.fence is not None:
+                run.fence.revoked.set()
             logger.warning("Run on thread %s lost its lease", run.thread_id)
         except Exception:
             # The generator turns its own failures into `error` events, so this
@@ -357,14 +370,14 @@ class RunBroker:
             # callback still ends the subscribers so nobody waits forever.
             logger.exception("Run on thread %s died outside the generator", run.thread_id)
 
-    def cancel(self, thread_id: str, owner_sub: Optional[str] = None) -> bool:
+    def cancel(self, thread_id: str, owner_sub: Optional[str] = None, *, run_id: Optional[str] = None) -> bool:
         """Stop the run on `thread_id`; True if there was one to stop.
 
         A run still reserved (setup in progress) is stopped the moment it
         launches. Only its reserver may do that — see ActiveRun.owner_sub.
         """
         run = self._runs.get(thread_id)
-        if run is None or run.done:
+        if run is None or run.done or (run_id is not None and run.run_id != run_id):
             return False
         if run.task is None:
             if run.owner_sub is not None and owner_sub is not None and run.owner_sub != owner_sub:

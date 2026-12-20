@@ -28,9 +28,11 @@ Membership is NOT stored here (see services/org_directory_service.py).
 """
 import json
 from decimal import Decimal
+from uuid import uuid4
 from typing import Any, Dict, List, Optional
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 
 from repositories.base import DynamoDBRepository
 
@@ -103,8 +105,8 @@ class TeamRepository(DynamoDBRepository):
     # Small settings rows that are neither a team nor an audit entry (today:
     # `pk = "BUDGET"`, the cost limits). Keyed access only; `list_items` is one
     # partition, so it stays a bounded Query.
-    def get_item(self, pk: str, sk: str) -> Optional[Dict[str, Any]]:
-        item = self.table.get_item(Key={"pk": pk, "sk": sk}).get("Item")
+    def get_item(self, pk: str, sk: str, *, consistent: bool = False) -> Optional[Dict[str, Any]]:
+        item = self.table.get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=consistent).get("Item")
         return self._strip(item) if item else None
 
     def put_item(self, pk: str, sk: str, fields: Dict[str, Any]) -> None:
@@ -114,6 +116,44 @@ class TeamRepository(DynamoDBRepository):
 
     def delete_item(self, pk: str, sk: str) -> None:
         self.table.delete_item(Key={"pk": pk, "sk": sk})
+
+    def compare_item(self, pk: str, sk: str, expected: Optional[dict], fields: Optional[dict]) -> bool:
+        """Replace or delete only the observed revision. None expects an absent row/attribute."""
+        condition = Attr("pk").exists() if expected is not None else Attr("pk").not_exists()
+        for name, value in (expected or {}).items():
+            condition &= Attr(name).not_exists() if value is None else Attr(name).eq(value)
+        key = {"pk": pk, "sk": sk}
+        try:
+            if fields is None:
+                self.table.delete_item(Key=key, ConditionExpression=condition)
+            else:
+                item = {k: v for k, v in fields.items() if v is not None}
+                self.table.put_item(Item=_to_dynamo({**item, **key}), ConditionExpression=condition)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+        return True
+
+    def commit_tool_policy(self, changes, previous_generation):
+        """Atomically publish tool marks and the generation their Cedar writer must apply."""
+        generation = int(previous_generation or 0) + 1
+        state = {"TableName": self.table_name, "Item": {
+            "pk": "GOVERNANCE", "sk": "platform-forbid", "generation": generation}}
+        if previous_generation is None:
+            state["ConditionExpression"] = "attribute_not_exists(pk)"
+        else:
+            state.update(ConditionExpression="#g = :previous", ExpressionAttributeNames={"#g": "generation"},
+                         ExpressionAttributeValues={":previous": previous_generation})
+        items = [{"Put": state}]
+        for tool, fields in changes:
+            key = {"pk": "TOOL", "sk": tool}
+            if fields is None:
+                items.append({"Delete": {"TableName": self.table_name, "Key": key}})
+            else:
+                items.append({"Put": {"TableName": self.table_name, "Item": {**key, **fields}}})
+        self.dynamodb.meta.client.transact_write_items(TransactItems=items, ClientRequestToken=uuid4().hex)
+        return generation
 
     def list_items(self, pk: str, prefix: str = "", consistent: bool = False) -> Dict[str, Dict[str, Any]]:
         """Every row of one partition (or only those whose sort key starts with

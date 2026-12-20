@@ -8,6 +8,7 @@ Nothing here widens rights on a failure: `active_tools` lets a read error
 propagate so the caller (the turn pass) can fail closed.
 """
 import time
+from uuid import uuid4
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, List, Set
 
@@ -70,30 +71,31 @@ class ToolGrantService:
         grant = ToolGrant(sub=user.sub, tool=tool, status="requested", reason=reason,
                           requested_by=user.sub, requested_at=self._iso(), requested_days=days,
                           thread_id=thread_id, record_id=record_id)
-        self._put(grant)
+        grant.request_id, grant.version = uuid4().hex, 1
+        self._save(existing, grant)
         return grant
 
-    def cancel(self, user: AuthUser, tool: str) -> None:
-        row = self._get(user.sub, tool)
+    def cancel(self, user: AuthUser, tool: str, *, expected=None) -> None:
+        row = self._get(user.sub, tool, expected)
         if row is None:
             raise GrantNotFound("요청을 찾을 수 없습니다")
         if row.status != "requested":
             raise GrantConflict("대기 중인 요청만 취소할 수 있습니다")
-        self._repo.delete_item(GRANT_PK, _key(user.sub, tool))
+        self._save(row, None)
 
     # ── admin decisions ──────────────────────────────────────────────────
-    def approve(self, admin: AuthUser, sub: str, tool: str, days: int, note: str = "") -> ToolGrant:
-        row = self._requested(sub, tool)
+    def approve(self, admin: AuthUser, sub: str, tool: str, days: int, note: str = "", *, expected=None) -> ToolGrant:
+        row = self._requested(sub, tool, expected)
         if admin.sub == row.requested_by or admin.sub == sub:
             raise GrantInvalid("본인이 요청한 권한은 승인할 수 없습니다")
         self._check_days(days)
-        return self._activate(row, admin, days, note)
+        return self._activate(row, admin, days, note, row)
 
-    def reject(self, admin: AuthUser, sub: str, tool: str, note: str = "") -> ToolGrant:
-        return self._close(self._requested(sub, tool), "rejected", admin, note)
+    def reject(self, admin: AuthUser, sub: str, tool: str, note: str = "", *, expected=None) -> ToolGrant:
+        return self._close(self._requested(sub, tool, expected), "rejected", admin, note)
 
-    def revoke(self, admin: AuthUser, sub: str, tool: str, note: str = "") -> ToolGrant:
-        row = self._get(sub, tool)
+    def revoke(self, admin: AuthUser, sub: str, tool: str, note: str = "", *, expected=None) -> ToolGrant:
+        row = self._get(sub, tool, expected)
         if row is None:
             raise GrantNotFound("권한을 찾을 수 없습니다")
         if row.status != "active":
@@ -109,11 +111,11 @@ class ToolGrantService:
             raise GrantConflict("이미 사용 중인 권한입니다")
         row = ToolGrant(sub=sub, tool=tool, status="requested", reason=reason,
                         requested_by=admin.sub, requested_at=self._iso(), requested_days=days)
-        return self._activate(row, admin, days, "")
+        return self._activate(row, admin, days, "", existing)
 
     def delete_for(self, sub: str) -> None:
-        for key in self._repo.list_items(GRANT_PK, f"{sub}#"):
-            self._repo.delete_item(GRANT_PK, key)
+        for grant in self.list_for(sub):
+            self._save(grant, None)
 
     # ── internals ────────────────────────────────────────────────────────
     def _now(self) -> int:
@@ -136,34 +138,47 @@ class ToolGrantService:
         self._check_days(days)
         return reason
 
-    def _requested(self, sub: str, tool: str) -> ToolGrant:
-        row = self._get(sub, tool)
+    def _requested(self, sub: str, tool: str, expected) -> ToolGrant:
+        row = self._get(sub, tool, expected)
         if row is None:
             raise GrantNotFound("요청을 찾을 수 없습니다")
         if row.status != "requested":
             raise GrantConflict("대기 중인 요청이 아닙니다")
         return row
 
-    def _activate(self, row: ToolGrant, admin: AuthUser, days: int, note: str) -> ToolGrant:
+    def _activate(self, row: ToolGrant, admin: AuthUser, days: int, note: str, previous) -> ToolGrant:
         expires = self._now() + days * DAY
         done = row.model_copy(update={"status": "active", "decided_by": admin.sub, "decided_at": self._iso(),
                                       "decision_note": note, "expires_at": expires,
                                       "purge_at": expires + PURGE_AFTER})
-        self._put(done)
+        done.request_id = row.request_id or uuid4().hex
+        done.version = row.version + 1
+        self._save(previous, done)
         return done
 
     def _close(self, row: ToolGrant, status: str, admin: AuthUser, note: str) -> ToolGrant:
         done = row.model_copy(update={"status": status, "decided_by": admin.sub, "decided_at": self._iso(),
                                       "decision_note": note, "purge_at": self._now() + PURGE_AFTER})
-        self._put(done)
+        done.request_id = row.request_id or uuid4().hex
+        done.version = row.version + 1
+        self._save(row, done)
         return done
 
-    def _get(self, sub: str, tool: str) -> "ToolGrant | None":
-        item = self._repo.get_item(GRANT_PK, _key(sub, tool))
-        return ToolGrant(**item) if item else None
+    def _get(self, sub: str, tool: str, expected=None) -> "ToolGrant | None":
+        item = self._repo.get_item(GRANT_PK, _key(sub, tool), consistent=True)
+        row = ToolGrant(**item) if item else None
+        if expected is not None and (row is None or (row.request_id, row.version) != expected):
+            raise GrantConflict("권한 요청이 변경되었습니다. 새로고침하세요.")
+        return row
 
-    def _put(self, grant: ToolGrant) -> None:
-        self._repo.put_item(GRANT_PK, _key(grant.sub, grant.tool), grant.model_dump())
+    def _save(self, previous, updated) -> None:
+        row = previous or updated
+        expected = None if previous is None else {
+            "request_id": previous.request_id or None, "version": previous.version or None, "status": previous.status,
+        }
+        fields = updated.model_dump() if updated else None
+        if not self._repo.compare_item(GRANT_PK, _key(row.sub, row.tool), expected, fields):
+            raise GrantConflict("권한 요청이 변경되었습니다. 새로고침하세요.")
 
     def _rows(self, prefix: str) -> List[ToolGrant]:
-        return [ToolGrant(**row) for row in self._repo.list_items(GRANT_PK, prefix).values()]
+        return [ToolGrant(**row) for row in self._repo.list_items(GRANT_PK, prefix, consistent=True).values()]

@@ -83,3 +83,41 @@ test("display ownership uses the server's issuer-qualified ID", () => {
   assert.equal(userFromIdToken(idToken("https://issuer/"))?.sub, "p1-afdb8582b4197b78f172c446508513f1319f9dfc9cda055ba8c74c488892ccd5");
   assert.notEqual(userFromIdToken(idToken("https://other"))?.sub, userFromIdToken(idToken("https://issuer"))?.sub);
 });
+
+test("only a confirmed Cognito rejection ends the login", async () => {
+  const original = login("cognito-user");
+  for (const response of [
+    new Response("Forbidden", { status: 403 }),
+    new Response(null, { status: 429 }),
+    new Response(null, { status: 401 }),
+    Response.json({ success: true }),
+  ]) {
+    globalThis.fetch = async () => response;
+    assert.equal(await refreshSession(), null);
+    assert.deepEqual(loadTokens(), original);
+  }
+  globalThis.fetch = async () => Response.json({ success: false, error: "세션이 만료되었습니다." });
+  assert.equal(await refreshSession(), null);
+  assert.equal(loadTokens(), null);
+});
+
+test("OIDC keeps its credential on an edge block, rate limit, or malformed token response", async () => {
+  const original = saveTokens({ ...login("oidc-user"), providerId: "other" });
+  const issuer = "https://idp.example";
+  let refusal = new Response("Forbidden", { status: 403 });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/auth/config")) return Response.json({ providers: [
+      { kind: "oidc", id: "other", client_id: "client", redirect_uri: "https://console.example/callback", issuer_url: issuer },
+    ] });
+    if (String(url).includes(".well-known")) return Response.json({ issuer, token_endpoint: issuer + "/token" });
+    return refusal;
+  };
+  for (const response of [refusal, new Response(null, { status: 429 }), Response.json({})]) {
+    refusal = response;
+    assert.equal(await refreshSession(), null);
+    assert.deepEqual(loadTokens(), original);
+  }
+  refusal = Response.json({ error: "invalid_grant" }, { status: 400 });
+  assert.equal(await refreshSession(), null);
+  assert.equal(loadTokens(), null);
+});

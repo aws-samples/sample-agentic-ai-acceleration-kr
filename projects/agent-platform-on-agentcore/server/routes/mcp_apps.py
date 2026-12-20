@@ -106,16 +106,14 @@ def _bound_records(request: McpAppRecordRequest, user: AuthUser):
 
 # 이 라우트들은 일부러 `def`(동기)다. `async def`가 아니다.
 #
-# 릴레이 메서드는 `open_session`으로 MCP 세션을 여는데, 그 안에서
-# `anyio.from_thread.start_blocking_portal().call(...)`이 호출 스레드를 **블로킹**한다.
+# 릴레이 메서드는 동기 워커 안에서 시간 제한이 있는 MCP 세션을 실행한다.
 # `async def` 라우트는 이벤트 루프 스레드에서 실행되므로, 그 블로킹이 곧 이벤트 루프
 # 정지다 — 그 시간 동안 서버 전체가 응답을 멈춘다(헬스 체크 포함). 실측으로 확인했다:
 # 갓 배포된 런타임의 콜드 스타트로 tools/call 하나가 AgentCore에서 60초 걸리자, 그
 # 호출이 루프를 잡았고 재시도가 쌓이면서 단일 워커 서버가 완전히 얼어붙었다.
 #
 # `def`로 두면 FastAPI가 이 핸들러를 스레드풀에서 돌린다. 느린 AgentCore invoke는
-# 이제 워커 스레드 하나만 잡고 이벤트 루프는 자유롭다. AgentCore invoke는 자체 상한
-# (~60초)이 있어 스레드는 결국 풀린다. 다시 `async def`로 바꾸면 정지가 돌아온다.
+# MCP 세션의 전체 제한 시간에 도달하면 워커도 풀린다.
 @router.post("/resources/read", response_model=McpAppResourceReadResponse)
 def read_ui_resource(
     request: McpAppResourceReadRequest, user: AuthUser = Depends(current_user)
@@ -130,6 +128,8 @@ def read_ui_resource(
 
     try:
         payload = _relay().read_ui_resource(request.record_id, request.uri, detail=detail)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="MCP 서버의 응답 시간이 초과되었습니다.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -175,6 +175,8 @@ def call_app_tool(
         raise HTTPException(status_code=503, detail="사용자 게이트웨이 통행증을 발급할 수 없습니다.") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="MCP 서버의 응답 시간이 초과되었습니다.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -197,6 +199,8 @@ def describe_app_tool(
     _, detail, _ = _bound_records(request, user)
     try:
         tool = _relay().describe_tool(request.record_id, request.tool_name, detail=detail)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="MCP 서버의 응답 시간이 초과되었습니다.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:

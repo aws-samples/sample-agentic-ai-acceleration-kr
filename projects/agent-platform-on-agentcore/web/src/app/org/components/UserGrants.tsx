@@ -61,7 +61,7 @@ export function UserGrants({ sub, grants, onChanged }: { sub: string; grants: To
                 </div>
                 {state === "active" && (
                   <Button size="sm" variant="outline" className="h-7 shrink-0 px-2.5 text-xs" disabled={busy !== null}
-                    onClick={() => void run(`revoke:${g.tool}`, () => revokeGrant(sub, g.tool), "회수했습니다")}>
+                    onClick={() => void run(`revoke:${g.tool}`, () => revokeGrant(g), "회수했습니다")}>
                     {busy === `revoke:${g.tool}` && <LoaderCircle className="mr-1 size-3 animate-spin" />}회수
                   </Button>
                 )}

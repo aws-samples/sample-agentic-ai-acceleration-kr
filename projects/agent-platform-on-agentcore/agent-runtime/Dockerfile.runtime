@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1.14
+FROM python:3.13-slim-trixie AS dependencies
+WORKDIR /build
+COPY requirements.txt .
+# The final interpreter is Debian's /usr/bin/python. Keep venv links portable.
+RUN ln -s /usr/local/bin/python /usr/bin/python \
+    && /usr/bin/python -m venv --without-pip /opt/venv \
+    && python -m pip --python /opt/venv install --no-compile --no-cache-dir -r requirements.txt "aws-opentelemetry-distro>=0.10.1" \
+    && python -m pip --python /opt/venv check
+
+FROM gcr.io/distroless/python3-debian13:nonroot
+ARG DEFAULT_REGION=ap-northeast-1
+ENV AWS_REGION=${DEFAULT_REGION} AWS_DEFAULT_REGION=${DEFAULT_REGION} \
+    DOCKER_CONTAINER=1 PATH=/opt/venv/bin:${PATH} PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY --from=dependencies /opt/venv /opt/venv
+COPY --chmod=u=rwX,go=rX . .
+EXPOSE 8080 8000
+ENTRYPOINT []
+CMD ["opentelemetry-instrument", "python", "-m", "main"]

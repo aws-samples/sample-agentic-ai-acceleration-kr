@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.reconcile_thread_snapshots import reconcile
+from scripts.reconcile_thread_snapshots import GC_TAG, RETENTION_SECONDS, reconcile
 
 
 def key(thread):
@@ -15,6 +15,7 @@ class Storage:
     def __init__(self, pages):
         self.pages = pages
         self.deleted = []
+        self.tags = {}
 
     def get_paginator(self, operation):
         assert operation == "list_object_versions"
@@ -24,12 +25,20 @@ class Storage:
         assert Bucket == "artifacts" and Prefix == "thread-state/"
         yield from self.pages
 
+    def get_object_tagging(self, Bucket, Key, VersionId):
+        return {"TagSet": self.tags.get((Key, VersionId), [])}
+
+    def put_object_tagging(self, Bucket, Key, VersionId, Tagging):
+        self.tags[(Key, VersionId)] = Tagging["TagSet"]
+
     def delete_object(self, Bucket, Key, VersionId):
         assert Bucket == "artifacts"
         self.deleted.append((Key, VersionId))
 
 
 class Threads:
+    table_id = "threads-table-uuid"
+
     def __init__(self, refs):
         self.refs = refs
 
@@ -39,7 +48,7 @@ class Threads:
         return {"Item": {"snapshot": ref}} if ref else {}
 
 
-def test_all_pages_versions_and_markers_are_compared_to_the_thread():
+def test_clock_starts_on_first_unreferenced_observation_and_markers_stay():
     storage = Storage([
         {"Versions": [entry("a", "v3", True), entry("a", "v2")]},
         {"DeleteMarkers": [entry("a", "marker"), entry("b", "old-marker")],
@@ -49,11 +58,18 @@ def test_all_pages_versions_and_markers_are_compared_to_the_thread():
     ])
     threads = Threads({"a": {"Key": key("a"), "VersionId": "v2"},
                        "b": {"Key": key("b")}})
-    assert reconcile(storage, "artifacts", threads) == 6
+    obj = (key("c"), "uncommitted")
+    storage.tags[obj] = [{"Key": "keep", "Value": "owner-tag"}]
+    assert reconcile(storage, "artifacts", threads, clock=lambda: 1) == 0
+    assert len(storage.tags[obj]) == 1
+    assert reconcile(storage, "artifacts", threads, apply=True, clock=lambda: 100) == 0
+    assert storage.tags[obj] == [{"Key": "keep", "Value": "owner-tag"},
+                                 {"Key": GC_TAG, "Value": f"{threads.table_id}:100"}]
+    assert reconcile(storage, "artifacts", threads, apply=True, clock=lambda: 99 + RETENTION_SECONDS) == 0
+    assert reconcile(storage, "artifacts", threads, clock=lambda: 100 + RETENTION_SECONDS) == 1
     assert storage.deleted == []
-    assert reconcile(storage, "artifacts", threads, apply=True) == 6
-    assert set(storage.deleted) == {(key("a"), v) for v in ("v3", "v1", "marker")} | {
-        (key("b"), "old-marker"), (key("b"), "old"), (key("c"), "uncommitted")}
+    assert reconcile(storage, "artifacts", threads, apply=True, clock=lambda: 100 + RETENTION_SECONDS) == 1
+    assert storage.deleted == [obj]
 
 
 def test_unresolved_data_versions_preserve_surviving_history():
@@ -65,13 +81,13 @@ def test_unresolved_data_versions_preserve_surviving_history():
 
 
 def test_read_failure_cannot_be_mistaken_for_a_deleted_thread():
-    class Unavailable:
+    class Unavailable(Threads):
         def get_item(self, **kwargs):
             raise RuntimeError("table unavailable")
 
     storage = Storage([{"Versions": [entry("a", "old", True)]}])
     with pytest.raises(RuntimeError, match="table unavailable"):
-        reconcile(storage, "artifacts", Unavailable(), apply=True)
+        reconcile(storage, "artifacts", Unavailable({}), apply=True)
     assert not storage.deleted
 
 
@@ -90,6 +106,7 @@ def test_partial_deletion_can_resume_and_an_empty_rerun_does_nothing():
 
     storage = FlakyStorage()
     threads = Threads({})
+    reconcile(storage, "artifacts", threads, apply=True, clock=lambda: 0)
     with pytest.raises(RuntimeError, match="temporary S3"):
         reconcile(storage, "artifacts", threads, apply=True)
     assert reconcile(storage, "artifacts", threads, apply=True) == 1
@@ -104,5 +121,21 @@ def test_authoritative_pointer_is_read_again_before_each_deletion():
             return super().get_item(Key, ConsistentRead, **kwargs)
 
     storage = Storage([{"Versions": [entry("t", "old"), entry("t", "live", True)]}])
+    reconcile(storage, "artifacts", FreshRead({}), apply=True, clock=lambda: 0)
     assert reconcile(storage, "artifacts", FreshRead({}), apply=True) == 1
     assert storage.deleted == [(key("t"), "old")]
+
+
+def test_live_and_restored_tables_restart_the_retention_window():
+    storage = Storage([{"Versions": [entry("t", "v1", True)]}])
+    table = Threads({})
+    def apply(t):
+        return reconcile(storage, "artifacts", table, apply=True, clock=lambda: t)
+    assert apply(0) == 0
+    table.refs["t"] = {"Key": key("t"), "VersionId": "v1"}
+    assert apply(RETENTION_SECONDS) == 0
+    del table.refs["t"]
+    assert apply(2 * RETENTION_SECONDS) == 0
+    table.table_id = "restored-table"
+    assert apply(3 * RETENTION_SECONDS) == 0
+    assert apply(4 * RETENTION_SECONDS) == 1

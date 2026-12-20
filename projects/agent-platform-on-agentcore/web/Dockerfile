@@ -1,4 +1,4 @@
-FROM node:26-slim AS builder
+FROM node:26-trixie-slim AS builder
 WORKDIR /app
 
 COPY package.json yarn.lock ./
@@ -7,9 +7,10 @@ COPY package.json yarn.lock ./
 RUN npm install -g --no-fund --no-audit yarn@1.22.22 && yarn install --frozen-lockfile
 
 COPY . .
-RUN yarn build
+# All replicas use the same Next.js deployment ID for build and navigation.
+RUN node -p "'NEXT_DEPLOYMENT_ID=' + require('node:crypto').randomUUID()" > .env.production && yarn build
 
-FROM node:26-slim AS runner
+FROM gcr.io/distroless/nodejs26-debian13:nonroot AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
@@ -17,12 +18,12 @@ COPY --from=builder /app/package.json /app/yarn.lock ./
 COPY --from=builder /app/node_modules ./node_modules
 # `.next` is the one directory Next writes at runtime (its cache), so it alone
 # belongs to the unprivileged user the server runs as.
-COPY --from=builder --chown=node:node /app/.next ./.next
+COPY --from=builder --chown=65532:65532 /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/next.config.ts ./next.config.ts
+COPY --from=builder /app/.env.production ./
 
-USER node
 EXPOSE 3000
 # Next directly, not `yarn start`: the runner has no yarn, and without a wrapper
 # process the server gets ECS's SIGTERM itself.
-CMD ["node_modules/.bin/next", "start"]
+CMD ["node_modules/next/dist/bin/next", "start"]

@@ -69,3 +69,32 @@ def test_generic_harness_tool_uses_only_unique_pinned_direct_catalogs(monkeypatc
     assert resolve() is None
     for third in [tool("drawio_create", peer + "/other"), {"name": "custom", "type": "inline_function"}]:
         assert HarnessEventAdapter(app_tools=[*tools, third])._mcp_source(use) == {}
+
+
+def test_generic_direct_app_with_managed_code_interpreter_still_requires_unambiguous_provenance(monkeypatch):
+    managed = {"type": "agentcore_code_interpreter", "name": "agentcore_code_interpreter"}
+    peer = "https://second.example/mcp"
+    use = {"name": "drawio_draw", "type": "tool_use"}
+    direct = tool("drawio", SOURCE)
+    adapter = HarnessEventAdapter(app_tools=[direct, tool("peer", peer), managed])
+    source = adapter._mcp_source(use)["mcpSource"]
+    assert source == {"server": "drawio", "endpoint": SOURCE, "peerEndpoints": [peer]}
+    relay = McpAppsRelay(StubRegistry({"drawio": SOURCE, "peer": peer}))
+    catalog = {SOURCE: [StubTool("draw", APP_URI)], peer: [StubTool("other")]}
+    monkeypatch.setattr(relay, "_session_list_tools", catalog.__getitem__)
+
+    def resolve():
+        return relay.app_for_source(SOURCE, use["name"], server_name="drawio", pinned_peers=[peer])
+
+    assert resolve()["resourceUri"] == APP_URI
+    relay._catalogs.clear()
+    catalog[peer] = [StubTool("drawio_draw", APP_URI)]
+    assert resolve() is None
+    for other in [{**managed, "name": "drawio"}, {**managed, "config": {"unknown": {}}},
+                  {"type": "agentcore_browser", "name": "browser"}]:
+        assert HarnessEventAdapter(app_tools=[direct, other])._mcp_source(use) == {}
+
+    for alias, name in [("code", "code_interpreter"), ("code", "code_interpreter_run"),
+                        ("agentcore", "agentcore_code_interpreter")]:
+        adapter = HarnessEventAdapter(app_tools=[tool(alias, SOURCE), managed])
+        assert adapter._mcp_source({**use, "name": name}) == {}

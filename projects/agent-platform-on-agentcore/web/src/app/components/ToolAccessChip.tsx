@@ -134,7 +134,7 @@ export function ToolAccessChip({ className }: { className?: string }) {
             size="sm"
             className="h-6 px-2 text-xxs"
             disabled={busy}
-            onClick={() => run(() => cancelToolGrantRequest(t.tool))}
+            onClick={() => run(() => cancelToolGrantRequest(t.tool, t.request!))}
           >
             취소
           </Button>

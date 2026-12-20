@@ -37,14 +37,14 @@ export function GrantRequests({ onChanged }: { onChanged: () => void }) {
   }, [filter]);
   useEffect(() => { setRows(null); void load(); }, [load]);
 
-  const keyOf = (g: OrgGrant) => `${g.sub}:${g.tool}`;
+  const keyOf = (g: OrgGrant) => JSON.stringify([g.sub, g.tool, g.request_id, g.version]);
   const decide = async (g: OrgGrant) => {
     if (!open) return;
     setBusy(keyOf(g)); setError(null);
     try {
-      if (open.mode === "approve") await approveGrant(g.sub, g.tool, { days: open.days, note: open.note });
-      else if (open.mode === "reject") await rejectGrant(g.sub, g.tool, open.note);
-      else await revokeGrant(g.sub, g.tool, open.note);
+      if (open.mode === "approve") await approveGrant(g, { days: open.days, note: open.note });
+      else if (open.mode === "reject") await rejectGrant(g, open.note);
+      else await revokeGrant(g, open.note);
       setOpen(null);
       await load();
       onChanged();

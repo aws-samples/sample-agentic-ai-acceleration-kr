@@ -5,12 +5,13 @@ AgentCore 게이트웨이는 타깃 이름을 `<target>___<tool>` 형태로 툴 
 원본 MCP 서버에 직접 붙으므로 그 서버에는 그런 이름이 없다 — 실측에서 앱이 400
 "'platform-status-app___get_platform_status' 툴을 찾을 수 없습니다"를 받았다.
 
-`open_session`만 스텁한다: 검증하려는 것은 이름 해석과 visibility 판정이 **한 세션
+`_async_session`만 스텁한다: 검증하려는 것은 이름 해석과 visibility 판정이 **한 세션
 안에서** 일어나는지이므로, `_session_list_and_call` 자체는 진짜 코드로 돌려야 한다.
 """
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,23 +27,15 @@ class StubTool:
         self.meta = {"ui": {"resourceUri": "ui://x/app.html", "visibility": visibility}}
 
 
-class StubToolList:
-    def __init__(self, tools):
-        self.tools = tools
-
-
 class StubSession:
     def __init__(self, tools):
         self._tools = tools
         self.called = []
 
-    def list_tools(self):
-        # The shape `mcp_core.app_session._Sync.list_tools` returns: every page
-        # already joined into one list. The stub used to return a ListToolsResult
-        # (`.tools`), which hid a 502 on every app tool call (2026-10-18).
-        return list(self._tools)
+    async def list_tools(self, *, params=None):
+        return SimpleNamespace(tools=self._tools, next_cursor=None)
 
-    def call_tool(self, name, arguments):
+    async def call_tool(self, name, arguments):
         self.called.append((name, arguments))
         return {"content": [{"type": "text", "text": "ok"}]}
 
@@ -58,11 +51,11 @@ def session(monkeypatch):
         ]
     )
 
-    @contextmanager
-    def fake_open_session(url):
+    @asynccontextmanager
+    async def fake_open_session(*args, **kwargs):
         yield stub
 
-    monkeypatch.setattr(app_session, "open_session", fake_open_session)
+    monkeypatch.setattr(app_session, "_async_session", fake_open_session)
     return stub
 
 

@@ -11,7 +11,6 @@ import {
   changedReasons,
   grantState,
   remainingLabel,
-  reapplyTarget,
   teamsLosingTool,
   writeNeedsReason,
 } from "./toolGrants.mjs";
@@ -79,19 +78,6 @@ test("approve defaults to the requested period when it is a choice, else the nex
   assert.equal(approveDays(45), 90);
   assert.equal(approveDays(365), 90);
   assert.equal(approveDays(null), 7);
-});
-
-test("re-applying the platform forbid saves a tool with the marks it already has", () => {
-  const view = { tools: ["a___x", "a___y", "a___z"], write: ["a___y"], team_only: ["a___z"] };
-  assert.deepEqual(reapplyTarget(view), { tool: "a___z", write: false, team_only: true });
-  assert.deepEqual(reapplyTarget({ ...view, team_only: [] }), { tool: "a___y", write: true, team_only: false });
-  assert.deepEqual(reapplyTarget({ ...view, team_only: [], write: [] }), { tool: "a___x", write: false, team_only: false });
-  assert.equal(reapplyTarget({ tools: [], write: [], team_only: [] }), null);
-});
-
-test("a write tool that is also team-only keeps both marks when re-applied", () => {
-  const view = { tools: ["a___z"], write: ["a___z"], team_only: ["a___z"] };
-  assert.deepEqual(reapplyTarget(view), { tool: "a___z", write: true, team_only: true });
 });
 
 test("the platform forbid drift item has no team and still reads as a title", () => {

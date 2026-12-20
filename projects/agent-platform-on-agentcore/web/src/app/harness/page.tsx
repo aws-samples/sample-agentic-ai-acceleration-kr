@@ -1178,7 +1178,7 @@ export default function HarnessPage() {
                     <Section
                       icon={Wrench}
                       title={`MCP 서버 (선택 가능 ${composableCount(catalog.mcp_servers)})`}
-                      hint="엔드포인트가 등록된 레코드만 선택할 수 있습니다."
+                      hint="엔드포인트가 등록된 MCP 서버를 선택할 수 있습니다. 채팅의 앱 뷰어는 도구를 제공한 서버를 하나로 확인할 때 열립니다. 기본 Code Interpreter를 함께 쓸 수 있으며, 서버 이름이 겹치거나 브라우저·게이트웨이를 섞은 경우 일부 호출은 텍스트 결과만 표시합니다."
                       selectedCount={mcpIds.length}
                     >
                       {catalog.mcp_servers.length === 0 ? (

@@ -19,6 +19,7 @@ from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 
 from core.config import AWS_REGION
+from services.run_leases import current_fence
 from repositories.base import DynamoDBRepository
 
 
@@ -46,8 +47,24 @@ class ApprovalRepository(DynamoDBRepository):
     def put(self, item: Dict[str, Any]) -> None:
         self.table.put_item(Item=item)
 
-    def delete(self, pk: str, sk: str) -> None:
-        self.table.delete_item(Key={"pk": pk, "sk": sk})
+    def put_listener(self, item):
+        fence = current_fence.get()
+        if fence is None:
+            self.put(item)
+        else:
+            self.dynamodb.meta.client.transact_write_items(TransactItems=[
+                {"ConditionCheck": fence.condition(fence.thread_id)},
+                {"Put": {"TableName": self.table_name, "Item": item}},
+            ])
+
+    def delete(self, pk: str, sk: str, *, run_id: Optional[str] = None) -> None:
+        condition = {} if run_id is None else {
+            "ConditionExpression": "run_id = :run", "ExpressionAttributeValues": {":run": run_id}}
+        try:
+            self.table.delete_item(Key={"pk": pk, "sk": sk}, **condition)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
 
     def query(self, pk: str, sk_prefix: str, status: Optional[str] = None) -> List[Dict[str, Any]]:
         """Rows under `pk` whose sort key starts with `sk_prefix`; with `status`,
@@ -69,12 +86,18 @@ class ApprovalRepository(DynamoDBRepository):
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
     def set_status_if(self, pk: str, sk: str, expected: str, new: str,
-                      extra: Optional[Dict[str, Any]] = None) -> bool:
+                      extra: Optional[Dict[str, Any]] = None, *, run_id: Optional[str] = None,
+                      legacy: bool = False) -> bool:
         """Move a row from `expected` to `new`; False when it was not there.
         The condition is what makes two clicks, or a click against the hook's
         own expiry, leave exactly one answer."""
         names = {"#s": "status"}
         values: Dict[str, Any] = {":new": new, ":expected": expected}
+        condition = "#s = :expected"
+        if run_id is not None:
+            values[":run"] = run_id
+            condition += (" AND (attribute_not_exists(run_id) OR run_id = :run)" if legacy
+                          else " AND run_id = :run")
         sets = ["#s = :new"]
         for i, (key, value) in enumerate((extra or {}).items()):
             names[f"#e{i}"] = key
@@ -84,7 +107,7 @@ class ApprovalRepository(DynamoDBRepository):
             self.table.update_item(
                 Key={"pk": pk, "sk": sk},
                 UpdateExpression="SET " + ", ".join(sets),
-                ConditionExpression="#s = :expected",
+                ConditionExpression=condition,
                 ExpressionAttributeNames=names,
                 ExpressionAttributeValues=values,
             )

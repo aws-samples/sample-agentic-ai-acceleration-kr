@@ -228,7 +228,14 @@ variable "browser_screenshot_bucket" {
 variable "alert_email" {
   type        = string
   default     = ""
-  description = "Address subscribed to the insights alerts topic. Empty disables it, so a fresh apply is silent."
+  description = "Default email for CloudWatch alarms and enabled registry approval notifications. Empty disables email subscriptions."
+}
+
+variable "alarm_notification_email" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "CloudWatch alarm email override. Leave empty to use alert_email."
 }
 
 variable "alb_ingress_cidrs" {

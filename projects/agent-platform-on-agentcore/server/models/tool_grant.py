@@ -9,6 +9,8 @@ GRANT_STATUSES = ("requested", "active", "rejected", "revoked")
 class ToolGrant(BaseModel):
     sub: str
     tool: str
+    request_id: str = ""  # Empty and version zero identify pre-versioning rows.
+    version: int = 0
     # requested -> active | rejected; active -> revoked (or simply expires).
     status: str
     reason: str

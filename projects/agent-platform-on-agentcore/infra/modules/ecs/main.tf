@@ -51,6 +51,13 @@ resource "aws_lb_target_group" "web" {
   vpc_id      = var.vpc_id
   target_type = "ip"
 
+  # Keep the HTML and its bootstrap assets on the same revision during a rollout.
+  stickiness {
+    type            = "lb_cookie"
+    cookie_duration = 300
+    enabled         = true
+  }
+
   health_check {
     path                = "/"
     matcher             = "200-399"
@@ -112,6 +119,12 @@ resource "aws_lb_target_group" "sandbox" {
   protocol    = "HTTP"
   vpc_id      = var.vpc_id
   target_type = "ip"
+
+  stickiness {
+    type            = "lb_cookie"
+    cookie_duration = 300
+    enabled         = true
+  }
 
   health_check {
     path                = "/"

@@ -64,7 +64,7 @@ import services.streaming_service as streaming_module
 from repositories.thread_repository import ThreadConflict, ThreadTooLarge
 from services.run_broker import RunAlreadyActive
 from services.run_leases import RunLeaseUnavailable
-from services.run_leases import FORWARDED_HEADER, forward_cancel, open_peer_stream
+from services.run_leases import FORWARDED_HEADER, RUN_ID_HEADER, forward_cancel, open_peer_stream
 from services.agent_access import AgentTargetMismatch
 from services.thread_service import (
     ThreadAgentMismatch,
@@ -113,8 +113,19 @@ def get_thread(
     thread_id: str,
     user: AuthUser = Depends(current_user),
 ):
-    """Get thread by ID"""
-    return _owned(thread_id, user)
+    """Get thread by ID, repairing a busy row stranded by a killed task."""
+    thread = _owned(thread_id, user)
+    if thread.status == ThreadStatus.BUSY:
+        broker = streaming_service.run_broker
+        if broker.leases and not broker.get(thread_id):
+            try:
+                repaired = broker.leases.interrupt_orphan(thread_id)
+            except Exception:
+                logger.warning("Could not check the busy status of thread %s", thread_id, exc_info=True)
+            else:
+                if repaired:
+                    return _owned(thread_id, user)
+    return thread
 
 
 @router.get("")
@@ -335,34 +346,32 @@ async def attach_thread_run(thread_id: str, request: Request, user: AuthUser = D
     return StreamingResponse(body(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> bool:
-    """Stop the thread's run wherever it is: here, on its holder, or by flag."""
-    if streaming_service.run_broker.cancel(thread_id, owner_sub=user.sub):
-        return True
-    holder = _run_holder(thread_id, request)
-    if not holder:
-        return False
-    stopped = forward_cancel(
-        holder, f"{router.prefix}/{thread_id}/runs/cancel", request.headers.get("authorization")
-    )
-    if stopped is not None:
-        return stopped
-    # The holder is unreachable: leave the Stop on its lease, which it reads
-    # on its next renewal (RUN_HEARTBEAT_SECONDS).
+def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> Optional[str]:
+    """Return the exact run stopped. Pin it before any network handoff."""
+    broker = streaming_service.run_broker
+    local = broker.get(thread_id)
+    forwarded = request.headers.get(FORWARDED_HEADER)
+    target = request.headers.get(RUN_ID_HEADER) if forwarded else None
+    if forwarded and not target:
+        return None
+    if local is not None:
+        run_id = target or local.run_id
+        return run_id if broker.cancel(thread_id, owner_sub=user.sub, run_id=run_id) else None
+    if forwarded or broker.leases is None:
+        return None
     try:
-        return streaming_service.run_broker.leases.request_cancel(thread_id, user.sub)
+        remote = broker.leases.remote_run(thread_id)
+        if not remote:
+            return None
+        run_id = remote["run_id"]
+        stopped = forward_cancel(remote["holder"], f"{router.prefix}/{thread_id}/runs/cancel",
+                                 request.headers.get("authorization"), run_id)
+        if stopped is None:
+            stopped = broker.leases.request_cancel(thread_id, run_id, user.sub)
+        return run_id if stopped else None
     except Exception:
-        logger.warning("Could not flag the run on thread %s for a Stop", thread_id, exc_info=True)
-        return False
-
-
-def _owns(thread_id: str, user: AuthUser) -> bool:
-    """Whether the caller is the thread's owner — not admin, not "no such thread"."""
-    try:
-        thread_service.require_owned(thread_id, user.sub, is_admin=False)
-        return True
-    except (ThreadNotFound, ThreadForbidden):
-        return False
+        logger.warning("Could not stop run on thread %s", thread_id, exc_info=True)
+        return None
 
 
 @router.post("/{thread_id}/runs/cancel")
@@ -382,19 +391,13 @@ def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends
         # bound to its reserver, so it can only ever cancel this caller's run.
         if exc.status_code != 404:
             raise
-    cancelled = _cancel_run(thread_id, user, request)
-    # A harness tool call may be waiting on a confirmation card. The run's own
-    # task refuses it as it stops; said here as well because this request may
-    # have landed on another task, and the waiting hook reads only the table.
-    # Only for the caller's own conversation: the not-found pass above lets any
-    # signed-in user reach this line with someone else's thread id, and an
-    # admin's pass does not make them the person the card asks.
-    if tool_approval_service.configured and (cancelled or _owns(thread_id, user)):
+    run_id = _cancel_run(thread_id, user, request)
+    if run_id and tool_approval_service.configured:
         try:
-            tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id))
+            tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id), run_id=run_id)
         except Exception:
             logger.warning("Could not release tool confirmations on thread %s", thread_id, exc_info=True)
-    return {"cancelled": cancelled}
+    return {"cancelled": bool(run_id)}
 
 
 class ToolApprovalDecision(BaseModel):
