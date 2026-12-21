@@ -1221,7 +1221,7 @@ function TraceViewerImpl({ traces, selectedTrace, onSelectTrace, onHoursChange, 
 
         return next;
       });
-    });
+    }, () => setLiveTraces(new Map()));
 
     return () => disconnect();
   }, []);

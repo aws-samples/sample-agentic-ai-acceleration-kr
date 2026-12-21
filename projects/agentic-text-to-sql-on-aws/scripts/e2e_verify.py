@@ -532,7 +532,7 @@ def _e2e_password(level_label: str) -> str:
             SecretId=secret_id
         )["SecretString"]
     except Exception as exc:  # noqa: BLE001
-        print(_red(f"E2E 비밀번호 시크릿({secret_id}) 로드 실패({exc}) — {level_label} skip"))
+        print(_red(f"E2E 비밀번호 시크릿 로드 실패({type(exc).__name__}) — {level_label} skip"))
         return ""
 
 

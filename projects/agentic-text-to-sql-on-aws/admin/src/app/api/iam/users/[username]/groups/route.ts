@@ -19,7 +19,11 @@ import { requiredEnv } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
-export async function POST(request: Request, { params }: { params: { username: string } }) {
+export async function POST(
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ username: string }> }
+) {
+  const params = await paramsPromise;
   return handle(async () => {
     await requireAdmin(request);
     const body = await readJson(request);

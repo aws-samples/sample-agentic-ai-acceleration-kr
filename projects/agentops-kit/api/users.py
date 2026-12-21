@@ -2,7 +2,7 @@
 User/Team 사용량 추적 (1,000+ 유저 프로덕션 스케일).
 
 핵심:
-- 인증: header 기반 (X-User-Id, X-Team-Id) — 데모용. AUTH_MODE=jwt 시 Cognito JWT 검증 가능.
+- 인증: Cognito ID 토큰을 검증하고 등록된 라우트와 HTTP 메서드에 따라 권한을 확인한다.
 - 저장소: DynamoDB 3 테이블 (Usage / Directory / BudgetState)
 - 비동기 write: FastAPI BackgroundTasks → DynamoDB put_item
 - 예산 enforcement: BudgetState atomic counter, 초과 시 HTTP 429
@@ -20,7 +20,7 @@ from typing import Optional, Iterable
 
 import boto3
 from boto3.dynamodb.conditions import Key
-from fastapi import HTTPException, Header
+from fastapi import HTTPException, Header, Request
 from pydantic import BaseModel, Field
 
 
@@ -37,13 +37,14 @@ TTL_DAYS = 90
 class UserCtx(BaseModel):
     """인증 미들웨어가 제공하는 사용자 컨텍스트."""
     user_id: str = Field(min_length=1, max_length=64)
-    team_id: str = Field(min_length=1, max_length=64)
-    role: str = "member"  # member | team_admin | admin
+    team_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    role: str = "member"  # member | admin
+    expires_at: Optional[int] = Field(default=None, exclude=True)
 
 
 class UsageRecord(BaseModel):
     user_id: str
-    team_id: str
+    team_id: Optional[str] = None
     timestamp: str
     input_tokens: int = 0
     output_tokens: int = 0
@@ -127,35 +128,55 @@ def _ttl_epoch(days: int = TTL_DAYS) -> int:
 
 # --- 인증 미들웨어 ---
 
+# 회원에게 허용되는 라우트 템플릿. 그 외 라우트는 관리자 전용이다.
+MEMBER_ROUTES = frozenset({
+    ("POST", "/chat"),
+    ("POST", "/chat/stream"),
+    ("POST", "/guardrails/test"),
+    ("POST", "/registry/search"),
+    ("GET", "/chat/history"),
+    ("GET", "/sessions"),
+    ("GET", "/session/{session_id}"),
+    ("GET", "/sessions/{session_id}/turns"),
+    ("GET", "/cost/{session_id}"),
+    ("GET", "/circuit/{session_id}"),
+    ("GET", "/users/{user_id}"),
+    ("GET", "/teams/{team_id}"),
+    ("GET", "/budgets/{entity_type}/{entity_id}"),
+})
 
-def get_user_ctx(
-    authorization: Optional[str] = Header(default=None),
-    x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
-    x_team_id: Optional[str] = Header(default=None, alias="X-Team-Id"),
-    x_user_role: Optional[str] = Header(default=None, alias="X-User-Role"),
-) -> UserCtx:
-    """
-    AUTH_MODE=jwt (기본): Cognito JWT 검증.
-    AUTH_MODE=header: 기존 헤더 기반 (개발/테스트 폴백).
-    """
-    auth_mode = os.getenv("AUTH_MODE", "jwt")
 
-    if auth_mode == "jwt":
-        from api.auth import get_authenticated_user
-        return get_authenticated_user(authorization)
+def resolve_auth_mode() -> str:
+    raw = os.getenv("AUTH_MODE", "jwt").strip().lower()
+    if raw not in {"jwt", "cognito"}:
+        raise RuntimeError(f"Unsupported AUTH_MODE={raw!r}. Use 'jwt' (Cognito).")
+    return "jwt"
 
-    # Legacy header mode
-    if not x_user_id:
-        x_user_id = "anonymous"
-        x_team_id = x_team_id or "default"
-    if not x_team_id:
-        x_team_id = "default"
 
-    return UserCtx(
-        user_id=x_user_id,
-        team_id=x_team_id,
-        role=x_user_role or "member",
-    )
+def validate_auth_config() -> str:
+    """서버 시작 시 인증 설정이 불완전하면 시작을 거부한다."""
+    mode = resolve_auth_mode()
+    missing = [k for k in ("COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID") if not os.getenv(k, "").strip()]
+    if missing:
+        raise RuntimeError(
+            f"AUTH_MODE=jwt requires {', '.join(missing)}. "
+            "Run `bash infra/deploy.sh cognito-env` to get the settings."
+        )
+    return mode
+
+
+def authorize_request(request: Request, authorization: Optional[str] = Header(default=None)) -> Optional[UserCtx]:
+    """라우터가 매칭한 메서드/템플릿을 기준으로 인증 및 인가한다."""
+    route = (request.method, request.scope["route"].path)
+    if route == ("GET", "/health"):
+        return None
+
+    from api.auth import get_authenticated_user
+    ctx = get_authenticated_user(authorization)
+    if route not in MEMBER_ROUTES and ctx.role != "admin":
+        raise HTTPException(status_code=403, detail="admin role required")
+    request.state.user = ctx
+    return ctx
 
 
 # --- Usage 기록 (비동기) ---
@@ -173,7 +194,6 @@ def _write_usage_sync(record: UsageRecord) -> None:
         item = {
             "user_id": record.user_id,
             "sort_key": sort_key,
-            "team_id": record.team_id,
             "ts_epoch_ms": int(time.time() * 1000),
             "date_bucket": _date_bucket(ts),
             "input_tokens": record.input_tokens,
@@ -189,12 +209,14 @@ def _write_usage_sync(record: UsageRecord) -> None:
             "latency_ms": record.latency_ms,
             "ttl": _ttl_epoch(),
         }
+        if record.team_id:
+            item["team_id"] = record.team_id
         _usage_table().put_item(Item=item)
         # Budget state 원자적 증가
         period = _month_bucket(ts)
-        for entity in (f"user#{record.user_id}", f"team#{record.team_id}"):
+        for entity_type, entity_id in _budget_entities(record.user_id, record.team_id):
             _budget_table().update_item(
-                Key={"entity_id": entity, "period": period},
+                Key={"entity_id": f"{entity_type}#{entity_id}", "period": period},
                 UpdateExpression="ADD used_usd :v SET last_updated = :ts",
                 ExpressionAttributeValues={
                     ":v": Decimal(str(round(record.cost_usd, 8))),
@@ -213,10 +235,10 @@ def get_budget_state(entity_type: str, entity_id: str, period: Optional[str] = N
     period = period or _month_bucket()
     full_id = f"{entity_type}#{entity_id}"
     try:
-        resp = _budget_table().get_item(Key={"entity_id": full_id, "period": period})
+        resp = _budget_table().get_item(Key={"entity_id": full_id, "period": period}, ConsistentRead=True)
         item = resp.get("Item", {})
         # 디렉토리에서 budget 가져오기
-        dir_resp = _directory_table().get_item(Key={"entity_id": full_id})
+        dir_resp = _directory_table().get_item(Key={"entity_id": full_id}, ConsistentRead=True)
         dir_item = dir_resp.get("Item", {})
         budget = float(dir_item.get("budget_usd", 0.0))
         used = float(item.get("used_usd", 0.0))
@@ -230,8 +252,8 @@ def get_budget_state(entity_type: str, entity_id: str, period: Optional[str] = N
             "ratio": round(used / budget, 4) if budget > 0 else 0.0,
             "status": _budget_status(used, budget),
         }
-    except Exception as e:
-        return {"entity_type": entity_type, "entity_id": entity_id, "error": str(e)[:200]}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Budget data unavailable") from exc
 
 
 def _budget_status(used: float, budget: float) -> str:
@@ -247,9 +269,15 @@ def _budget_status(used: float, budget: float) -> str:
     return "ok"
 
 
+def _budget_entities(user_id: str, team_id: Optional[str]) -> Iterable[tuple[str, str]]:
+    yield "user", user_id
+    if team_id:
+        yield "team", team_id
+
+
 def enforce_budget(ctx: UserCtx) -> None:
     """예산 초과 시 HTTPException 발생."""
-    for entity_type, entity_id in (("user", ctx.user_id), ("team", ctx.team_id)):
+    for entity_type, entity_id in _budget_entities(ctx.user_id, ctx.team_id):
         state = get_budget_state(entity_type, entity_id)
         if state.get("status") == "exceeded":
             raise HTTPException(
@@ -442,7 +470,9 @@ def top_teams(days: int = 7, limit: int = 10) -> list[dict]:
     users = top_users(days, limit=200)
     by_team: dict[str, dict] = {}
     for u in users:
-        tid = u.get("team_id", "?")
+        tid = u.get("team_id")
+        if not tid:
+            continue
         bucket = by_team.setdefault(tid, {
             "team_id": tid, "user_count": 0, "calls": 0, "tokens": 0, "cost": 0.0,
         })
@@ -465,3 +495,11 @@ def set_budget(entity_type: str, entity_id: str, budget_usd: float):
         UpdateExpression="SET budget_usd = :b",
         ExpressionAttributeValues={":b": Decimal(str(budget_usd))},
     )
+
+
+def current_user(request: Request) -> UserCtx:
+    """라우트용 dependency — authorize_request가 이미 검증한 UserCtx를 반환 (재검증 없음)."""
+    ctx = getattr(request.state, "user", None)
+    if ctx is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return ctx

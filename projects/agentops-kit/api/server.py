@@ -8,7 +8,7 @@ FastAPI 백엔드 서버 (프로덕션 검증 패턴 통합).
 - analytics: 이벤트 큐 + sink (PII 레덕션)
 
 Usage:
-    uvicorn api.server:app --host 0.0.0.0 --port 8000 --reload
+    uvicorn api.server:app --host 127.0.0.1 --port 8000 --reload
 """
 
 import os
@@ -32,8 +32,9 @@ try:
 except ImportError:
     pass
 
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html
 from pydantic import BaseModel, Field
 
 import boto3
@@ -68,23 +69,40 @@ def set_prompt_version(version: str) -> bool:
 from api.guardrails import validate_response, redact_pii, GuardrailResult
 from api.cost_tracker import get_tracker, TokenUsage
 from api.errors import classify_error, get_retry_delay_ms
-from api.session import get_session_store, CircuitState
+from api.session import get_session_store, CircuitState, SessionState
 from api.analytics import get_queue, get_memory_sink, Events, emit, _ensure_cw_sink
 from api.users import (
-    UserCtx, UsageRecord, get_user_ctx, record_usage, enforce_budget,
+    UserCtx, UsageRecord, record_usage, enforce_budget,
+    authorize_request, current_user, validate_auth_config,
     get_budget_state, set_budget, list_users, list_teams, get_directory_entry,
     get_user_usage, get_team_usage, top_users, top_teams,
 )
 from api.telemetry import publish_span_event, subscribe_span_events, unsubscribe_span_events
-from fastapi import Depends
+
+# 인증 설정 검증 — 잘못되거나 불완전하면 서버 시작을 거부한다 (fail-closed).
+AUTH_MODE = validate_auth_config()
 
 app = FastAPI(
     title="AgentOps E-commerce Analytics API",
+    dependencies=[Depends(authorize_request)],
     version="2.0.0",
-    # 운영에서는 OpenAPI 노출 여부를 제어
-    docs_url="/docs" if os.getenv("ENABLE_DOCS", "true").lower() == "true" else None,
+    docs_url=None,
     redoc_url=None,
+    openapi_url=None,
 )
+
+# FastAPI's built-in documentation routes do not run application dependencies.
+if os.getenv("ENABLE_DOCS", "false").lower() == "true":
+    @app.get("/openapi.json", include_in_schema=False, name="protected_schema")
+    def protected_schema():
+        return app.openapi()
+
+    @app.get("/docs", include_in_schema=False)
+    def protected_docs(request: Request):
+        return get_swagger_ui_html(
+            openapi_url=request.url_for("protected_schema").path,
+            title=app.title,
+        )
 
 
 @app.on_event("startup")
@@ -159,7 +177,6 @@ def _restore_persisted_state():
         print(f"[restore] cost failed: {e}")
 
 # 전역 예외 핸들러 — 내부 스택 트레이스가 응답으로 새지 않도록
-from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 
@@ -168,7 +185,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
     print(f"[error] {request.method} {request.url.path}: {type(exc).__name__}: {exc}")
     return JSONResponse(
         status_code=500,
-        content={"error": "internal_server_error", "path": str(request.url.path), "detail": str(exc)},
+        content={"error": "internal_server_error"},
     )
 
 # CORS origins는 환경변수로 제어. 기본은 로컬 개발 포트만 허용.
@@ -182,7 +199,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type", "Authorization", "traceparent", "tracestate"],
 )
 
@@ -331,17 +348,33 @@ _optimization_state: dict = {
 
 @app.get("/health")
 def health():
-    return {
-        "status": "ok",
-        "version": "2.0.0",
-        "prompt_version": get_current_prompt_version(),
-        "model": MODEL_ID,
-        "analytics_stats": get_queue().get_stats(),
-    }
+    return {"status": "ok"}
+
+
+def _chat_session(req: ChatRequest, ctx: UserCtx) -> SessionState:
+    if req.budget_usd is not None and ctx.role != "admin":
+        raise HTTPException(status_code=403, detail="admin role required to set a session budget")
+    if not req.enable_guardrails and ctx.role != "admin":
+        raise HTTPException(status_code=403, detail="admin role required to disable guardrails")
+    store = get_session_store()
+    enforce_budget(ctx)
+    if req.session_id is None:
+        return store.create(ctx.user_id)
+    session = store.get(req.session_id)
+    if session is None or session.owner_id != ctx.user_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
+
+
+def _visible_session(session_id: str, ctx: UserCtx) -> SessionState:
+    session = get_session_store().get(session_id)
+    if session is None or (ctx.role != "admin" and session.owner_id != ctx.user_id):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
+async def chat(req: ChatRequest, ctx: UserCtx = Depends(current_user)):
     """
     에이전트 호출 (프로덕션 검증 파이프라인 통합):
     1. 세션/서킷 브레이커 확인
@@ -351,11 +384,8 @@ async def chat(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
     5. 비용 추적
     6. 분석 이벤트 emit
     """
-    session_id = req.session_id or str(uuid.uuid4())
-    session = get_session_store().get_or_create(session_id)
-
-    # 0. User 예산 enforcement (1000+ 유저 환경에서 abuse 방지)
-    enforce_budget(ctx)
+    session = _chat_session(req, ctx)
+    session_id = session.session_id
 
     # 1. 서킷 브레이커 확인
     can_proceed, reason = session.circuit_breaker.can_proceed()
@@ -507,7 +537,8 @@ async def chat(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
             latency_ms=int(latency_ms),
         ))
 
-        _chat_history.append({
+        history_entry = {
+            "owner_id": ctx.user_id,
             "session_id": session_id,
             "trace_id": trace_id,
             "otel_trace_id": otel_trace_id,
@@ -516,8 +547,9 @@ async def chat(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
             "response": response_text,
             "tools_used": tools_used,
             "timestamp": datetime.utcnow().isoformat(),
-        })
-        get_persistence().persist_chat(_chat_history[-1])
+        }
+        _chat_history.append(history_entry)
+        get_persistence().persist_chat(history_entry)
 
         # Gateway 5분 데모용: 최근 턴 요약 캐시
         global _last_turn_summary
@@ -651,7 +683,7 @@ def _match_chat_for_trace(trace: dict) -> dict | None:
 
 
 @app.post("/chat/stream")
-async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
+async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(current_user)):
     """Streaming 변형 /chat — AgentCore Runtime의 async generator 응답을 SSE로 프록시.
 
     프런트엔드는 EventSource 또는 fetch ReadableStream으로 다음 이벤트를 받음:
@@ -661,11 +693,8 @@ async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
       data: {"type":"final", response, tools_used, usage, latency_ms, ...}
       data: {"type":"complete", cost, guardrails, redacted}
     """
-    session_id = req.session_id or str(uuid.uuid4())
-    session = get_session_store().get_or_create(session_id)
-
-    # 1) 예산·서킷브레이커 확인 (동기 pre-check)
-    enforce_budget(ctx)
+    session = _chat_session(req, ctx)
+    session_id = session.session_id
     can_proceed, reason = session.circuit_breaker.can_proceed()
     if not can_proceed:
         raise HTTPException(
@@ -859,7 +888,8 @@ async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
 
         # record to history for /traces & /chat/history
         try:
-            _chat_history.append({
+            history_entry = {
+                "owner_id": ctx.user_id,
                 "session_id": session_id,
                 "turn_id": turn_id,
                 "trace_id": (final_event or {}).get("otel_trace_id") or turn_id,
@@ -872,8 +902,9 @@ async def chat_stream(req: ChatRequest, ctx: UserCtx = Depends(get_user_ctx)):
                 "timestamp": datetime.utcnow().isoformat(),
                 "prompt_version": prompt_version,
                 "guardrails_passed": guardrail_passed,
-            })
-            get_persistence().persist_chat(_chat_history[-1])
+            }
+            _chat_history.append(history_entry)
+            get_persistence().persist_chat(history_entry)
         except Exception:
             pass
 
@@ -967,6 +998,44 @@ def list_traces(
     return {"traces": traces, "count": len(traces)}
 
 
+_TRACE_STREAM_LIFETIME_SECONDS = 60
+
+
+@app.get("/traces/stream")
+async def stream_traces(ctx: UserCtx = Depends(current_user)):
+    """Reconnect before token expiry and at least once per minute."""
+    lifetime = _TRACE_STREAM_LIFETIME_SECONDS
+    if ctx.expires_at is not None:
+        lifetime = min(lifetime, ctx.expires_at - time.time())
+    deadline = time.monotonic() + lifetime
+
+    async def event_generator():
+        queue = subscribe_span_events()
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=min(30.0, remaining))
+                    if time.monotonic() >= deadline:
+                        break
+                    yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+                except asyncio.TimeoutError:
+                    if time.monotonic() < deadline:
+                        yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            unsubscribe_span_events(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/traces/{trace_id}")
 def get_trace(trace_id: str):
     """트레이스 상세. OTEL spans + chat_history 병합."""
@@ -984,34 +1053,6 @@ def get_trace(trace_id: str):
         if not detail.get("session_id"):
             detail["session_id"] = chat.get("session_id", "")
     return detail
-
-
-@app.get("/traces/stream")
-async def stream_traces():
-    """SSE endpoint for real-time trace/span events."""
-    queue = subscribe_span_events()
-
-    async def event_generator():
-        try:
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=30.0)
-                    yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
-                except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
-        except asyncio.CancelledError:
-            pass
-        finally:
-            unsubscribe_span_events(queue)
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
 
 
 @app.get("/agents")
@@ -1347,17 +1388,24 @@ def get_recommendation_endpoint(recommendation_id: str):
     """특정 추천 상세 조회."""
     from api.agentcore_optimization import get_recommendation
 
-    result = get_recommendation(recommendation_id)
+    return get_recommendation(recommendation_id)
 
-    if _optimization_state.get("stage") == "recommending":
-        if result.get("status") == "COMPLETED":
-            _optimization_state["stage"] = "recommended"
-            _optimization_state["active_recommendation"] = result
-            get_persistence().persist_optimization_state(_optimization_state)
-        elif result.get("status") == "FAILED":
-            _optimization_state["stage"] = "idle"
-            _optimization_state["active_recommendation"] = result
-            get_persistence().persist_optimization_state(_optimization_state)
+
+@app.post("/optimization/recommendations/{recommendation_id}/refresh")
+def refresh_recommendation_endpoint(recommendation_id: str):
+    """Refresh the active run. Reading historical details never changes the pipeline."""
+    from api.agentcore_optimization import get_recommendation
+
+    result = get_recommendation(recommendation_id)
+    # The operator may have reset or replaced the run during the upstream request.
+    active = _optimization_state.get("active_recommendation") or {}
+    if active.get("recommendation_id") != recommendation_id:
+        raise HTTPException(status_code=409, detail="Recommendation is no longer active")
+
+    next_stage = {"COMPLETED": "recommended", "FAILED": "idle"}.get(result.get("status"))
+    if _optimization_state["stage"] == "recommending" and next_stage:
+        _optimization_state.update(stage=next_stage, active_recommendation=result)
+        get_persistence().persist_optimization_state(_optimization_state)
 
     return result
 
@@ -1612,11 +1660,9 @@ def get_prompt_by_version(version: str):
 
 
 @app.get("/session/{session_id}")
-def get_session_detail(session_id: str):
+def get_session_detail(session_id: str, ctx: UserCtx = Depends(current_user)):
     """세션 상태 + 서킷 브레이커 상태."""
-    session = get_session_store().get(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+    session = _visible_session(session_id, ctx)
     cost_state = get_tracker().get_session_state(session_id)
     return {
         **session.to_dict(),
@@ -1625,8 +1671,8 @@ def get_session_detail(session_id: str):
 
 
 @app.get("/sessions")
-def list_sessions(limit: int = Query(20, ge=1, le=200)):
-    sessions = get_session_store().list_sessions(limit)
+def list_sessions(limit: int = Query(20, ge=1, le=200), ctx: UserCtx = Depends(current_user)):
+    sessions = get_session_store().list_sessions(limit, owner_id=None if ctx.role == "admin" else ctx.user_id)
     return {
         "sessions": [s.to_dict() for s in sessions],
         "count": len(sessions),
@@ -1648,8 +1694,10 @@ def get_cost_overview():
 
 
 @app.get("/cost/{session_id}")
-def get_session_cost(session_id: str):
+def get_session_cost(session_id: str, ctx: UserCtx = Depends(current_user)):
     """세션별 비용 상세."""
+    if ctx.role != "admin":
+        _visible_session(session_id, ctx)
     state = get_tracker().get_session_state(session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not tracked")
@@ -1688,18 +1736,18 @@ def test_guardrails(payload: GuardrailTestRequest):
 
 
 @app.get("/circuit/{session_id}")
-def get_circuit_state(session_id: str):
+def get_circuit_state(session_id: str, ctx: UserCtx = Depends(current_user)):
     """서킷 브레이커 상태 조회."""
-    session = get_session_store().get(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+    session = _visible_session(session_id, ctx)
     return session.circuit_breaker.to_dict()
 
 
 @app.post("/circuit/{session_id}/reset")
 def reset_circuit(session_id: str):
     """서킷 브레이커 수동 리셋."""
-    session = get_session_store().get_or_create(session_id)
+    session = get_session_store().get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
     session.circuit_breaker.consecutive_failures = 0
     session.circuit_breaker.state = CircuitState.CLOSED
     emit(Events.CIRCUIT_CLOSED, session_id=session_id, reason="manual_reset")
@@ -1905,7 +1953,8 @@ def get_users(team_id: Optional[str] = Query(None, max_length=64), top: bool = F
 
 
 @app.get("/users/{user_id}")
-def get_user_detail(user_id: str, days: int = Query(30, ge=1, le=90)):
+def get_user_detail(user_id: str, days: int = Query(30, ge=1, le=90), ctx: UserCtx = Depends(current_user)):
+    _require_entity_access("user", user_id, ctx)
     entry = get_directory_entry("user", user_id)
     usage = get_user_usage(user_id, days=days)
     budget = get_budget_state("user", user_id)
@@ -1933,7 +1982,8 @@ def get_teams(top: bool = False, days: int = Query(7, ge=1, le=90)):
 
 
 @app.get("/teams/{team_id}")
-def get_team_detail(team_id: str, days: int = Query(30, ge=1, le=90)):
+def get_team_detail(team_id: str, days: int = Query(30, ge=1, le=90), ctx: UserCtx = Depends(current_user)):
+    _require_entity_access("team", team_id, ctx)
     entry = get_directory_entry("team", team_id)
     usage = get_team_usage(team_id, days=days)
     budget = get_budget_state("team", team_id)
@@ -1946,10 +1996,17 @@ def update_budget(req: BudgetUpdateRequest):
     return get_budget_state(req.entity_type, req.entity_id)
 
 
-@app.get("/budgets/{entity_type}/{entity_id}")
-def get_budget_detail(entity_type: str, entity_id: str):
+def _require_entity_access(entity_type: str, entity_id: str, ctx: UserCtx):
     if entity_type not in ("user", "team"):
         raise HTTPException(status_code=400, detail="entity_type must be 'user' or 'team'")
+    own_id = ctx.user_id if entity_type == "user" else ctx.team_id
+    if ctx.role != "admin" and entity_id != own_id:
+        raise HTTPException(status_code=404, detail="Resource not found")
+
+
+@app.get("/budgets/{entity_type}/{entity_id}")
+def get_budget_detail(entity_type: str, entity_id: str, ctx: UserCtx = Depends(current_user)):
+    _require_entity_access(entity_type, entity_id, ctx)
     return get_budget_state(entity_type, entity_id)
 
 
@@ -2111,12 +2168,12 @@ def deprecate_registry_record(record_id: str):
 
 
 class RegistrySearchRequest(BaseModel):
-    query: str
-    max_results: int = 10
+    query: str = Field(min_length=1, max_length=256)
+    max_results: int = Field(default=10, ge=1, le=20)
 
 
 @app.post("/registry/search")
-def search_registry(req: RegistrySearchRequest):
+def search_registry(req: RegistrySearchRequest, ctx: UserCtx = Depends(current_user)):
     """시맨틱+키워드 하이브리드 검색."""
     region = os.getenv("REGISTRY_REGION", "us-east-1")
     registry_id = os.getenv("REGISTRY_ID")
@@ -2131,6 +2188,8 @@ def search_registry(req: RegistrySearchRequest):
     )
     records_raw = resp.get("registryRecords", resp.get("items", []))
 
+    if ctx.role != "admin":
+        records_raw = [r for r in records_raw if r.get("status") == "APPROVED"]
     a2a_agents = _get_a2a_names()
     records = []
     for r in records_raw:
@@ -2393,17 +2452,30 @@ def get_gateway_journey():
 def get_chat_history(
     session_id: Optional[str] = Query(None, pattern=_SESSION_ID_PATTERN),
     limit: int = Query(50, ge=1, le=500),
+    ctx: UserCtx = Depends(current_user),
 ):
-    history = _chat_history
-    if session_id:
-        history = [h for h in history if h["session_id"] == session_id]
+    history = _visible_history(session_id, ctx)
     return {"history": history[-limit:], "count": len(history)}
 
 
+def _visible_history(session_id: Optional[str], ctx: UserCtx) -> list[dict]:
+    return [
+        row for row in _chat_history
+        if (ctx.role == "admin" or row.get("owner_id") == ctx.user_id)
+        and (session_id is None or row["session_id"] == session_id)
+    ]
+
+
 @app.get("/sessions/{session_id}/turns")
-def get_session_turns(session_id: str, limit: int = Query(50, ge=1, le=200)):
+def get_session_turns(session_id: str, limit: int = Query(50, ge=1, le=200), ctx: UserCtx = Depends(current_user)):
     """세션의 턴별 상세 — prompt/response + 인라인 메트릭 (Session Explorer용)."""
-    traces = [t for t in _chat_history if t.get("session_id") == session_id]
+    traces = _visible_history(session_id, ctx)
+    session = get_session_store().get(session_id)
+    if ctx.role != "admin":
+        if session is not None and session.owner_id != ctx.user_id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        if session is None and not traces:
+            raise HTTPException(status_code=404, detail="Session not found")
     traces.sort(key=lambda t: t.get("timestamp", ""))
     traces = traces[-limit:]
 
@@ -2425,13 +2497,12 @@ def get_session_turns(session_id: str, limit: int = Query(50, ge=1, le=200)):
             "eval": None,
         })
 
-    session = get_session_store().get(session_id)
     return {
         "session_id": session_id,
         "turn_count": len(turns),
         "turns": turns,
         "session_start": session.created_at if session else None,
-        "total_duration_s": session.session_duration_seconds if session else 0,
+        "total_duration_s": (datetime.utcnow() - session.created_at).total_seconds() if session else 0,
     }
 
 

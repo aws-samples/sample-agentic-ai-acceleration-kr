@@ -15,7 +15,11 @@ import { mapRecommendationDetail, upstreamError } from '@/lib/eval';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ id: string }> }
+) {
+  const params = await paramsPromise;
   return handle(async () => {
     await requireManager(request);
 

@@ -20,7 +20,11 @@ const SEPARATOR = '|';
 /** 타임라인 1회 조회 이벤트 상한. */
 const EVENT_LIMIT = 200;
 
-export async function GET(request: Request, { params }: { params: { id: string } }) {
+export async function GET(
+  request: Request,
+  { params: paramsPromise }: { params: Promise<{ id: string }> }
+) {
+  const params = await paramsPromise;
   return handle(async () => {
     await requireManager(request);
 
