@@ -1,0 +1,89 @@
+# Dependabot: security updates only, one grouped PR per directory.
+#
+# - Version updates are off (open-pull-requests-limit: 0). Only security updates open PRs,
+#   so the repo does not get a stream of routine bump PRs across ~45 directories.
+# - Within a directory, all security fixes for that ecosystem land in ONE PR
+#   (groups.applies-to: security-updates) instead of one PR per package.
+# - Reviewers come from .github/CODEOWNERS.
+# - A directory with both uv.lock and requirements.txt is listed under uv only, so one
+#   PR updates it (agent-platform-on-agentcore/agent-runtime).
+# - Add a directory here when a project adds a new lockfile or requirements file.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directories:
+      - "/projects/agent-platform-on-agentcore/mcp-apps-server/app"
+      - "/projects/agent-platform-on-agentcore/web"
+      - "/projects/agentic-text-to-sql-on-aws/admin"
+      - "/projects/agentic-text-to-sql-on-aws/infra"
+      - "/projects/agentic-text-to-sql-on-aws/ui"
+      - "/projects/agentops-kit/frontend"
+      - "/projects/awsome-ai-gateway-managed/admin-ui"
+      - "/projects/awsome-ai-gateway/admin-ui"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+  - package-ecosystem: "uv"
+    directories:
+      - "/projects/agent-platform-on-agentcore/agent-runtime"
+      - "/projects/agentic-text-to-sql-on-aws/agents/datasource-admin-mcp"
+      - "/projects/agentic-text-to-sql-on-aws/agents/orchestrator"
+      - "/projects/agentic-text-to-sql-on-aws/agents/semantic-retrieval-mcp"
+      - "/projects/agentic-text-to-sql-on-aws/agents/sql-execution-mcp"
+      - "/projects/agentic-text-to-sql-on-aws/evaluation"
+      - "/projects/agentic-text-to-sql-on-aws/sample-data"
+      - "/projects/agentic-text-to-sql-on-aws/semantic-layer"
+      - "/projects/awsome-ai-gateway-managed/admin-api"
+      - "/projects/awsome-ai-gateway-managed/admin-chat-agent"
+      - "/projects/awsome-ai-gateway-managed/cost-recorder-worker"
+      - "/projects/awsome-ai-gateway-managed/gateway-cli"
+      - "/projects/awsome-ai-gateway-managed/gateway-proxy"
+      - "/projects/awsome-ai-gateway-managed/notification-worker"
+      - "/projects/awsome-ai-gateway/admin-api"
+      - "/projects/awsome-ai-gateway/admin-chat-agent"
+      - "/projects/awsome-ai-gateway/cost-recorder-worker"
+      - "/projects/awsome-ai-gateway/gateway-cli"
+      - "/projects/awsome-ai-gateway/gateway-proxy"
+      - "/projects/awsome-ai-gateway/notification-worker"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      uv-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+  - package-ecosystem: "pip"
+    directories:
+      - "/projects/agent-platform-on-agentcore/installer"
+      - "/projects/agent-platform-on-agentcore/mcp-apps-server"
+      - "/projects/agent-platform-on-agentcore/server"
+      - "/projects/agentops-kit"
+      - "/projects/agentops-kit/agent"
+      - "/projects/agentops-kit/api"
+      - "/projects/awsome-ai-gateway-managed/admin-chat-agent/lambdas/get_schema"
+      - "/projects/awsome-ai-gateway-managed/admin-chat-agent/lambdas/query_db"
+      - "/projects/awsome-ai-gateway-managed/admin-chat-agent/lambdas/seed_dev_data"
+      - "/projects/awsome-ai-gateway-managed/cowork-installer/installer/packaging/entrypoints/gateway-cli-v2"
+      - "/projects/awsome-ai-gateway-managed/deployment/tui"
+      - "/projects/awsome-ai-gateway-managed/installer/packaging/entrypoints/gateway-cli-v2"
+      - "/projects/awsome-ai-gateway/admin-chat-agent/lambdas/get_schema"
+      - "/projects/awsome-ai-gateway/admin-chat-agent/lambdas/query_db"
+      - "/projects/awsome-ai-gateway/admin-chat-agent/lambdas/seed_dev_data"
+      - "/projects/awsome-ai-gateway/cowork-installer/installer/packaging/entrypoints/gateway-cli-v2"
+      - "/projects/awsome-ai-gateway/deployment/tui"
+      - "/projects/awsome-ai-gateway/installer/packaging/entrypoints/gateway-cli-v2"
+      - "/projects/knowledge-graph-agent-on-aws"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
