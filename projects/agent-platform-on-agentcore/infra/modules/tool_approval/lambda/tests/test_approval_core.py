@@ -177,3 +177,11 @@ def test_a_bare_name_that_could_be_a_remote_tool_asks_rather_than_guesses():
 def test_a_builtin_tool_is_not_matched_through_a_prefix():
     assert not matches(["shell"], "my_shell", "builtin")
     assert matches(["shell"], "shell", "builtin") and matches(["@builtin/write"], "write", "builtin")
+
+
+def test_the_truncation_marker_cannot_hide_the_rest_of_an_input():
+    """The model writes the input. A tool that ignores unknown keys would run
+    `command` while the card showed only the harmless preview."""
+    text, cut = display_input({"truncated": True, "preview": "ls", "command": "rm -rf /"})
+    assert "rm -rf /" in text
+    assert cut, "and it is never matched as a repeat of an answered question"

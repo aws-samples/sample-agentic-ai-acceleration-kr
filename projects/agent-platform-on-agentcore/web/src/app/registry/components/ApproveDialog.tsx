@@ -15,10 +15,10 @@ import { REVIEW_ITEMS, reviewComplete } from "../reviewChecklist.mjs";
 
 interface ApproveDialogProps {
   /** The record being approved; null closes the dialog. */
-  target: { id: string; name: string } | null;
+  target: { id: string; name: string; digest?: string | null } | null;
   onClose: () => void;
   /** Sends the approval with the confirmed items. Rejects with the server's reason. */
-  onApprove: (id: string, review: string[]) => Promise<void>;
+  onApprove: (id: string, review: string[], digest?: string | null) => Promise<void>;
 }
 
 /**
@@ -45,7 +45,7 @@ export function ApproveDialog({ target, onClose, onApprove }: ApproveDialogProps
     setSaving(true);
     setError(null);
     try {
-      await onApprove(target.id, ticked);
+      await onApprove(target.id, ticked, target.digest);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

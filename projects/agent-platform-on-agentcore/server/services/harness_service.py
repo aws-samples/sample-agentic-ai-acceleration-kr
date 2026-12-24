@@ -70,6 +70,7 @@ from services.registry_service import (
     _slug,
     owner_identity,
 )
+from services.review_access import composable_card, may_read
 from services.skill_bundle_service import DiscoveredSkill, SkillBundleService, revision_prefix
 from services.version_memo import VersionMemo, revision_key
 from services.team_access import can_see, normalize_team, team_of, visibility_known
@@ -432,10 +433,11 @@ class HarnessService:
                     # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
                     details = self.registry.record_details([summary for _, summary in pairs])
                     composables = [
-                        self._composable(descriptor_type, summary, detail)
+                        row if may_read(detail, caller) else composable_card(row)
                         for descriptor_type, summary in pairs
                         if (detail := details.get(summary.record_id)) is not None
                         and self._record_visible(detail, caller, teams_enabled)
+                        and (row := self._composable(descriptor_type, summary, detail))
                     ]
                 except Exception as exc:
                     if not is_registry_unavailable(exc):

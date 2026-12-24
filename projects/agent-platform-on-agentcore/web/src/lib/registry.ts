@@ -54,6 +54,8 @@ export interface SyncSource {
 export interface RegistryRecordDetail extends RegistryRecordSummary {
   descriptors?: Record<string, unknown> | null;
   descriptor_content?: unknown;
+  /** Admins only: sent back with an approval, so it covers what was on screen. */
+  review_digest?: string | null;
   status_reason?: string | null;
   sync_config?: Record<string, unknown> | null;
   /** Where the registry re-fetches this record's definition from, if it was synced. */
@@ -359,12 +361,12 @@ export async function updateRegistryRecord(
 export async function updateRegistryRecordStatus(
   id: string,
   action: StatusAction,
-  /** approve only: the review items the approver confirmed. */
-  review?: string[]
+  /** approve only: the items the approver confirmed, and the content they saw. */
+  approval?: { review: string[]; reviewed_digest?: string | null }
 ): Promise<RegistryRecordSummary> {
   return request<RegistryRecordSummary>(
     `/api/registry/records/${encodeURIComponent(id)}/status`,
-    { method: "POST", body: JSON.stringify(review ? { action, review } : { action }) }
+    { method: "POST", body: JSON.stringify({ action, ...approval }) }
   );
 }
 

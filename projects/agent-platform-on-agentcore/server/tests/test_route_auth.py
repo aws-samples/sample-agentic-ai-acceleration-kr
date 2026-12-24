@@ -509,10 +509,10 @@ def test_the_person_who_registered_a_record_cannot_approve_it(monkeypatch):
     import routes.registry as registry_routes
     from core.auth import AuthUser
 
-    record = SimpleNamespace(custom_metadata={"owner": "Ann@Example.com"})
+    record = SimpleNamespace(harness_arn=None, custom_metadata={"owner": "Ann@Example.com"})
     monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
     monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
-    monkeypatch.setattr(registry_routes, "_edited_pending_revision", lambda rid, user: False)
+    monkeypatch.setattr(registry_routes, "_edited_pending_revision", lambda *_: False)
     ann = AuthUser(sub="s-ann", username="s-ann", email="ann@example.com", groups=["admin"])
     bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
 
@@ -537,7 +537,7 @@ def test_an_admin_who_edited_the_pending_revision_cannot_approve_it(monkeypatch)
     import routes.registry as registry_routes
     from core.auth import AuthUser
 
-    record = SimpleNamespace(custom_metadata={"owner": "ann@example.com"})
+    record = SimpleNamespace(harness_arn=None, custom_metadata={"owner": "ann@example.com"})
     monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
     monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
     ledger = []  # newest first, as AuditService.list returns it

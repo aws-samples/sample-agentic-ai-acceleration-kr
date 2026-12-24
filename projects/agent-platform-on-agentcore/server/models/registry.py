@@ -98,6 +98,9 @@ class RegistryRecordDetail(RegistryRecordSummary):
     # in place of a newer non-approved latest revision (see
     # RegistryService.chattable_record). None for the latest revision.
     revision: Optional[str] = None
+    # A fingerprint of what this detail shows, for whoever may approve it. The
+    # approval sends it back (services/registry_review.py). None for others.
+    review_digest: Optional[str] = None
 
 
 class CreateRecordRequest(BaseModel):
@@ -169,6 +172,9 @@ class UpdateStatusRequest(BaseModel):
     # approve only: the review items the approver confirmed
     # (services/registry_review.py). An approval missing one is refused.
     review: Optional[List[str]] = None
+    # approve only: the `review_digest` of the detail the approver looked at. The
+    # approval is refused when the record reads differently by now.
+    reviewed_digest: Optional[str] = None
 
 
 class AgentRuntimeSummary(BaseModel):

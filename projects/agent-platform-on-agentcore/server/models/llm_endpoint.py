@@ -33,7 +33,8 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$")
 
 # The URL is stored as a tag value, which allows only these characters (no `?`,
 # `&` or `#`). A gateway base URL is a scheme, a host, an optional port and a path.
-_URL_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._\-/]*)?$")
+# https only: every model call carries the stored API key to this address.
+_URL_RE = re.compile(r"^https://[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._\-/]*)?$")
 
 # Model ids an endpoint advertises, space-separated in one tag value.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@=+\-]{1,200}$")
@@ -78,7 +79,7 @@ class CreateLlmEndpointRequest(BaseModel):
     def _api_base(cls, v: str) -> str:
         v = (v or "").strip().rstrip("/")
         if not _URL_RE.match(v):
-            raise ValueError("주소는 http(s)://호스트[:포트][/경로] 형식이어야 하며 쿼리 문자열은 쓸 수 없습니다")
+            raise ValueError("주소는 https://호스트[:포트][/경로] 형식이어야 하며 쿼리 문자열은 쓸 수 없습니다")
         return v
 
     @field_validator("api_key")
