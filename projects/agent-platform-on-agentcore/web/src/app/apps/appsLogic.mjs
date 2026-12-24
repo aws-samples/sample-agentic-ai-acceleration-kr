@@ -200,3 +200,17 @@ export function openTarget(search) {
 export function gateUrl(url, host) {
   return typeof url === "string" && url.startsWith(`https://${host}/__gate/enter?`) ? url : "";
 }
+
+/**
+ * What stands in for an app's picture until one is taken (or when it failed):
+ * the title's first letter on a hue fixed by the app id, so neighbouring cards
+ * stay tellable apart and an app keeps its colour across visits and renames.
+ * `{ letter, hue }`, hue in degrees.
+ */
+export function placeholderArt(appId, title) {
+  const source = (title || "").trim() || appId || "?";
+  const letter = Array.from(source)[0].toUpperCase();
+  let hash = 0;
+  for (const ch of appId || source) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return { letter, hue: hash % 360 };
+}
