@@ -20,11 +20,7 @@ const STRIP_REQUEST_HEADERS = new Set([
   "host",
   "connection",
   "content-length",
-  // We buffer the body (arrayBuffer) and let the upstream fetch recompute the
-  // length, so a `transfer-encoding: chunked` from a proxy/tunnel that re-chunked
-  // the request must not ride along — a buffered body plus a chunked header is a
-  // contradiction node's fetch rejects with a 500, which is what broke multipart
-  // uploads (skill validate/upload) for browsers behind such a hop.
+  // The upstream fetch handles framing for this hop.
   "transfer-encoding",
   "accept-encoding",
 ]);
@@ -48,17 +44,15 @@ async function fetchUpstream(target: string, init: RequestInit): Promise<Respons
   try {
     return await fetch(target, init);
   } catch (error) {
-    if (init.method !== "GET" && init.method !== "HEAD") throw error;
+    if (init.signal?.aborted || (init.method !== "GET" && init.method !== "HEAD")) throw error;
     return await fetch(target, init);
   }
 }
 
-export async function proxyToBackend(
-  request: NextRequest,
-  pathSegments: string[]
-): Promise<Response> {
-  const { search } = new URL(request.url);
-  const target = `${BACKEND_ORIGIN}/${pathSegments.join("/")}${search}`;
+export async function proxyToBackend(request: NextRequest): Promise<Response> {
+  // Next's route params are decoded. Preserve escaped delimiters in object IDs.
+  const { pathname, search } = new URL(request.url);
+  const target = `${BACKEND_ORIGIN}${pathname}${search}`;
 
   const headers = new Headers();
   request.headers.forEach((value, key) => {
@@ -66,10 +60,13 @@ export async function proxyToBackend(
   });
 
   const method = request.method;
-  const init: RequestInit = { method, headers, redirect: "manual" };
-  // Small JSON bodies — buffer them so we don't need fetch's half-duplex streaming.
-  if (method !== "GET" && method !== "HEAD") {
-    init.body = await request.arrayBuffer();
+  const init: RequestInit & { duplex?: "half" } = {
+    method, headers, redirect: "manual", cache: "no-store", signal: request.signal,
+  };
+  // Multipart uploads can be tens of MB. Forward chunks as they arrive.
+  if (request.body && method !== "GET" && method !== "HEAD") {
+    init.body = request.body;
+    init.duplex = "half";
   }
 
   const upstream = await fetchUpstream(target, init);

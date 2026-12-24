@@ -46,7 +46,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 | 그룹 | 키 | 없을 때 |
 | --- | --- | --- |
 | 인증(Cognito) | `COGNITO_USER_POOL_ID`, `COGNITO_USER_POOL_CLIENT_ID`, `COGNITO_REGION` | 비밀번호 로그인 없음. Entra 도 없으면 인증 라우트 503. 로컬은 `AUTH_ENFORCED=false`로 우회(배포 금지) |
-| 인증(Entra ID) | `OIDC_PROVIDERS_JSON`(terraform) 또는 `OIDC_ISSUER_URL`·`OIDC_CLIENT_ID`·`OIDC_REDIRECT_URIS`·`OIDC_ADMIN_GROUPS`, `USERS_TABLE` | SSO 버튼 없음. `USERS_TABLE` 없으면 Entra 사용자는 Insights 에 sub 로만 보임 |
+| 인증(Entra ID) | `OIDC_PROVIDERS_JSON`(terraform) 또는 `OIDC_ISSUER_URL`·`OIDC_CLIENT_ID`·`OIDC_REDIRECT_URIS`·`OIDC_ADMIN_GROUPS`, `USERS_TABLE` | SSO 버튼 없음. `USERS_TABLE` 없으면 Entra 사용자는 에이전트 현황에 sub 로만 보임 |
 | 스레드 | `DYNAMODB_THREADS_TABLE`, `AWS_REGION` | 필수 |
 | 기본 런타임 | `AGENT_RUNTIME_ARN`, 선택 `AGENT_RUNTIME_DISCOVERY_REGIONS` | 레코드가 ARN 을 안 주는 채팅의 실행 대상이 없고, 선택기에 기본 에이전트가 고정되지 않음(`is_default` 레코드 없음) |
 | 모델 오버라이드 | `ALLOWED_MODELS`(쉼표 구분 inference profile id) | 스레드 오버라이드의 모델 선택이 사라지고 `model_id` 를 보낸 턴은 403. 팀 허용 목록은 이 목록을 더 좁힐 수만 있다 |
@@ -57,7 +57,9 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 | Insights | `USAGE_TABLE`(필수), `PREFS_TABLE`, `USAGE_TIMEZONE`(기본 UTC), `PLATFORM`(기본 `bap`), `COLLECTOR_ENABLED`(일별 런타임 비용 수집기, 기본 off), `USAGE_LOG_GROUP`(세션별 런타임 비용), `MODEL_COST_AIP_ENABLED`(기본 off) | `USAGE_TABLE` 없으면 Insights 501. `PREFS_TABLE` 없으면 위젯 배치·메뉴 노출 설정이 저장되지 않음 |
 | 조직 관리(`/org`) | `TEAMS_TABLE`(필수), `TEAM_ROLE_BOUNDARY_ARN`(팀 생성에 필수), `POLICY_ENGINE_ID`·`MCP_GATEWAY_ARN`(Cedar 정책), `TEAM_SHARED_ACTIONS`, `TEAM_CONDITIONED_ACTIONS` | `TEAMS_TABLE` 없으면 `/api/org/*` 501 이고 팀은 없다. boundary 없으면 팀 목록·편집은 되지만 생성 501. 정책 엔진 없으면 팀은 "정책 미연결" |
 | Harness 출력 | `HARNESS_OUTPUT_SWEEP`, `HARNESS_OUTPUT_ROOTS`, `HARNESS_OUTPUT_EXTENSIONS` 등 | 출력 sweep 비활성 |
-| Browser 스크린샷 | `BROWSER_SCREENSHOT_BUCKET` | 스크린샷이 1시간 뒤 로드 실패 |
+| Browser 스크린샷 | `BROWSER_SCREENSHOT_BUCKET`(쉼표 구분), `BROWSER_SCREENSHOT_TOOLS`(기본 `builtin-tools___browser_screenshot`) | 버킷 미설정 시 원본 서명 링크로만 열 수 있음 |
+
+스크린샷을 만료 후에도 복원하려면 내장 도구 게이트웨이의 인터셉터와 Lambda도 함께 업데이트합니다. 대화 세션을 식별할 수 있는 캡처는 S3 보존 기간 동안 복원됩니다. 세션 정보가 없는 기존 캡처는 원본 서명 링크가 유효한 동안 열 수 있습니다.
 
 DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 
@@ -67,7 +69,7 @@ DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 | --- | --- | --- |
 | `health` | `/` | 헬스 체크 |
 | `config` | `/api/config` | 기능 플래그(`registryEnabled`·`harnessEnabled`·`allowedModels` 오버라이드 허용 모델). 공개 |
-| `auth` | `/api/auth/*` | `config`(로그인 공급자 목록, 공개) · Cognito 로그인·리프레시(`USER_PASSWORD_AUTH`) · `session`(OIDC 로그인 직후 프로필·사용자 기록) |
+| `auth` | `/api/auth/*` | `config`(로그인 공급자 목록, 공개) · Cognito 로그인(`USER_PASSWORD_AUTH`)·갱신(`GetTokensFromRefreshToken`) · `session`(OIDC 로그인 직후 프로필·사용자 기록) |
 | `threads` | `/threads/*` | 스레드 CRUD, 첨부 업로드, `POST /threads/{id}/runs/stream`(SSE 시작), `GET /threads/{id}/runs/stream`(진행 중 런에 재접속: 재생+라이브), `POST /threads/{id}/runs/cancel`(Stop), browser 스크린샷 |
 | `registry` | `/api/registry/*` | Agent Registry 조회·검색·등록·편집·상태변경·sync, 스킬 번들 검증·업로드·버킷 관리 (쓰기 admin) |
 | `harness` | `/api/harnesses/*` | 카탈로그·조회·조합(로그인), 수정(`PUT`)·삭제(admin) |
@@ -85,6 +87,10 @@ DynamoDB 테이블을 로컬/수동 생성: `python dynamodb_setup.py`.
 Cognito 는 `cognito:groups` 의 `admin`, Entra 는 공급자 설정의 `admin_groups` 또는 검증된 `email`(`email_verified=true`)에 대한 `admin_emails` 설정을 사용합니다.
 조회 경로는 로그인만, 생성·편집·상태변경·삭제·sync와 harness·MCP Tools는 admin을
 요구합니다. 스레드는 `owner_sub`에 귀속되어 소유자만 스트리밍합니다.
+
+여러 로그인 발급자를 운영하는 경우, 스레드의 `owner_sub`에는 발급자(`iss`)가 저장되지 않습니다.
+서로 다른 발급자가 두 사람에게 같은 `sub`를 발급하면 현재 소유권 검사로는 두 사람을 구분할 수 없습니다.
+그러한 기존 스레드를 이전할 때는 발급자별 로그인 기록과 감사 로그로 소유자를 확인해야 합니다.
 
 ## MCP Apps (SEP-1865)
 

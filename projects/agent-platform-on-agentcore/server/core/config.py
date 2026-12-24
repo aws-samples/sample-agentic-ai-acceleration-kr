@@ -374,6 +374,13 @@ HARNESS_OUTPUT_COMMAND_TIMEOUT = int(os.getenv("HARNESS_OUTPUT_COMMAND_TIMEOUT",
 # hour to the bucket's 7-day expiry, not to forever. Unset -> that route reports
 # 503 and the UI keeps whatever the live URL showed.
 BROWSER_SCREENSHOT_BUCKET = os.getenv("BROWSER_SCREENSHOT_BUCKET", "")
+# The stored tool names whose result may name an object in those buckets, as the
+# gateway writes them: "<target>___<tool>". The default is the target the bridge
+# Lambda is deployed under (infra/builtin_tools_gateway/deploy.py). Comma-separated;
+# change it only if a stack deploys that target under another name.
+BROWSER_SCREENSHOT_TOOLS = os.getenv(
+    "BROWSER_SCREENSHOT_TOOLS", "builtin-tools___browser_screenshot"
+)
 
 # Knowledge bases (infra/modules/s3_knowledge, knowledge_roles, dynamodb).
 # All four are required together; with any of them missing the knowledge routes

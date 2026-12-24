@@ -283,7 +283,7 @@ export function RecordUsageTab({
 
       {/* Evaluation is per agent: a batch runs over one agent's threads, so only
           an agent record has scores. Read-only here — the run is started from
-          Insights → 품질 평가, where the threads and evaluators are chosen, so
+          에이전트 현황 → 품질 평가, where the threads and evaluators are chosen, so
           the registry stays the place that shows what a record is and how it
           did, not the place that spends money on it. Last on the tab: the usage
           figures above are what the record did, the scores are a verdict on it. */}
@@ -292,7 +292,7 @@ export function RecordUsageTab({
           <PlotCell>
             <Plot
               title="평가 점수"
-              hint="가장 최근 배치 평가의 평가자별 평균 점수입니다. 평가는 인사이트의 품질 평가에서 실행합니다."
+              hint="가장 최근 배치 평가의 평가자별 평균 점수입니다. 평가는 에이전트 현황의 ‘품질 평가’에서 실행합니다."
             >
               {run ? (
                 <EvaluationScores run={run} />

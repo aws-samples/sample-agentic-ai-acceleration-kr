@@ -1,6 +1,7 @@
 """A token issued before its holder lost standing is refused; a later one is not."""
 import os
 import sys
+from botocore.exceptions import ClientError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -11,7 +12,9 @@ class _Table:
     def __init__(self):
         self.items, self.reads, self.fail = {}, 0, False
 
-    def put_item(self, Item):
+    def put_item(self, Item, ConditionExpression=None, ExpressionAttributeValues=None):
+        if ConditionExpression and self.items.get(Item["pk"], {}).get("not_before", 0) > ExpressionAttributeValues[":cutoff"]:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         self.items[Item["pk"]] = dict(Item)
 
     def get_item(self, Key, ConsistentRead=False):
@@ -65,6 +68,26 @@ def test_a_table_outage_keeps_the_last_known_cut_off():
     tick[0] += 60
     assert store.revoked("u1", 999)
     assert not store.revoked("never-seen", 999)
+
+
+def test_reordered_revocations_keep_the_latest_cutoff():
+    table = _Table()
+    newer, _ = _store(table, now=1100)
+    older, _ = _store(table, now=1000)
+    newer.revoke("u1")
+    assert older.revoke("u1") == 1100
+    assert table.items["revoked#u1"]["not_before"] == 1100
+
+
+def test_a_read_finishing_after_a_local_revoke_cannot_restore_a_stale_cutoff():
+    table = _Table()
+    store, _ = _store(table)
+    def racing_read(**kwargs):
+        store.revoke("u1")
+        return {}
+    table.get_item = racing_read
+    assert store.not_before("u1") == 1000
+    assert store.not_before("u1") == 1000
 
 
 def test_the_row_is_invisible_to_the_directory_scans():

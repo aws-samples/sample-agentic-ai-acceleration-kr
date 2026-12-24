@@ -81,6 +81,7 @@ class AuthUser(BaseModel):
     provider: str = ""
     # The original credential remains the revocation reference throughout a turn.
     token_issued_at: Optional[int] = Field(default=None, exclude=True)
+    token_expires_at: Optional[int] = Field(default=None, exclude=True)
 
     @property
     def is_admin(self) -> bool:
@@ -134,6 +135,8 @@ def _decode_token(token: str) -> dict:
             # Cognito access tokens carry no `aud`, so audience is not checked.
             options={"verify_aud": False, "require": ["exp"]},
         )
+    except jwt.PyJWKClientConnectionError as exc:
+        raise ov.OIDCConfigError("Cognito signing keys unavailable") from exc
     except Exception as exc:
         raise TokenInvalid(str(exc)) from exc
 
@@ -198,8 +201,14 @@ def _refuse_if_revoked(claims: Dict[str, Any], *, privileged: bool) -> None:
 
 
 def _user_from_cognito(token: str) -> AuthUser:
+    client_id = config.COGNITO_USER_POOL_CLIENT_ID
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Cognito 앱 클라이언트가 설정되지 않았습니다.")
     try:
         claims = _decode_token(token)
+    except ov.OIDCConfigError as exc:
+        logger.warning("Cognito verification unavailable: %s", exc)
+        raise HTTPException(status_code=503, detail="인증 서비스를 일시적으로 사용할 수 없습니다.") from exc
     except TokenInvalid as exc:
         logger.info("Rejected Cognito bearer token: %s", exc)
         raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
@@ -212,8 +221,7 @@ def _user_from_cognito(token: str) -> AuthUser:
 
     # A token from another app client of the same pool is not one this
     # application issued, whatever groups it names.
-    client_id = config.COGNITO_USER_POOL_CLIENT_ID
-    if client_id and claims.get("client_id") != client_id:
+    if claims.get("client_id") != client_id:
         logger.info("Rejected Cognito token issued to another app client")
         raise HTTPException(status_code=401, detail="유효하지 않은 토큰입니다.")
 
@@ -227,6 +235,7 @@ def _user_from_cognito(token: str) -> AuthUser:
     return AuthUser(
         sub=claims.get("sub") or "",
         token_issued_at=claims.get("iat"),
+        token_expires_at=int(claims["exp"]),
         username=claims.get("username") or claims.get("sub") or "",
         groups=groups,
         role="admin" if ADMIN_GROUP in groups else "user",
@@ -263,6 +272,7 @@ def _user_from_oidc(token: str) -> AuthUser:
     return AuthUser(
         sub=claims.get("sub") or "",
         token_issued_at=claims.get("iat"),
+        token_expires_at=int(claims["exp"]),
         username=claims.get("preferred_username") or email or claims.get("sub") or "",
         email=str(email),
         name=str(name),

@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.auth as auth  # noqa: E402
 import routes.artifacts as artifact_routes  # noqa: E402
+import routes.config as config_routes  # noqa: E402
 import routes.insights as insights_routes  # noqa: E402
 import routes.mcp as mcp_routes  # noqa: E402
 import routes.mcp_apps as mcp_apps_routes  # noqa: E402
@@ -57,6 +58,7 @@ class Route:
 
 
 ROUTES = [
+    Route("GET", "/api/config/browser-screenshots", False),
     # threads — every one only needs a session, writes included: this is chat.
     Route("GET", "/threads/t1", False),
     Route("GET", "/threads", False),
@@ -407,6 +409,7 @@ def app(monkeypatch):
     monkeypatch.setattr(insights_routes, "telemetry_service", None)
 
     application = FastAPI()
+    application.include_router(config_routes.router)
     application.include_router(thread_routes.router)
     application.include_router(mcp_apps_routes.router)
     application.include_router(mcp_routes.router)

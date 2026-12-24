@@ -51,10 +51,11 @@ from core.dependencies import (
 from agents.agentcore_client import AgentCoreClient
 from services.audit_service import audit
 from services.tool_approval_service import AlreadyDecided, NoSuchCall
-from models.attachment import Attachment, UnsupportedAttachment
+from models.attachment import MAX_BYTES, Attachment, UnsupportedAttachment
 from services.attachment_service import AttachmentNotFound, AttachmentsNotConfigured
 from services.browser_screenshot_service import (
     ScreenshotNotFound,
+    ScreenshotUnavailable,
     ScreenshotsNotConfigured,
 )
 from services.budget_service import BudgetExceeded
@@ -471,7 +472,7 @@ def upload_attachment(
     New chats allocate the thread before uploading the first attachment.
     """
     _owned(thread_id, user)
-    body = file.file.read()
+    body = file.file.read(MAX_BYTES + 1)
     try:
         return attachment_service.store(thread_id, file.filename or "file", body)
     except AttachmentsNotConfigured as exc:
@@ -531,22 +532,21 @@ def get_browser_screenshot(
 ):
     """The PNG a `browser_screenshot` tool call captured, by tool call id.
 
-    Addressed by tool call rather than by S3 key so that owning the thread is the
-    only thing the caller needs to prove — see browser_screenshot_service. The
-    key lives in the thread's own stored messages, which is also why this only
+    The service checks the stored tool call and the gateway's capture scope
+    against the owned thread. The key lives in its messages, which is why this only
     answers once the turn has been persisted: mid-stream the UI still has the
     Lambda's presigned URL and uses that.
     """
     thread = _owned(thread_id, user)
     try:
         body = browser_screenshot_service.fetch(
-            (thread.values or {}).get("messages") or [], tool_call_id
+            (thread.values or {}).get("messages") or [], tool_call_id, AgentCoreClient._session_id(thread_id)
         )
-    except ScreenshotsNotConfigured as exc:
+    except (ScreenshotsNotConfigured, ScreenshotUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ScreenshotNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
     # No Content-Disposition: this is rendered inline in a chat bubble, never
     # downloaded, and the filename is a millisecond timestamp nobody wants.
-    return Response(content=body, media_type="image/png")
+    return Response(content=body, media_type="image/png", headers={"Cache-Control": "private, no-store"})

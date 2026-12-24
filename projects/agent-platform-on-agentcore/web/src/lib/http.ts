@@ -20,7 +20,7 @@
  * handling is unaffected.
  */
 
-import { authHeaders, refreshSession } from "@/lib/auth";
+import { authHeaders, loadTokens, refreshSession } from "@/lib/auth";
 
 /** A request that never reached the server, as opposed to one it rejected. */
 export class NetworkError extends Error {
@@ -53,24 +53,38 @@ export async function authedFetch(
   /** Set for FormData bodies, where the browser must supply the boundary. */
   omitContentType = false
 ): Promise<Response> {
-  const buildHeaders = (): HeadersInit => ({
-    ...(omitContentType ? {} : { "Content-Type": "application/json" }),
-    ...authHeaders(),
-    ...(options.headers || {}),
-  });
+  let tokens = loadTokens();
+  const baseHeaders = new Headers(options.headers);
+  const attempt = () => {
+    const headers = new Headers(baseHeaders);
+    if (!omitContentType && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (!headers.has("Authorization")) {
+      const bearer = authHeaders(tokens).Authorization;
+      if (bearer) headers.set("Authorization", bearer);
+    }
+    return fetch(url, { ...options, headers });
+  };
 
-  const attempt = () => fetch(url, { ...options, headers: buildHeaders() });
-
+  // A lost response can follow a successful write. Only read requests are
+  // safe to repeat after a transport failure.
+  const method = (options.method ?? "GET").toUpperCase();
+  const retries = ["GET", "HEAD", "OPTIONS"].includes(method) ? NETWORK_RETRIES : 0;
   let lastError: unknown;
-  for (let i = 0; i <= NETWORK_RETRIES; i++) {
+  let triedRefresh = false;
+  for (let i = 0; i <= retries; i++) {
+    if (i > 0 && loadTokens()?.sessionId !== tokens?.sessionId) throw new NetworkError(lastError);
     try {
       const response = await attempt();
 
       // 401 means the token was rejected. Refresh once and replay: a second 401
       // after a fresh token is a real auth failure, not a stale one.
-      if (response.status === 401 && i === 0) {
-        const refreshed = await refreshSession();
-        if (refreshed) return await attempt();
+      if (response.status === 401 && tokens && !triedRefresh && !baseHeaders.has("Authorization") && !options.signal?.aborted) {
+        triedRefresh = true;
+        const refreshed = await refreshSession(tokens);
+        if (refreshed && loadTokens()?.sessionId === refreshed.sessionId) {
+          tokens = refreshed;
+          return await attempt();
+        }
       }
 
       return response;
@@ -83,7 +97,7 @@ export async function authedFetch(
       // wants its AbortError back to tell the two apart.
       if (options.signal?.aborted) throw err;
       lastError = err;
-      if (i < NETWORK_RETRIES) await sleep(RETRY_DELAY_MS * (i + 1));
+      if (i < retries) await sleep(RETRY_DELAY_MS * (i + 1));
     }
   }
 

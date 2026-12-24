@@ -218,7 +218,8 @@ variable "browser_screenshot_bucket" {
     it on `up` (it is named "<project>-builtin-tools-<account>"). Setting it lets the
     chat re-render a browser screenshot after the Lambda's presigned URL has expired;
     empty leaves that route reporting 503 and the image simply stops loading after an
-    hour.
+    hour. A stack with more than one such gateway (one per `--project`) lists every
+    bucket, comma-separated.
   EOT
   type        = string
   default     = ""

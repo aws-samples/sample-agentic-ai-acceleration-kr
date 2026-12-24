@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import time
+import uuid
 
 import boto3
 from botocore.exceptions import ClientError
@@ -441,7 +442,11 @@ def _browser_screenshot(args):
             "error": "No screenshot bucket configured; set SCREENSHOT_BUCKET.",
         }
 
-    key = f"screenshots/{_session_name(label)}/{int(time.time() * 1000)}.png"
+    scope = args.get("__capture_scope")
+    if REQUIRE_TRUSTED_SESSION and isinstance(scope, str) and re.fullmatch(r"[0-9a-f]{64}", scope):
+        key = f"screenshots/by-session/{scope}/{uuid.uuid4().hex}.png"
+    else:
+        key = f"screenshots/{_session_name(label)}/{uuid.uuid4().hex}.png"
     s3 = _client("s3")
     s3.put_object(
         Bucket=SCREENSHOT_BUCKET, Key=key, Body=data, ContentType="image/png"
@@ -559,10 +564,9 @@ def lambda_handler(event, context):
     tool_name = raw_name.split("___")[-1] if raw_name else ""
     # The trusted label is logged so a session can be traced back to its caller.
     logger.info(
-        "tool=%s session=%s event=%s",
+        "tool=%s session=%s",
         tool_name,
         (event or {}).get("__session") if isinstance(event, dict) else None,
-        json.dumps(event, default=str)[:500],
     )
 
     handler = TOOLS.get(tool_name)

@@ -664,7 +664,7 @@ data "aws_iam_policy_document" "task" {
       sid       = "BrowserScreenshotsRead"
       effect    = "Allow"
       actions   = ["s3:GetObject"]
-      resources = ["${var.browser_screenshot_bucket_arn}/screenshots/*"]
+      resources = [for arn in split(",", var.browser_screenshot_bucket_arn) : "${arn}/screenshots/*"]
       # The bucket is named in tfvars, not created here; only ours under that name.
       condition {
         test     = "StringEquals"

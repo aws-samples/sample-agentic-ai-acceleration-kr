@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from shlex import quote
 
 from installer.core import probe
 from installer.core.env import Env, resolve_project, resolve_region
@@ -85,7 +86,7 @@ def _bootstrap_command(env: Env) -> Command:
     "Inconsistent dependency lock file … run: terraform init" — the first thing a
     new user saw on a real run. init is idempotent, so it runs every time.
     """
-    chdir = f"-chdir={env.tf_dir.parents[1] / 'bootstrap'}"
+    chdir = quote(f"-chdir={env.tf_dir.parents[1] / 'bootstrap'}")
     # tfvars is what terraform reads, so the state backend must be named from
     # the same value the resources are.
     project = resolve_project(env)[0]
@@ -93,7 +94,7 @@ def _bootstrap_command(env: Env) -> Command:
         argv=(
             "sh", "-c",
             f"terraform {chdir} init -input=false && "
-            f"terraform {chdir} apply -auto-approve -var project={project}",
+            f"terraform {chdir} apply -auto-approve -var {quote('project=' + project)}",
         )
     )
 
@@ -248,8 +249,8 @@ def operations(env: Env) -> tuple[Operation, ...]:
                 argv=(
                     "sh", "-c",
                     " && ".join(
-                        f"aws ecs update-service --cluster {project}-cluster "
-                        f"--service {service} --force-new-deployment --region {region}"
+                        f"aws ecs update-service --cluster {quote(project + '-cluster')} "
+                        f"--service {service} --force-new-deployment --region {quote(region)}"
                         for service in ("server", "web")
                     ),
                 )
@@ -315,8 +316,8 @@ def build_commands(env: Env, step_id: str, values: dict) -> tuple[Command, ...]:
 
     login = Command(
         argv=("sh", "-c",
-              f"aws ecr get-login-password --region {region} | "
-              f"docker login --username AWS --password-stdin {registry}")
+              f"aws ecr get-login-password --region {quote(region)} | "
+              f"docker login --username AWS --password-stdin {quote(registry)}")
     )
     out: list[Command] = [login]
     for component in ("server", "web"):

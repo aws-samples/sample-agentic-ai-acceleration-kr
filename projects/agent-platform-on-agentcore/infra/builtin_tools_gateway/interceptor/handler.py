@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import time
+from urllib.parse import unquote
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -121,25 +122,26 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:DIGEST_CHARS]
 
 
-def _scope(headers, gated=False):
-    """Return a collision-free label fragment for the caller's scope header.
-
-    Truncation alone is unsafe: an AgentCore runtime session id is derived from a
-    thread id and padded to at least 33 characters, so two threads sharing a prefix
-    would truncate to the same fragment and land in one sandbox. The digest is taken
-    over the full value, so distinct scopes stay distinct.
-    """
+def _session_scope(headers, gated=False):
+    """Resolve the conversation scope supplied by the runtime or harness."""
     if gated:
         # Use the same session the gate checked, including harness baggage.
         import gate_core
 
         value = gate_core.session_of(headers)
         if value:
-            return f"{_sanitize(value, SCOPE_CHARS)}-{_digest(value)}"
+            return value
     for name in SCOPE_HEADERS:
         for key, value in (headers or {}).items():
-            if key.lower() == name and value:
-                return f"{_sanitize(value, SCOPE_CHARS)}-{_digest(value)}"
+            if key.lower() == name and isinstance(value, str) and value.strip():
+                return value.strip()
+    # Harnesses send their session in W3C baggage even without the identity gate.
+    for key, value in (headers or {}).items():
+        if key.lower() == "baggage" and isinstance(value, str):
+            for member in value.split(","):
+                name, separator, raw = member.partition(";")[0].partition("=")
+                if separator and name.strip() == "session.id":
+                    return unquote(raw.strip())
     return ""
 
 
@@ -257,14 +259,13 @@ def lambda_handler(event, context):
         return passthrough
 
     params = body.get("params") or {}
-    arguments = params.get("arguments")
-    if not isinstance(arguments, dict):
-        return passthrough
-
     # A stateless tool has no session to bind, so leave its arguments alone.
     tool = params.get("name") or ""
     if tool.split(TOOL_SEPARATOR, 1)[0] != BRIDGE_TARGET:
         return passthrough
+    arguments = params.setdefault("arguments", {})
+    if not isinstance(arguments, dict):
+        return _deny(body, "Tool arguments must be an object.")
 
     fragment, description = _identity(gateway_request)
     if not fragment:
@@ -277,13 +278,16 @@ def lambda_handler(event, context):
         fragment = "anonymous"
         description = "anonymous (REQUIRE_IDENTITY=false)"
 
-    scope = _scope(gateway_request.get("headers"), gated=bool(_gate_settings()))
+    session = _session_scope(gateway_request.get("headers"), gated=bool(_gate_settings()))
+    scope = f"{_sanitize(session, SCOPE_CHARS)}-{_digest(session)}" if session else ""
     label = f"{fragment}-{scope}" if scope else fragment
 
     # Overwrite, never merge: a model-supplied session label must not survive, and
     # `session` is removed so a stale schema cannot reintroduce it.
     arguments.pop("session", None)
     arguments["__session"] = label[:MAX_LABEL_CHARS]
+    if tool == f"{BRIDGE_TARGET}{TOOL_SEPARATOR}browser_screenshot":
+        arguments["__capture_scope"] = hashlib.sha256(session.encode()).hexdigest() if session else ""
 
     logger.info(
         "tool=%s identity=%s scope=%s label=%s",

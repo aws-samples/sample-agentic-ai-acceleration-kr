@@ -54,7 +54,7 @@ server/
 │   ├── mcp_apps_service.py
 │   ├── usage_service.py, collector_service.py, pricing_service.py, rate_card_service.py,
 │   │   billing_service.py, telemetry_service.py, trace_service.py, observability_service.py,
-│   │   evaluation_service.py        # Insights 대시보드: 사용량 원장, 가격, Cost Explorer, CloudWatch
+│   │   evaluation_service.py        # 에이전트 현황: 사용량 원장, 가격, Cost Explorer, CloudWatch
 │   ├── directory_service.py       # Cognito sub → email
 │   ├── layout_service.py, nav_service.py   # 대시보드 레이아웃, 사용자 메뉴 노출 설정
 │
@@ -108,7 +108,7 @@ server/
   `pass_key`, Harness 에는 `baggage` 의 `platform.pass` 로 넘깁니다. Runtime은 같은 세션의 MCP 연결을
   재사용하므로 세션 키를 유지하고, Harness는 턴마다 새 키를 받습니다.
 - 턴 동안 `_PassWatch` 가 20초마다 원래 로그인 토큰의 발급 시각으로 차단 여부를 확인하고
-  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 정책을 읽지 못하면 60초 만료 시각을 연장하지 않습니다.
+  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 통행증 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
   사용자가 차단되면 통행증을 지우고
   `run_broker.cancel` 로 턴을 끝냅니다. 턴이 끝나면(정상·오류·취소) `revoke()` 합니다.
 - 쓸 수 있는 게이트웨이는 플랫폼 게이트웨이 + 에이전트에 연결된 게이트웨이이고, KB
@@ -120,7 +120,7 @@ server/
 - 서버가 직접 부르는 호출(MCP Apps 버튼, MCP 서버 점검)은 `server_call(user, gateway_id)` 가
   `srv-` 세션의 일회성 통행증을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
 - 검문이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
-  사용량 원장에 `kind="identity"` 로 남기고 Insights 정책 패널이 사유와 함께 보여 줍니다.
+  사용량 원장에 `kind="identity"` 로 남기고 에이전트 현황의 정책 패널이 사유와 함께 보여 줍니다.
 
 Harness 의 실행 전 확인 훅은 microVM 의 실행 역할로 호출되므로, 훅이 쓴 질문은 서버가
 스트림에서 같은 `toolUseId` 를 본 뒤에야(`verify`) 사용자에게 보이고 답할 수 있습니다.

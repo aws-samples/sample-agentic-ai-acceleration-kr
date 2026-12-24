@@ -19,6 +19,13 @@ import { authedFetch } from "@/lib/http";
 // Each lib module declares its own API_BASE — see attachments.ts:12.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
+export async function getScreenshotSettings(): Promise<{ tools: string[]; buckets: string[] }> {
+  const response = await authedFetch(`${API_BASE}/api/config/browser-screenshots`);
+  if (response.status === 404) return { tools: ["builtin-tools___browser_screenshot"], buckets: [] };
+  if (!response.ok) throw new Error("스크린샷 설정을 불러오지 못했습니다.");
+  return response.json();
+}
+
 /**
  * Where to re-fetch the PNG one tool call captured.
  *

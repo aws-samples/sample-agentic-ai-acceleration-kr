@@ -340,10 +340,11 @@ module "iam" {
   kb_service_role_arn         = module.knowledge_roles.kb_service_role_arn
   kb_gateway_role_arn         = module.knowledge_roles.kb_gateway_role_arn
   knowledge_source_bucket_arn = module.s3_knowledge.source_bucket_arn
-  browser_screenshot_bucket_arn = (
-    var.browser_screenshot_bucket != "" ?
-    "arn:aws:s3:::${var.browser_screenshot_bucket}" : ""
-  )
+  # Comma-separated when the stack runs more than one built-in-tools gateway.
+  browser_screenshot_bucket_arn = join(",", [
+    for name in split(",", var.browser_screenshot_bucket) :
+    "arn:aws:s3:::${trimspace(name)}" if trimspace(name) != ""
+  ])
   grounding_guardrail_arn  = module.bedrock_guardrail.grounding_guardrail_arn
   usage_table_arn          = module.dynamodb.usage_table_arn
   prefs_table_arn          = module.dynamodb.prefs_table_arn

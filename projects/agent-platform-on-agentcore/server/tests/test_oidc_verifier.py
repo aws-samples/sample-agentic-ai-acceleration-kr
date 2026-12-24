@@ -195,6 +195,44 @@ def test_verify_any_rejects_unknown_issuer(signing):
         ov.verify_any(_token(private_key), [provider])
 
 
+def test_oidc_uses_client_id_as_the_default_audience(signing, monkeypatch):
+    private_key, jwk_client = signing
+    provider = OIDCProvider(id="app", label="App", issuer_url=ISSUER, client_id=AUDIENCE)
+    ov.reset_verifier_cache()
+    try:
+        monkeypatch.setattr(ov._verifier_for(provider), "_jwks_client", jwk_client)
+        assert ov.verify_any(_token(private_key), [provider])[1] is provider
+        with pytest.raises(ov.OIDCVerifyError):
+            ov.verify_any(_token(private_key, aud="another-app"), [provider])
+    finally:
+        ov.reset_verifier_cache()
+
+
+def test_oidc_requires_an_expected_audience():
+    with pytest.raises(ov.OIDCConfigError):
+        ov.OIDCVerifier(issuer_url=ISSUER, audience="")
+
+
+def test_two_clients_of_one_issuer_use_their_own_verifiers(signing, monkeypatch):
+    pk, keys = signing
+    providers = [OIDCProvider(id=client, label=client, issuer_url=ISSUER, client_id=client)
+                 for client in ("console", "staff")]
+    ov.reset_verifier_cache()
+    try:
+        for provider in providers:
+            monkeypatch.setattr(ov._verifier_for(provider), "_jwks_client", keys)
+        for provider in reversed(providers):
+            assert ov.verify_any(_token(pk, aud=provider.client_id), providers)[1] is provider
+        multi = [p.client_id for p in providers]
+        assert ov.verify_any(_token(pk, aud=multi, azp="staff"), providers)[1] is providers[1]
+        with pytest.raises(ov.OIDCVerifyError):
+            ov.verify_any(_token(pk, aud=multi), providers)
+        with pytest.raises(ov.OIDCVerifyError):
+            ov.verify_any(_token(pk, aud="console", azp="staff"), providers[:1])
+    finally:
+        ov.reset_verifier_cache()
+
+
 def test_unverified_issuer_rejects_garbage():
     with pytest.raises(ov.OIDCVerifyError):
         ov.unverified_issuer("not.a.jwt.at.all")

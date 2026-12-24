@@ -30,15 +30,38 @@ class PassRepository(DynamoDBRepository):
         self.dynamodb = boto3.resource("dynamodb", region_name=region_name, config=_BOTO_CONFIG)
         self.table = self.dynamodb.Table(table_name)
 
-    def session_key(self, session_id: str, candidate: str, expires_at: int) -> str:
-        row = self.table.update_item(
-            Key={"pk": f"KEY#{session_id}", "sk": "KEY"},
-            UpdateExpression="SET #k = if_not_exists(#k, :k), expires_at = :e",
-            ExpressionAttributeNames={"#k": "key"},
-            ExpressionAttributeValues={":k": candidate, ":e": expires_at},
-            ReturnValues="ALL_NEW",
-        )
-        return row["Attributes"]["key"]
+    def session_key(self, session_id: str, candidate: str, now: int, expires_at: int) -> str:
+        pk = {"pk": f"KEY#{session_id}", "sk": "KEY"}
+
+        def keep_or_create() -> str:
+            row = self.table.update_item(
+                Key=pk,
+                UpdateExpression="SET #k = if_not_exists(#k, :k), expires_at = :e",
+                ConditionExpression="attribute_not_exists(pk) OR expires_at > :now",
+                ExpressionAttributeNames={"#k": "key"},
+                ExpressionAttributeValues={":k": candidate, ":e": expires_at, ":now": now},
+                ReturnValues="ALL_NEW",
+            )
+            return row["Attributes"]["key"]
+
+        try:
+            return keep_or_create()
+        except ClientError as exc:
+            if not _unmet(exc):
+                raise
+        # DynamoDB may still hold an expired key. Replace it atomically.
+        try:
+            self.table.put_item(
+                Item={**pk, "key": candidate, "expires_at": expires_at},
+                ConditionExpression="attribute_not_exists(expires_at) OR expires_at <= :now",
+                ExpressionAttributeValues={":now": now},
+            )
+            return candidate
+        except ClientError as exc:
+            if not _unmet(exc):
+                raise
+        # Another request rotated the row first.
+        return keep_or_create()
 
     def issue_if_idle(self, item: Dict[str, Any]) -> bool:
         try:
@@ -68,15 +91,15 @@ class PassRepository(DynamoDBRepository):
                 return False
             raise
 
-    def renew_if(self, session_id: str, turn_id: str, expires_at: int,
+    def renew_if(self, session_id: str, turn_id: str, now: int, expires_at: int,
                  gateways: list, denied_tools: list, tool_grants: dict) -> bool:
         """A renewal can update only its existing pass, even after cancellation."""
         try:
             self.table.update_item(
                 Key={"pk": f"PASS#{session_id}", "sk": "PASS"},
                 UpdateExpression="SET expires_at = :e, gateways = :g, denied_tools = :d, tool_grants = :a",
-                ConditionExpression="turn_id = :t",
-                ExpressionAttributeValues={":t": turn_id, ":e": expires_at,
+                ConditionExpression="turn_id = :t AND expires_at > :now",
+                ExpressionAttributeValues={":t": turn_id, ":now": now, ":e": expires_at,
                                            ":g": gateways, ":d": denied_tools, ":a": tool_grants},
             )
             return True

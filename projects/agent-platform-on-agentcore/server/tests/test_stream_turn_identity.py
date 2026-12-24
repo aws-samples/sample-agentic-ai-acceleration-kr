@@ -1,7 +1,7 @@
 """The stream hands the ledger what it needs to write one exact turn event.
 
-`turn_id` is `{thread_id}:{human message id}` — the same request flushing twice
-must present the same id so the ledger counts it once. The model is resolved
+Each execution has its own server-issued turn ID. The same execution flushing
+twice must present the same ID so the ledger counts it once. The model is resolved
 *before* the turn runs, from the ARN the request names, so the event is priced
 against what the agent actually ran. `model_calls` counts metadata events.
 """
@@ -139,7 +139,7 @@ def test_flush_passes_turn_identity_and_model():
 
     assert usage.calls, "the turn was never recorded"
     first = usage.calls[0]
-    assert first["turn_id"] == "t-1:h-42"
+    assert first["turn_id"]
     assert first["thread_id"] == "t-1"
     assert first["model_id"] == "global.anthropic.claude-sonnet-5"
     assert first["started_at"] and first["ended_at"]
@@ -147,7 +147,10 @@ def test_flush_passes_turn_identity_and_model():
     assert first["input_tokens"] == 30 and first["output_tokens"] == 5
     assert usage.resolved_for == [(None, RUNTIME_ARN)]
     # Every flush of this request carries the same turn id.
-    assert {call["turn_id"] for call in usage.calls} == {"t-1:h-42"}
+    assert {call["turn_id"] for call in usage.calls} == {first["turn_id"]}
+    usage.calls.clear()
+    run(service, {"agent_runtime_arn": RUNTIME_ARN, "registry_record_id": "rec-1"})
+    assert usage.calls and all(call["turn_id"] != first["turn_id"] for call in usage.calls)
 
 
 def test_a_thread_model_override_is_what_the_turn_is_priced_at(monkeypatch):

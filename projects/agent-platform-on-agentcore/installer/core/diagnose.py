@@ -31,6 +31,11 @@ _RULES: tuple[tuple[tuple[str, ...], object], ...] = (
     ),
     (("Error acquiring the state lock",), _state_lock),
     (
+        ("does not match configured version constraint",),
+        "기존 provider 잠금 버전이 현재 스택의 요구 버전과 다릅니다. "
+        "스택 디렉터리에서 기존 backend 설정으로 `terraform init -upgrade`를 실행하십시오.",
+    ),
+    (
         ("Inconsistent dependency lock file", "Backend initialization required",
          "Module not installed", "please run \"terraform init\""),
         "이 디렉터리에서 `terraform init` 이 먼저 필요합니다. 대시보드의 "

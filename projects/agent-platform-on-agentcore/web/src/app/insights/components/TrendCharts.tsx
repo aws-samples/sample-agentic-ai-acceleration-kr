@@ -44,9 +44,8 @@ import {
  * practice any window with measured turns, since caching is on — so the grid is
  * either two plots (turns, tokens) or four, never an odd three with an empty cell.
  *
- * Returns one band, not a `PlotStack`: this renders both as a widget of its own and
- * inside the leaderboard drill-down's stack, and a stack nested in a stack would
- * apply the card-padding cancellation twice.
+ * Returns one grid so the overview widget and the individual agent view can
+ * each supply the layout around it.
  */
 export function TrendCharts({
   daily,

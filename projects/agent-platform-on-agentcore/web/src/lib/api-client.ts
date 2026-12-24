@@ -258,6 +258,7 @@ export class ApiClient {
       success: boolean;
       access_token?: string;
       id_token?: string;
+      refresh_token?: string;
       expires_in?: number;
       error?: string;
     }>("/api/auth/refresh", {
