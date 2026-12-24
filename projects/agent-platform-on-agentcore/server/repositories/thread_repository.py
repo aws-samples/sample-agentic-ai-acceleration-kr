@@ -199,6 +199,8 @@ class ThreadRepository(DynamoDBRepository):
                 item[key] = value
         if thread.agent_target:
             item["agent_target"] = {k: v for k, v in thread.agent_target.items() if v}
+        if thread.queued_turns:
+            item["queued_turns"] = json.dumps(thread.queued_turns, ensure_ascii=False)
         total = _item_bytes(item)
         if total <= ITEM_MAX_BYTES:
             return item
@@ -297,6 +299,7 @@ class ThreadRepository(DynamoDBRepository):
             agent_name=item.get("agent_name", ""),
             basic_chat_model_id=item.get("basic_chat_model_id") or None,
             agent_target=item.get("agent_target") or None,
+            queued_turns=json.loads(item.get("queued_turns", "[]")),
         )
         thread._revision = int(item.get("revision", 0))
         thread._snapshot = item.get("snapshot")

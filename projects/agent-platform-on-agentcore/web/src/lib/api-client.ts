@@ -3,6 +3,7 @@
  * Replaces LangGraph SDK Client
  */
 
+import type { QueuedTurn } from "./api-types";
 import { authedFetch } from "@/lib/http";
 
 /**
@@ -196,6 +197,22 @@ export class ApiClient {
     return this.request<{ cancelled: boolean }>(`/threads/${threadId}/runs/cancel`, {
       method: "POST",
     });
+  }
+
+  /** Send a request while a turn is running; the server runs it afterwards. */
+  async queueTurn(threadId: string, message: { id: string; content: unknown }, config: Record<string, any>) {
+    return this.request<{ queued_turns: QueuedTurn[]; started: boolean }>(
+      `/threads/${threadId}/queued-turns`,
+      { method: "POST", body: JSON.stringify({ message, config }) }
+    );
+  }
+
+  /** Take a waiting request back. */
+  async dropQueuedTurn(threadId: string, messageId: string) {
+    return this.request<{ queued_turns: QueuedTurn[] }>(
+      `/threads/${threadId}/queued-turns/${encodeURIComponent(messageId)}`,
+      { method: "DELETE" }
+    );
   }
 
   /**

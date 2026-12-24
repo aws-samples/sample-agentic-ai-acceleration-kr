@@ -234,16 +234,16 @@ def created_with(**kwargs) -> dict:
     return control.create_params
 
 
-def test_create_defaults_are_unchanged():
+def test_create_defaults():
     params = created_with()
-    assert params["truncation"] == {"strategy": "sliding_window"}
+    assert params["truncation"] == {"strategy": "summarization"}
     assert params["memory"]["managedMemoryConfiguration"]["eventExpiryDuration"] == 365
 
 
 def test_create_honours_truncation_and_memory_expiry():
     params = created_with(
-        truncation=TruncationSettings(strategy="summarization"),
+        truncation=TruncationSettings(strategy="none"),
         memory_event_expiry_days=30,
     )
-    assert params["truncation"] == {"strategy": "summarization"}
+    assert params["truncation"] == {"strategy": "none"}
     assert params["memory"]["managedMemoryConfiguration"]["eventExpiryDuration"] == 30

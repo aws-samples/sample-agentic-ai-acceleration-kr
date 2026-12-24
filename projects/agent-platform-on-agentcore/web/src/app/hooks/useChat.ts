@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { getCapabilities } from "@/lib/capabilities";
 import { useStream } from "@/hooks/useStream";
-import type { Message, Checkpoint } from "@/lib/api-types";
+import type { Message, Checkpoint, QueuedTurn } from "@/lib/api-types";
 import { listThreadArtifacts, type ArtifactEvent } from "@/lib/artifacts";
 import { v4 as uuidv4 } from "uuid";
 import type { TodoItem } from "@/app/types/types";
@@ -210,8 +210,17 @@ export function useChat({
     appModelContextRef.current = context;
   }, []);
 
-  const sendMessage = useCallback(
-    (content: string, attachments?: AttachmentRef[]) => {
+  const turnConfig = useCallback(
+    (): Record<string, unknown> =>
+      applyOverrides(
+        applyAgentConfig({ recursion_limit: 100 }, agentConfig),
+        overridesSupported ? overrides : null
+      ),
+    [agentConfig, overrides, overridesSupported]
+  );
+
+  const humanMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]): Message => {
       // With attachments the content becomes a block array: the text plus one
       // small reference per file. No bytes — the server resolves each reference
       // from S3 when it builds the runtime payload, so re-sending the whole
@@ -221,12 +230,17 @@ export function useChat({
           ? [{ type: "text", text: content }, ...attachments]
           : content;
 
-      const newMessage: Message = {
+      return {
         id: uuidv4(),
         type: "human",
         content: messageContent as Message["content"],
       };
+    },
+    []
+  );
 
+  const send = useCallback(
+    (newMessage: Message) => {
       // Always send the full conversation. The agent side is stateless as far as
       // history goes — harness memory is disabled for composed agents — so the
       // request has to carry the context itself.
@@ -237,10 +251,7 @@ export function useChat({
         stream.addMessage(newMessage);
       }
 
-      const config: Record<string, unknown> = applyOverrides(
-        applyAgentConfig({ recursion_limit: 100 }, agentConfig),
-        overridesSupported ? overrides : null
-      );
+      const config = turnConfig();
       if (appModelContextRef.current) {
         config.app_model_context = appModelContextRef.current;
         appModelContextRef.current = null;
@@ -250,8 +261,24 @@ export function useChat({
       // Update thread list immediately when sending a message
       onHistoryRevalidate?.();
     },
-    [stream, onHistoryRevalidate, agentConfig, overrides, overridesSupported]
+    [stream, onHistoryRevalidate, turnConfig]
   );
+
+  const sendMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]) => send(humanMessage(content, attachments)),
+    [send, humanMessage]
+  );
+
+  /** Send while a turn is running: the server runs it next. Rejects if refused. */
+  const { queueTurn } = stream;
+  const queueMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]) =>
+      queueTurn(humanMessage(content, attachments), turnConfig()),
+    [queueTurn, humanMessage, turnConfig]
+  );
+
+  /** Go on with a request that a Stop or a failure held back. */
+  const sendQueued = useCallback((turn: QueuedTurn) => send(turn.message), [send]);
 
   const runSingleStep = useCallback(
     (
@@ -367,6 +394,10 @@ export function useChat({
     interrupt: stream.interrupt,
     getMessagesMetadata: stream.getMessagesMetadata || (() => ({})),
     sendMessage,
+    queued: stream.queued,
+    queueMessage,
+    sendQueued,
+    dropQueued: stream.dropQueued,
     setAppModelContext,
     runSingleStep,
     continueStream,

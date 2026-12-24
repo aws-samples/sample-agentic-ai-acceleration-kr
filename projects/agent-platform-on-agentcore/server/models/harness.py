@@ -351,7 +351,10 @@ AWS_SKILL_CATEGORIES = [
 
 class TruncationSettings(BaseModel):
     """Flattened `truncation` block: one strategy, one optional window size."""
-    strategy: str = "sliding_window"
+    # A summary keeps the early decisions of a long build or investigation; a
+    # window drops them, and past its size shifts the prompt prefix every turn,
+    # which the prompt cache cannot reuse. AWS's own default as well.
+    strategy: str = "summarization"
     # sliding_window only. AWS's default is 150.
     messages_count: Optional[int] = None
 
@@ -424,7 +427,7 @@ class ComposeHarnessRequest(BaseModel):
     # HARNESS_MAX_TOKENS — Bedrock's own default is 4096, which ends a long reply
     # as a fatal error rather than a short one.
     max_tokens: Optional[int] = None
-    # Context assembly. Omitted, the service pins sliding_window (AWS's own
+    # Context assembly. Omitted, the service pins summarization (AWS's own
     # default, but named so it is not inherited silently).
     truncation: Optional[TruncationSettings] = None
     # How long AgentCore Memory keeps this harness's conversation events. Create

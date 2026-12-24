@@ -11,7 +11,7 @@ import React, {
   Fragment,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { Square, ArrowUp, Circle, Paperclip, LoaderCircle, CircleCheck, Clock, File } from "lucide-react";
+import { Square, ArrowUp, Circle, Paperclip, LoaderCircle, CircleCheck, Clock, File, ListPlus } from "lucide-react";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import { assignArtifactsToMessages } from "@/app/components/messageArtifacts.mjs";
 import type { TodoItem, ToolCall } from "@/app/types/types";
@@ -29,6 +29,8 @@ import { AgentSwitcher } from "@/app/components/AgentSwitcher";
 import { ThreadOverrides } from "@/app/components/ThreadOverrides";
 import { ToolAccessChip } from "@/app/components/ToolAccessChip";
 import { AttachmentBar } from "@/app/components/AttachmentBar";
+import { QueuedTurns } from "@/app/components/QueuedTurns";
+import { toast } from "sonner";
 import { AgentStatusLine } from "@/app/components/AgentStatusLine";
 import {
   ACCEPT_ATTRIBUTE,
@@ -262,6 +264,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       status,
       interrupt,
       sendMessage,
+      queued,
+      queueMessage,
+      sendQueued,
+      dropQueued,
       setAppModelContext,
       continueStream,
       stopStream,
@@ -299,7 +305,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     // readOnly blocks the send outright: the server would refuse this thread's
     // turn with a 409, so accepting the message would only lose it.
-    const submitDisabled = isLoading || !!readOnly;
+    // While a turn runs the request waits for it instead (handleSubmit).
+    const submitDisabled = !!readOnly;
 
     // A turn the server refused before it started (a daily cost limit, most
     // often) never ran and saved nothing. Put back what was sent — the text,
@@ -345,7 +352,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         const messageText = currentValue.trim();
         // An attachment alone is a valid message; the server synthesises prompt
         // text for it, because Bedrock rejects a document block without text.
-        if ((!messageText && readyRefs.length === 0) || isLoading) return;
+        if (!messageText && readyRefs.length === 0) return;
         if (uploading) return;
 
         // Set clearing flag to prevent onChange from restoring the value
@@ -363,6 +370,22 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           isClearingRef.current = false;
         }, 100);
 
+        if (isLoading) {
+          const waiting = attachments;
+          setAttachments([]);
+          appDraftPendingRef.current = false;
+          queueMessage(messageText, readyRefs.length > 0 ? readyRefs : undefined)
+            .then(() => waiting.forEach((item) => {
+              if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+            }))
+            .catch((error: Error) => {
+              toast.error(error.message);
+              if (messageText && !(textareaRef.current?.value ?? "")) setInput(messageText);
+              setAttachments((current) => (current.length === 0 ? waiting : current));
+            });
+          return;
+        }
+
         // The previous turn's copy is no longer wanted once another goes out.
         dropLastSent();
         lastSentRef.current = {
@@ -379,7 +402,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         setAttachments([]);
         appDraftPendingRef.current = false;
       },
-      [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]
+      [input, isLoading, sendMessage, queueMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]
     );
 
     const handleKeyDown = useCallback(
@@ -985,6 +1008,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 beneath is disabled, and an explanation that follows the thing it
                 disables reads as an unrelated footer. */}
             {banner && <div className="mb-2">{banner}</div>}
+            <QueuedTurns
+              items={queued}
+              held={!isLoading}
+              onSend={sendQueued}
+              onRemove={(id) => {
+                dropQueued(id).catch((error: Error) => toast.error(error.message));
+              }}
+            />
             <form
               onSubmit={handleSubmit}
               className={cn(
@@ -1022,7 +1053,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   readOnly
                     ? "이 대화는 이어갈 수 없습니다"
                     : isLoading
-                      ? "응답을 생성하는 중…"
+                      ? "응답을 생성하는 중… 다음 요청을 예약할 수 있습니다"
                       : "메시지를 입력하세요"
                 }
                 className="font-inherit field-sizing-content max-h-56 flex-1 resize-none border-0 bg-transparent px-5 pb-2 pt-4 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
@@ -1062,6 +1093,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   >
                     <Paperclip size={18} />
                   </Button>
+                  {isLoading && (input.trim() || readyRefs.length > 0) && (
+                    <Button size="sm" type="submit" disabled={submitDisabled || uploading}>
+                      <ListPlus size={15} />
+                      <span>예약</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     type={isLoading ? "button" : "submit"}
