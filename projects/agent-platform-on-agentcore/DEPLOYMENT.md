@@ -555,11 +555,72 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
 - **에이전트 현황의 팀·정책 메뉴.** 턴 원장에 팀이 기록되어 팀별 일별 비용·점유·1인당 턴·경고 대비를,
   정책 위젯이 ENFORCE 차단과 LOG_ONLY 판정을 팀별로 그립니다.
 
-`demo_tools = true` 는 워크숍용 모의 툴(`approve_expense`, `lookup_salary`)을 Gateway 에
+`demo_tools = true` 는 워크숍용 모의 툴(`approve_expense`, `lookup_salary`, `create_ticket`)을 Gateway 에
 싣습니다. 금액 한도가 있는 정책 예제를 보여 주기 위한 것이라 평소에는 꺼 둡니다.
 `demo_expense_teams = ["finance"]` 처럼 `/org` 에서 만든 팀 이름을 적으면 그 팀 역할만
 한도 아래 `approve_expense` 를 부를 수 있습니다. 켜고 끈 뒤 apply 하면 Gateway 타깃의 툴
 목록이 제자리에서 갱신됩니다.
+
+### 쓰기 툴과 팀 전용 표시
+
+어떤 툴이 쓰기인지, 플랫폼 역할이 못 부르는 팀 전용인지는 Terraform 이 아니라 admin 이 `/org` 의
+툴 목록에서 표시합니다(툴 이름은 코드에 적지 않습니다). 표시가 없는 툴은 읽기로 취급되어 지금과
+같은 규칙(팀 목록·공유)으로 열리므로, 업그레이드만으로는 동작이 바뀌지 않습니다. 권장 분류:
+
+| 툴 | 쓰기 | 팀 전용 |
+| --- | --- | --- |
+| `approve_expense` | ✓ | ✓ |
+| `lookup_salary` |  | ✓ |
+| `create_ticket` | ✓ |  |
+| `current_time`, `calculate`, `fetch_url`, artifact 툴 |  |  |
+
+artifact 툴은 본인 대화 안에만 영향을 주므로 읽기로 둡니다. `approve_expense` 는 금액 조건이 붙은
+조건부 툴이라 개인 권한의 대상이 아닙니다. `create_ticket` 은 아무것도 저장하지 않는 쓰기 모의
+툴이고, Terraform 도 코드도 쓰기로 표시하지 않습니다. 데모는 이렇게 보입니다.
+
+1. admin 이 `/org` 툴 목록에서 `create_ticket` 을 쓰기로 표시합니다.
+2. 일반 사용자의 채팅 "도구" 칩에서 `create_ticket` 이 "권한 필요"로 바뀌고, 사유와 기간으로 요청합니다.
+3. admin 이 `/org` 권한 요청에서 승인하면 칩이 "개인 권한 · N일 남음"이 되고, 회수하면 다시 "권한 필요"가 됩니다.
+
+새 배포에서 `demo_tools` 를 켰다면 설치 뒤 admin 이 조직 페이지(조직 → 도구)에서 `approve_expense`·`lookup_salary` 를
+팀 전용으로 표시합니다. 표시하기 전까지 이 두 모의 툴은 플랫폼 에이전트에 열려 있습니다. 예전에는 Terraform 이 이 forbid 를 만들었지만
+이제는 서버가 `<project>_platform_restricted` 로 씁니다. 서버 태스크에는 같은 Terraform 값에서
+`PLATFORM_ROLE_NAMES`, `REGISTRY_GATEWAY_TARGET`, `TOOL_GRANT_MAX_DAYS`(변수 `tool_grant_max_days`,
+기본 90)가 전달됩니다. 앞의 둘이 없으면 정책 엔진이 켜진 배포에서 개인 권한이 플랫폼 에이전트에서
+아무것도 열지 못하거나 registry 툴을 좁히지 못합니다.
+
+#### 기존 배포의 이관 (Terraform forbid 를 서버로)
+
+Terraform 의 `<project>_platform_team_only_forbid` 가 이미 있는 배포(bap)는 **apply 를 두 번** 나눠서,
+아래 순서대로 합니다. 이 순서는 두 커밋이 따로 남아 있어야 가능하므로 이 브랜치는 **squash 없이**
+(merge commit 또는 fast-forward) 병합합니다. 앞 커밋은
+`add the demo write tool, grant settings and the team-only migration`, forbid 를 지우는 뒤 커밋은
+`drop the Terraform team-only forbid now that the server writes it` 입니다(해시는 rebase 로 바뀌므로 제목으로 찾습니다).
+순서가 바뀌어 서버가 쓴 forbid 가 ACTIVE 가 되기 전에 Terraform forbid 를
+먼저 지우면 팀 전용 툴(`approve_expense`, `lookup_salary`)이 그 사이 플랫폼 역할에 열립니다.
+
+1. **첫 apply — 서버와 테이블.** `gateway_policies` 의 forbid 제거를 뺀 변경(teams 테이블 TTL, 서버 환경 변수, `create_ticket`)만
+   apply 하고 새 서버 이미지를 배포합니다. 이 상태에서 Terraform forbid 는 그대로입니다. `-target`
+   없이 하려면 앞 커밋(`add the demo write tool, grant settings and the team-only migration`)을 체크아웃합니다.
+2. 서버 태스크의 환경으로 이관 스크립트를 실행합니다. 이 스택의 서비스는 ECS Exec 이 꺼져
+   있으므로, 일시적으로 켜거나 서버와 같은 환경 변수·권한을 가진 곳(`server/.env`)에서 실행합니다.
+   서버 태스크 밖에서 돌릴 때는 태스크 정의의 `TEAMS_TABLE`, `POLICY_ENGINE_ID`, `MCP_GATEWAY_ARN`,
+   `TEAM_ROLE_BOUNDARY_ARN`, `PLATFORM_ROLE_NAMES` 값을 넣습니다. 기존 `server/.env` 에는
+   `PLATFORM_ROLE_NAMES` 가 없으니 추가합니다. 빠진 값이 있으면 스크립트는 그 이름을 한 줄로 알리고
+   아무것도 쓰지 않은 채 끝납니다.
+
+   ```bash
+   cd server && python -m scripts.migrate_team_only_tools --dry-run \
+     --tools <project>-platform-tools___approve_expense <project>-platform-tools___lookup_salary
+   # 출력이 맞으면 --dry-run 을 빼고 다시 실행
+   ```
+
+   두 툴이 팀 전용으로 표시되고(이미 쓰기 표시가 있으면 유지), 서버가 forbid 를 만듭니다.
+   종료 코드 0 은 정책이 요청한 툴을 모두 금지할 때뿐입니다.
+3. 스크립트가 종료 코드 0 으로 끝났는지 확인합니다. 스크립트는 `<project>_platform_restricted` 정책이 ACTIVE 가 될 때까지 기다리고(30초 안팎), 정책 엔진이 거절하면 아무것도 표시하지 않고 종료 코드 1 로 끝납니다.
+4. **둘째 apply — forbid 제거.** forbid 제거 커밋(`drop the Terraform team-only forbid now that the server writes it`)을
+   체크아웃해서 apply 합니다. `team_only_actions` 변수와 Terraform 의 forbid 정책이 사라집니다.
+5. 기본 에이전트로 일반 사용자가 `lookup_salary` 를 부르면 Cedar 로 막히는지 확인합니다.
 
 사용자를 팀에 넣는 가장 빠른 방법은 `/org` 사용자 탭(또는 Cognito 콘솔의 `team:<name>`
 그룹)이고, 아래 데모 사용자 스크립트는 `--teams finance,hr` 로 이미 만든 팀에 나눠 넣습니다.
@@ -630,6 +691,7 @@ aws logs start-query --region <region> \
 | `wrong_caller` | 통행증에 적힌 실행 역할이 아닌 역할로 옴 |
 | `gateway_not_allowed` | 이 사람·에이전트에 연결되지 않은 게이트웨이(예: 읽을 권한이 없는 KB) |
 | `tool_not_allowed` | 팀·공유 정책에서 허용하지 않은 툴 또는 이전 형식의 통행증 |
+| `grant_required` | 상태를 바꾸는(쓰기) 툴을 승인된 개인 권한이나 팀의 사유 기록 없이 호출 |
 | `error` | 검문 자체가 실패(`enforce` 에서만 거부) |
 
 **끄는 순서.** `off` 로 apply 하면 검문 Lambda 가 지워지므로, 그 전에 게이트웨이에서 먼저
@@ -640,6 +702,21 @@ aws logs start-query --region <region> \
 2. `./deploy.py up --identity-gate-mode off` 로 내장 툴 게이트웨이에서 뗍니다.
 3. `identity_gate_mode = "off"` 로 apply 합니다. Lambda 툴 게이트웨이는 이 apply 가 뗍니다.
 
+**쓰기 툴 권한 배포 확인.** 아래는 bap 에 올린 뒤 한 번씩 확인합니다. 개발 중에는 조직·채팅 화면을
+실제로 그려 보지 않았으므로 (d) 의 눈으로 보는 확인이 빠지면 안 됩니다.
+
+- (a) admin 이 아닌 계정의 토큰으로 `GET /api/tool-grants/access?record_id=<레코드>` 를 부릅니다.
+  볼 수 있는 에이전트는 200, 볼 수 없는 에이전트는 404 여야 합니다(존재 여부를 알리지 않음).
+- (b) `/org` 권한 요청 행의 대화 링크를 admin 이 따라가 요청이 나온 대화가 열리는지 봅니다.
+- (c) 콘솔에서 `<project>_platform_restricted` 를 고치거나 지워 드리프트 띠에 `platform_forbid` 가
+  뜨게 한 뒤 "다시 적용" 이 실제 정책 엔진에서 정책을 되돌리는지 봅니다.
+- (d) `/org`(툴 속성, 권한 요청, 사용자 시트, 팀 허용 툴의 사유)와 채팅("도구" 칩, 요청 버튼)을
+  눈으로 한 번 훑어 깨진 곳이 없는지 봅니다.
+- (e) `create_ticket` 을 쓰기로 표시하고 `log_only` 에서 기본 에이전트로 일반 사용자가 부르면
+  `grant_required` 로 기록되고, 승인 뒤에는 `allow`, 회수 뒤 20초 안에 다시 `grant_required` 입니다.
+
+거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, Insights
+의 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
 거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, 에이전트 현황의
 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
 [README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
