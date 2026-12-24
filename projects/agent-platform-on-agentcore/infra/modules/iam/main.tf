@@ -860,6 +860,25 @@ data "aws_iam_policy_document" "task_apps" {
     resources = [var.app_hosting_bucket_arn]
   }
 
+  # The picture on each app's card (services/app_thumbnailer.py): the uploaded
+  # page is opened in an AgentCore Browser session, never in the server, and
+  # photographed over the automation stream. The live-view stream (watching or
+  # taking over a session) is not granted; nothing here needs it. Stored next
+  # to the bundles under thumbs/, which AppBundlesBucket already covers.
+  statement {
+    sid    = "AppThumbnailBrowser"
+    effect = "Allow"
+    actions = [
+      "bedrock-agentcore:StartBrowserSession",
+      "bedrock-agentcore:StopBrowserSession",
+      "bedrock-agentcore:ConnectBrowserAutomationStream",
+    ]
+    resources = [
+      "arn:aws:bedrock-agentcore:${var.region}:aws:browser/aws.browser.v1",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:browser/aws.browser.v1",
+    ]
+  }
+
   # The records. The server calls GetItem, PutItem, DeleteItem and Scan, and never
   # Query or UpdateItem, so neither is granted. DescribeTable is for the startup check.
   statement {
@@ -889,4 +908,63 @@ resource "aws_iam_role_policy_attachment" "task_apps" {
   count      = var.enable_app_hosting ? 1 : 0
   role       = aws_iam_role.task.name
   policy_arn = aws_iam_policy.task_apps[0].arn
+}
+
+data "aws_iam_policy_document" "task_llm_endpoints" {
+  # LLM endpoints (services/llm_endpoint_service.py): an admin registers a
+  # LiteLLM proxy or LLM gateway with its API key, and the server stores the key
+  # as an AgentCore Identity API key credential provider named `<project>-llm-*`.
+  # AgentCore keeps the key in a Secrets Manager secret it creates with the
+  # caller's credentials, hence the secret actions on the same prefix. Listing
+  # cannot be scoped; the server filters by prefix and tags.
+  #
+  # A managed policy of its own: the role's inline policy is at IAM's
+  # 10,240-byte aggregate limit (PutRolePolicy LimitExceeded, bap 2026-12-12).
+  statement {
+    sid    = "LlmEndpointKeys"
+    effect = "Allow"
+    actions = [
+      "bedrock-agentcore:CreateApiKeyCredentialProvider",
+      "bedrock-agentcore:GetApiKeyCredentialProvider",
+      "bedrock-agentcore:UpdateApiKeyCredentialProvider",
+      "bedrock-agentcore:DeleteApiKeyCredentialProvider",
+      "bedrock-agentcore:CreateTokenVault",
+      "bedrock-agentcore:GetTokenVault",
+    ]
+    resources = [
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default",
+      "arn:aws:bedrock-agentcore:${var.region}:${data.aws_caller_identity.current.account_id}:token-vault/default/apikeycredentialprovider/${var.project}-llm-*",
+    ]
+  }
+
+  statement {
+    sid       = "LlmEndpointKeysList"
+    effect    = "Allow"
+    actions   = ["bedrock-agentcore:ListApiKeyCredentialProviders"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid    = "LlmEndpointKeySecrets"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:CreateSecret",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:UpdateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:TagResource",
+    ]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:bedrock-agentcore-identity!default/apikey/${var.project}-llm-*"]
+  }
+}
+
+resource "aws_iam_policy" "task_llm_endpoints" {
+  name   = "${var.project}-ecs-task-llm-endpoints-policy"
+  policy = data.aws_iam_policy_document.task_llm_endpoints.json
+}
+
+resource "aws_iam_role_policy_attachment" "task_llm_endpoints" {
+  role       = aws_iam_role.task.name
+  policy_arn = aws_iam_policy.task_llm_endpoints.arn
 }

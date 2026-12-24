@@ -58,6 +58,9 @@ class RecordingControl:
             }
         }
 
+    def list_tags_for_resource(self, resourceArn):
+        return {"tags": {}}
+
     def create_harness(self, **params):
         self.create_params = params
         return {

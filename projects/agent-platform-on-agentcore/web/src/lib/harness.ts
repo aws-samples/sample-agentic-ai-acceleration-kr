@@ -34,6 +34,33 @@ export interface MemorySettings {
   disabled: boolean;
 }
 
+/** Kind of model backend outside Bedrock: a LiteLLM model id, or an OpenAI-compatible API. */
+export type LlmEndpointProvider = "litellm" | "openai";
+
+/**
+ * A LiteLLM proxy or LLM gateway an admin registered. Its API key lives in
+ * AgentCore Identity; a harness names the endpoint, never the URL.
+ */
+export interface LlmEndpoint {
+  name: string;
+  provider: LlmEndpointProvider;
+  api_base: string;
+  api_format?: "chat_completions" | "responses" | null;
+  /** Suggested model ids; empty = typed by the composer. */
+  models: string[];
+  credential_provider_arn: string;
+  created_at?: string | null;
+}
+
+export interface CreateLlmEndpointBody {
+  name: string;
+  provider: LlmEndpointProvider;
+  api_base: string;
+  api_key: string;
+  api_format?: "chat_completions" | "responses";
+  models: string[];
+}
+
 export interface HarnessCatalog {
   mcp_servers: ComposableRecord[];
   skills: ComposableRecord[];
@@ -43,6 +70,7 @@ export interface HarnessCatalog {
   builtin_tools: string[];
   default_model_id: string;
   configured: boolean;
+  llm_endpoints?: LlmEndpoint[];
 }
 
 export interface HarnessSummary {
@@ -55,6 +83,10 @@ export interface HarnessSummary {
   created_at?: string | null;
   updated_at?: string | null;
   model_id?: string | null;
+  /** "bedrock", or the kind of LLM endpoint it calls. */
+  model_provider?: "bedrock" | LlmEndpointProvider | null;
+  /** The registered endpoint's name, when it calls one. */
+  model_endpoint?: string | null;
   tools?: Array<Record<string, unknown>> | null;
   skills?: Array<Record<string, unknown>> | null;
   // GetHarness-only detail for the edit form; absent on a listing row.
@@ -78,6 +110,8 @@ export interface ComposeHarnessBody {
   description?: string;
   system_prompt?: string;
   model_id?: string;
+  /** A registered LLM endpoint to call instead of Bedrock; omit for Bedrock. */
+  model_endpoint?: string;
   mcp_record_ids: string[];
   skill_record_ids: string[];
   // Uploaded skill bundles chosen by S3 prefix — the registry-off skill source.
@@ -181,6 +215,22 @@ export async function deleteHarness(
     `/api/harnesses/${encodeURIComponent(harnessId)}`,
     { method: "DELETE" }
   );
+}
+
+export async function listLlmEndpoints(): Promise<LlmEndpoint[]> {
+  const data = await request<{ endpoints: LlmEndpoint[] }>("/api/harnesses/llm-endpoints");
+  return data.endpoints;
+}
+
+export async function createLlmEndpoint(body: CreateLlmEndpointBody): Promise<LlmEndpoint> {
+  return request<LlmEndpoint>("/api/harnesses/llm-endpoints", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteLlmEndpoint(name: string): Promise<void> {
+  await request(`/api/harnesses/llm-endpoints/${encodeURIComponent(name)}`, { method: "DELETE" });
 }
 
 /** HarnessName is stricter than registry record names: no hyphens or dots. */

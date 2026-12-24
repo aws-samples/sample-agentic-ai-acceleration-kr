@@ -22,7 +22,15 @@ from agents.base import AgentClient
 from agents.formatters.event_formatter import EventFormatter
 from agents.harness_event_adapter import HarnessEventAdapter
 from agents.message_utils import MessageUtils
-from models.harness import harness_model_config, stored_model_override
+from models.harness import (
+    ENDPOINT_SAFE_BUILTINS,
+    MODEL_PROVIDER_BEDROCK,
+    allowed_tools_without_shell,
+    endpoint_until,
+    harness_model_config,
+    model_block_parts,
+    stored_model_override,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +42,49 @@ logger = logging.getLogger(__name__)
 _STORED_OVERRIDES: Dict[str, Tuple[float, Optional[Dict[str, Any]]]] = {}
 _STORED_OVERRIDE_SECONDS = 300.0
 
+# harness ARN -> (read at, the `allowedTools` to send, or None). Same lifetime
+# as _STORED_OVERRIDES; its own GetHarness (plus tags for a Bedrock harness). An endpoint harness must never run with a
+# built-in that reaches its API key (models/harness.ENDPOINT_SAFE_BUILTINS); the
+# server writes a safe list, and this catches a harness whose stored list is not
+# one: composed before that rule, or edited outside the server.
+_TOOL_OVERRIDES: Dict[str, Tuple[float, Optional[List[str]]]] = {}
+
+# harness ARN -> (read at, GetHarness's `harness`). One read feeds both checks
+# above, so a turn costs at most one GetHarness per harness per TTL.
+_HARNESS_READS: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
 # The read sits in front of the first model token, so it gives up quickly; a
-# miss costs nothing but the protection for that one turn.
+# miss fails closed on the tool list and skips the model-block protection for
+# that one turn.
 _CONTROL_CONFIG = Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 2})
+
+
+def endpoint_tools_override(
+    harness: Dict[str, Any], exact: bool = True, endpoint_until: float = 0.0
+) -> Optional[List[str]]:
+    """The `allowedTools` a turn has to send for this stored harness, or None
+    when none is needed.
+
+    `exact` says the stored definition is the version that will run (DEFAULT,
+    READY). When it is not, the running version is unknown and could be an
+    endpoint one, so the safe list goes regardless of the stored provider. A
+    Bedrock harness also gets it while `endpoint_until` (ENDPOINT_UNTIL_TAG) is
+    ahead: this thread's microVM may be one that held the key.
+    """
+    if (
+        exact
+        and model_block_parts(harness.get("model"))[0] == MODEL_PROVIDER_BEDROCK
+        and endpoint_until <= time.time()
+    ):
+        return None
+    stored = harness.get("allowedTools")
+    names = [t["name"] for t in harness.get("tools") or [] if t.get("name")]
+    try:
+        safe = allowed_tools_without_shell(stored, names)
+    except ValueError:
+        # Nothing safe is left; the least that still runs the turn.
+        safe = ["todo_write"]
+    return None if exact and stored == safe else safe
 
 
 class HarnessClient(AgentClient):
@@ -102,10 +150,7 @@ class HarnessClient(AgentClient):
                 self.control_client = self._new_control_client()
             if self.control_client is None:
                 return None
-            # GetHarness takes the id, the last path segment of the ARN.
-            harness = self.control_client.get_harness(
-                harnessId=harness_arn.rsplit("/", 1)[-1]
-            ).get("harness") or {}
+            harness = self._read_harness(harness_arn)
             # GetHarness reports the newest version, which DEFAULT serves only
             # once it is READY. Until then the stored block is not what runs.
             if harness.get("status") != "READY":
@@ -125,6 +170,60 @@ class HarnessClient(AgentClient):
             )
             return None
         _STORED_OVERRIDES[harness_arn] = (time.monotonic(), override)
+        return override
+
+    def _read_harness(self, harness_arn: str) -> Dict[str, Any]:
+        """GetHarness for this ARN, cached for _STORED_OVERRIDE_SECONDS. Raises."""
+        hit = _HARNESS_READS.get(harness_arn)
+        if hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
+            return hit[1]
+        # GetHarness takes the id, the last path segment of the ARN.
+        harness = self.control_client.get_harness(
+            harnessId=harness_arn.rsplit("/", 1)[-1]
+        ).get("harness") or {}
+        _HARNESS_READS[harness_arn] = (time.monotonic(), harness)
+        return harness
+
+    def _tools_override(self, harness_arn: str, qualifier: Optional[str]) -> Optional[List[str]]:
+        """endpoint_tools_override for this harness. Blocking; never raises.
+
+        Fails closed: when the definition or, for a Bedrock harness, its tags
+        cannot be read, the turn runs on the safe built-ins alone. Only a READY
+        read of DEFAULT describes what will run and is cached; a named qualifier
+        or a harness mid-update gets the safe list, read every turn.
+        """
+        default = not qualifier or qualifier == "DEFAULT"
+        hit = _TOOL_OVERRIDES.get(harness_arn) if default else None
+        if hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
+            return hit[1]
+        try:
+            if self.control_client is None:
+                self.control_client = self._new_control_client()
+            harness = self._read_harness(harness_arn)
+        except Exception as exc:
+            logger.warning(
+                "Could not read harness %s for its tool list; this turn runs on the "
+                "safe built-ins only: %s",
+                harness_arn,
+                exc,
+            )
+            return list(ENDPOINT_SAFE_BUILTINS)
+        exact = default and harness.get("status") == "READY"
+        until = 0.0
+        if exact and model_block_parts(harness.get("model"))[0] == MODEL_PROVIDER_BEDROCK:
+            try:
+                tags = self.control_client.list_tags_for_resource(resourceArn=harness_arn).get("tags")
+            except Exception as exc:
+                logger.warning(
+                    "Could not read harness %s tags; this turn runs on the safe built-ins only: %s",
+                    harness_arn,
+                    exc,
+                )
+                return list(ENDPOINT_SAFE_BUILTINS)
+            until = endpoint_until(tags)
+        override = endpoint_tools_override(harness, exact=exact, endpoint_until=until)
+        if exact:
+            _TOOL_OVERRIDES[harness_arn] = (time.monotonic(), override)
         return override
 
     @staticmethod
@@ -196,6 +295,16 @@ class HarnessClient(AgentClient):
             stored_override = await asyncio.to_thread(self._stored_model_override, harness_arn)
             if stored_override:
                 invoke_params["model"] = {"bedrockModelConfig": stored_override}
+
+        tools_override = await asyncio.to_thread(self._tools_override, harness_arn, qualifier)
+        if tools_override:
+            logger.warning(
+                "Harness %s may run on an LLM endpoint with unsafe built-in tools; "
+                "this turn runs with %s",
+                harness_arn,
+                tools_override,
+            )
+            invoke_params["allowedTools"] = tools_override
 
         # A harness cannot carry binary: InvokeHarness's content block has only
         # text/toolUse/toolResult/reasoningContent. The UI disables attachments for

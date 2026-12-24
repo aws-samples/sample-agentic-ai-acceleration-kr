@@ -13,7 +13,9 @@ from models.harness import (
     HarnessSummary,
     UpdateHarnessRequest,
 )
+from models.llm_endpoint import CreateLlmEndpointRequest, LlmEndpoint
 from services.harness_service import HarnessNotConfigured, HarnessService
+from services.llm_endpoint_service import LlmEndpointNotFound
 from services.registry_service import RegistryNotConfigured
 from services.audit_service import audit
 
@@ -75,6 +77,58 @@ def get_catalog(_: AuthUser = Depends(current_user)):
         return _harness().catalog()
     except Exception as exc:
         _fail(exc)
+
+
+# ── LLM endpoints ──────────────────────────────────────────────────────────
+# Declared before `/{harness_id}`, which would otherwise match the path.
+
+
+@router.get("/llm-endpoints")
+def list_llm_endpoints(_: AuthUser = Depends(current_user)):
+    try:
+        return {"endpoints": _harness().llm_endpoints.list(fresh=True)}
+    except Exception as exc:
+        _fail(exc)
+
+
+@router.post("/llm-endpoints", response_model=LlmEndpoint)
+def create_llm_endpoint(req: CreateLlmEndpointRequest, user: AuthUser = Depends(require_admin)):
+    """Admin-only: the endpoint decides where a harness sends the stored key,
+    and which model answers people using it."""
+    try:
+        endpoint = _harness().llm_endpoints.create(req)
+    except Exception as exc:
+        _fail(exc)
+    # The key itself never reaches the ledger.
+    audit(user, "llm_endpoint.create", endpoint.name, after=endpoint.model_dump(exclude={"created_at"}))
+    return endpoint
+
+
+@router.delete("/llm-endpoints/{name}")
+def delete_llm_endpoint(name: str, user: AuthUser = Depends(require_admin)):
+    """Refused while a harness still calls it: deleting the key would fail
+    every turn of that agent at its first model call."""
+    service = _harness()
+    try:
+        users = [
+            h.harness_name
+            for h in service.list_harnesses(with_tools=True)
+            if h.model_endpoint == name
+        ]
+        if users:
+            raise HTTPException(
+                status_code=409,
+                detail="이 엔드포인트를 쓰는 하네스가 있습니다: " + ", ".join(sorted(users)),
+            )
+        service.llm_endpoints.delete(name)
+    except HTTPException:
+        raise
+    except LlmEndpointNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        _fail(exc)
+    audit(user, "llm_endpoint.delete", name)
+    return {"deleted": name}
 
 
 @router.get("")

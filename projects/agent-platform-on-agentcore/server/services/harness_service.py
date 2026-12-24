@@ -36,9 +36,17 @@ from models.harness import (
     TOOL_GATEWAY,
     TOOL_REMOTE_MCP,
     TruncationSettings,
+    ENDPOINT_UNTIL_TAG,
+    MODEL_PROVIDER_BEDROCK,
     UpdateHarnessRequest,
+    allowed_tools_without_shell,
+    endpoint_model_block,
+    endpoint_until,
+    session_max_lifetime,
     harness_model_config,
+    model_block_parts,
 )
+from services.llm_endpoint_service import LlmEndpointService, provider_prefix
 from models.registry import (
     CreateRecordRequest,
     RegistryRecordSummary,
@@ -171,11 +179,24 @@ def _skill_sources(skills: Optional[List[Dict[str, Any]]]) -> Dict[str, Optional
     return {"skill_uris": uris, "aws_skill_paths": aws_paths}
 
 
+def _tool_names(tools: List[Dict[str, Any]]) -> List[str]:
+    """The `name` of each configured harness tool, what `@<name>` selects."""
+    return [t["name"] for t in tools if t.get("name")]
+
+
+def _endpoint_name(api_key_arn: Optional[str]) -> Optional[str]:
+    """The LLM endpoint a stored `apiKeyArn` belongs to, by its name, or None
+    for a key this platform did not register (or no key at all)."""
+    tail = (api_key_arn or "").rsplit("/apikeycredentialprovider/", 1)
+    if len(tail) != 2 or not tail[1].startswith(provider_prefix()):
+        return None
+    return tail[1][len(provider_prefix()):] or None
+
+
 def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
     environment = harness.get("environment") or {}
     runtime_env = environment.get("agentCoreRuntimeEnvironment") or {}
-    model = harness.get("model") or {}
-    model_config = model.get("bedrockModelConfig") or {}
+    model_provider, model_config = model_block_parts(harness.get("model"))
     prompt_blocks = harness.get("systemPrompt")
     system_prompt = (
         "\n".join(b.get("text", "") for b in prompt_blocks if isinstance(b, dict))
@@ -192,6 +213,8 @@ def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
         created_at=_iso(harness.get("createdAt")),
         updated_at=_iso(harness.get("updatedAt")),
         model_id=model_config.get("modelId"),
+        model_provider=model_provider,
+        model_endpoint=_endpoint_name(model_config.get("apiKeyArn")),
         tools=harness.get("tools"),
         skills=harness.get("skills"),
         version=harness.get("harnessVersion"),
@@ -218,6 +241,8 @@ class HarnessService:
         teams=None,
     ):
         self.teams = teams
+        # Registered LLM endpoints, resolved by name at compose time.
+        self.llm_endpoints = LlmEndpointService(region=region)
         # Callable(AuthUser) -> gateway ARNs a non-admin may attach; the route
         # wires it to the knowledge bases the caller can read. None = none.
         self.allowed_gateway_arns = None
@@ -399,6 +424,34 @@ class HarnessService:
             builtin_tools=BUILTIN_TOOL_TYPES,
             default_model_id=BEDROCK_MODEL_ID,
             configured=bool(self.execution_role_arn),
+            llm_endpoints=self._list_llm_endpoints(),
+        )
+
+    def _list_llm_endpoints(self):
+        """Registered endpoints, or none when they cannot be read: a missing
+        grant must not take the Bedrock half of the compose form down too."""
+        try:
+            return self.llm_endpoints.list()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not list LLM endpoints: %s", exc)
+            return []
+
+    def _endpoint_block(
+        self, endpoint_name: str, model_id: Optional[str], max_tokens: Optional[int]
+    ) -> Dict[str, Any]:
+        """The `model` block for a registered endpoint. The URL, the key and the
+        API format come from the registration, never from the request."""
+        model_id = (model_id or "").strip()
+        if not model_id:
+            raise ValueError("LLM 엔드포인트를 쓰려면 모델 ID가 필요합니다")
+        endpoint = self.llm_endpoints.get(endpoint_name)
+        return endpoint_model_block(
+            endpoint.provider,
+            model_id,
+            api_base=endpoint.api_base,
+            api_key_arn=endpoint.credential_provider_arn,
+            api_format=endpoint.api_format,
+            max_tokens=max_tokens,
         )
 
     def _list_bucket_skills(self) -> List[DiscoveredSkill]:
@@ -678,7 +731,13 @@ class HarnessService:
                 raise ValueError(f"Team {team} has no execution role")
             execution_role_arn = team_cfg.execution_role_arn
             requested_model = req.model_id or BEDROCK_MODEL_ID
-            if team_cfg.allowed_models and requested_model not in team_cfg.allowed_models:
+            # The team's list names Bedrock models; an endpoint's models are
+            # governed by its registration (see _enforce_compose_limits).
+            if (
+                not req.model_endpoint
+                and team_cfg.allowed_models
+                and requested_model not in team_cfg.allowed_models
+            ):
                 raise ValueError(f"Model {requested_model} is not allowed for team {team}")
             if not allowed_tools and team_cfg.allowed_tools:
                 # Gateway names become `@*/<target>___<tool>`; patterns pass through.
@@ -702,13 +761,17 @@ class HarnessService:
             # maxTokens is per model call, not per invocation — see
             # HARNESS_MAX_TOKENS; preserved-thinking models also get
             # PRESERVED_THINKING_PARAMS.
-            "model": {
-                "bedrockModelConfig": harness_model_config(
-                    self._model_id_for(base_model_id, harness_name),
-                    req.max_tokens,
-                    base_model_id=base_model_id,
-                )
-            },
+            "model": (
+                self._endpoint_block(req.model_endpoint, req.model_id, req.max_tokens)
+                if req.model_endpoint
+                else {
+                    "bedrockModelConfig": harness_model_config(
+                        self._model_id_for(base_model_id, harness_name),
+                        req.max_tokens,
+                        base_model_id=base_model_id,
+                    )
+                }
+            ),
             # The harness persists conversation state in AgentCore Memory and
             # reloads it per session, so the client sends only the new message.
             # Expiry is pinned because the default is 30 days: conversations we
@@ -735,6 +798,9 @@ class HarnessService:
             params["tools"] = tools
         if skills:
             params["skills"] = skills
+        if req.model_endpoint:
+            # Never `shell` next to an endpoint's API key (ENDPOINT_SAFE_BUILTINS).
+            allowed_tools = allowed_tools_without_shell(allowed_tools, _tool_names(tools))
         if allowed_tools:
             params["allowedTools"] = allowed_tools
         if req.max_iterations:
@@ -768,7 +834,13 @@ class HarnessService:
 
         if req.system_prompt is not None:
             params["systemPrompt"] = [{"text": req.system_prompt}]
-        if req.model_id:
+        if req.model_id and req.model_endpoint:
+            # Moving between Bedrock and an endpoint is a model block swap: the
+            # API takes exactly one provider member, and this replaces it.
+            params["model"] = self._endpoint_block(
+                req.model_endpoint, req.model_id, req.max_tokens
+            )
+        elif req.model_id:
             # bedrockModelConfig.modelId is required, so a cap-only change has to
             # resend the model id too; the form always sends both. The per-agent
             # inference profile is keyed by harness name, which only GetHarness
@@ -795,6 +867,7 @@ class HarnessService:
             )
         if req.allowed_tools is not None:
             params["allowedTools"] = req.allowed_tools
+        self._keep_shell_off_endpoint(harness_id, req, params)
         if req.max_iterations:
             params["maxIterations"] = req.max_iterations
         if req.timeout_seconds:
@@ -804,6 +877,43 @@ class HarnessService:
 
         resp = self.control.update_harness(**params)
         return _to_harness_summary(resp.get("harness", {}))
+
+    def _keep_shell_off_endpoint(
+        self, harness_id: str, req: UpdateHarnessRequest, params: Dict[str, Any]
+    ) -> None:
+        """Rewrite `params["allowedTools"]` without unsafe built-ins when the
+        harness runs on an LLM endpoint after this update, or did so recently
+        enough that a session holding the key may still be alive
+        (ENDPOINT_SAFE_BUILTINS, ENDPOINT_UNTIL_TAG).
+
+        Every update that could reopen the path sends it: a move onto or off an
+        endpoint, and any change to the tools or the allow-list. The parts the
+        request leaves alone come from GetHarness, as does the provider when the
+        request does not name a model. A move off an endpoint stamps the tag.
+        """
+        to_endpoint = bool(req.model_id and req.model_endpoint)
+        to_bedrock = bool(req.model_id and not req.model_endpoint)
+        edits_tools = req.selects_tools or req.allowed_tools is not None
+        if not (to_endpoint or to_bedrock or edits_tools):
+            return
+        current: Dict[str, Any] = {}
+        if not to_endpoint or "tools" not in params or req.allowed_tools is None:
+            current = self.control.get_harness(harnessId=harness_id).get("harness") or {}
+        if not to_endpoint:
+            was_endpoint = model_block_parts(current.get("model"))[0] != MODEL_PROVIDER_BEDROCK
+            arn = current.get("arn") or ""
+            if was_endpoint and to_bedrock:
+                until = time.time() + session_max_lifetime(current)
+                self.control.tag_resource(resourceArn=arn, tags={ENDPOINT_UNTIL_TAG: str(int(until))})
+            elif not was_endpoint:
+                if not edits_tools:
+                    return
+                tags = self.control.list_tags_for_resource(resourceArn=arn).get("tags") or {}
+                if endpoint_until(tags) <= time.time():
+                    return
+        tools = params["tools"] if "tools" in params else current.get("tools") or []
+        allowed = req.allowed_tools if req.allowed_tools is not None else current.get("allowedTools")
+        params["allowedTools"] = allowed_tools_without_shell(allowed, _tool_names(tools))
 
     def _wait_ready(self, harness_id: str) -> HarnessSummary:
         """
@@ -1067,7 +1177,9 @@ class HarnessService:
           record's endpoint must not reach an agent through someone else.
         """
         model_id = req.model_id
-        if model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
+        if req.model_endpoint:
+            self._enforce_endpoint_model(req.model_endpoint, model_id, caller, req.team)
+        elif model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
             raise ValueError(f"Model {model_id} is not allowed on this deployment")
         if caller is None or caller.is_admin:
             return
@@ -1082,6 +1194,33 @@ class HarnessService:
             status = (getattr(detail, "status", None) or "").upper()
             if status != "APPROVED":
                 raise ValueError(f"Record {record_id} is not approved")
+
+    def _enforce_endpoint_model(
+        self,
+        endpoint_name: str,
+        model_id: Optional[str],
+        caller: Optional[AuthUser],
+        team: Optional[str],
+    ) -> None:
+        """What a non-admin may run on an endpoint. Fails closed:
+
+        - the model must be one the endpoint lists. An endpoint that lists none
+          is admin-only: whatever the gateway serves would otherwise be open.
+        - the harness's team, when it has a model list, must name that model
+          too. The list bounds what the team's agents run, and an endpoint must
+          not be a way around it.
+
+        ALLOWED_MODELS names Bedrock ids and does not apply here.
+        """
+        endpoint = self.llm_endpoints.get(endpoint_name)
+        if caller is None or caller.is_admin:
+            return
+        model = (model_id or "").strip()
+        if model not in endpoint.models:
+            raise ValueError(f"Model {model_id} is not offered by endpoint {endpoint_name}")
+        team_cfg = self.teams.get(team) if (team and self.teams is not None) else None
+        if team_cfg is not None and team_cfg.allowed_models and model not in team_cfg.allowed_models:
+            raise ValueError(f"Model {model_id} is not allowed for team {team}")
 
     def _enforce_team_limits(
         self, req: ComposeHarnessRequest, caller: Optional[AuthUser]
