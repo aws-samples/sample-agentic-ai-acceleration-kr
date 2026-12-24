@@ -422,10 +422,10 @@ Code Interpreter 와 Browser 는 Gateway 타깃 타입이 없어 Lambda 로 중�
 ```bash
 cd infra/builtin_tools_gateway
 ./deploy.py up        # 생성 또는 갱신
-./deploy.py test      # 목록 조회 및 통행증 없는 직접 호출의 거부 확인. 허용 호출은 플랫폼 대화에서 확인합니다.
+./deploy.py test      # 목록 조회 및 권한 기록 없는 직접 호출의 거부 확인. 허용 호출은 플랫폼 대화에서 확인합니다.
 ```
 
-내장 게이트웨이의 기본 모드는 `enforce`입니다. 인자 없는 `up`은 기존 사용자 지정 통행증 테이블을 유지하고 새 배포에서는 `<project>-turn-passes`를 사용합니다. 다른 모드는 배포할 때 명시합니다.
+내장 게이트웨이의 기본 모드는 `enforce`입니다. 인자 없는 `up`은 기존 사용자 지정 권한 기록 테이블을 유지하고 새 배포에서는 `<project>-turn-passes`를 사용합니다. 다른 모드는 배포할 때 명시합니다.
 
 ```bash
 ./deploy.py up --identity-gate-mode enforce \
@@ -626,8 +626,8 @@ Terraform 의 `<project>_platform_team_only_forbid` 가 이미 있는 배포(bap
 ## 툴 호출의 사용자 확인
 
 게이트웨이는 실행 역할(SigV4)만 보므로, 같은 에이전트를 쓰는 사람들을 구분하려면 서버가
-턴마다 쓰는 통행증을 게이트웨이의 REQUEST 인터셉터(검문 Lambda)가 확인해야 합니다. 통행증
-테이블·검문 Lambda·로그 그룹은 `infra/modules/identity_gate` 가 만듭니다.
+턴마다 쓰는 권한 기록을 게이트웨이의 REQUEST 인터셉터(사용자 확인 Lambda)가 확인해야 합니다. 권한 기록
+테이블·사용자 확인 Lambda·로그 그룹은 `infra/modules/identity_gate` 가 만듭니다.
 
 ```hcl
 identity_gate_mode = "enforce"   # 기본값. off 및 log_only는 명시적으로 선택
@@ -639,9 +639,9 @@ identity_gate_mode = "enforce"   # 기본값. off 및 log_only는 명시적으�
 
 | 모드 | 동작 |
 | --- | --- |
-| `off` | 아무것도 만들지 않고, 서버도 통행증을 쓰지 않습니다 |
+| `off` | 아무것도 만들지 않고, 서버도 권한 기록을 쓰지 않습니다 |
 | `log_only` | 모든 `tools/call` 을 판단해 기록하고 통과시킵니다. `enforce` 였다면 거부했을 호출은 `would_deny` 로 남습니다 |
-| `enforce` | 통행증이 맞지 않는 호출을 거부합니다. 통행증을 읽지 못해도 거부합니다 |
+| `enforce` | 권한 기록이 맞지 않는 호출을 거부합니다. 권한 기록을 읽지 못해도 거부합니다 |
 
 **플랫폼 Lambda 툴 Gateway의 일반 사용자 권한.** `/org` → 팀 → 설정 → 허용 툴에서
 선택한 도구와 `team_shared_actions`만 허용합니다. 일반 도구는 새로 추가하거나 마지막 허용 팀을
@@ -651,10 +651,10 @@ identity_gate_mode = "enforce"   # 기본값. off 및 log_only는 명시적으�
 
 기존 배포는 필요한 도구를 팀에 배정하고 공용 도구를 `team_shared_actions`에
 명시합니다. 서버를 먼저 교체한 뒤 인터셉터를 갱신합니다. 새 인터셉터는 허용 목록 필드가 없는
-이전 서버의 통행증을 `tool_not_allowed`로 판정합니다. `enforce` 전환 전에 실제 일반 계정으로
+이전 서버의 권한 기록을 `tool_not_allowed`로 판정합니다. `enforce` 전환 전에 실제 일반 계정으로
 허용·거부를 각각 확인합니다. `off`와 `log_only`에서는 이 사용자 권한 검사가 호출을 막지 않습니다.
 
-검문을 붙이는 곳은 세 군데이고 방법이 다릅니다.
+사용자 확인을 적용하는 곳은 세 군데이고 방법이 다릅니다.
 
 | 게이트웨이 | 붙이는 방법 |
 | --- | --- |
@@ -663,7 +663,7 @@ identity_gate_mode = "enforce"   # 기본값. off 및 log_only는 명시적으�
 | Knowledge Base 게이트웨이 | 새로 만드는 KB 는 서버가 붙입니다. 이미 있는 KB 는 admin 토큰으로 `POST /api/knowledge/identity-gate/sync` 를 한 번 부릅니다(`attached`·`already`·`failed`·`detached` 건수와 실패한 게이트웨이 id `failed_gateways` 를 돌려줍니다) |
 
 **기존 스택 전환 순서**
-1. 통행 키를 전달하는 서버 및 Runtime 이미지를 배포하고 허용할 팀 도구를 설정합니다.
+1. 확인 키를 전달하는 서버 및 Runtime 이미지를 배포하고 허용할 팀 도구를 설정합니다.
 2. `identity_gate_mode = "enforce"`로 Terraform을 적용합니다. 내장 게이트웨이의 ID를 `identity_gate_platform_gateway_ids`에 포함하고 내장·기존 KB 게이트웨이도 위 표에 따라 갱신합니다.
 3. 일반 계정으로 Runtime, 기본 Harness, 팀 Harness에서 각각 허용된 호출과 거부될 호출을 확인합니다.
 
@@ -676,16 +676,16 @@ aws logs start-query --region <region> \
 
 | 사유 | 뜻 |
 | --- | --- |
-| `no_pass` | 세션 없이 온 호출, 또는 그 세션의 통행증이 없음(턴 밖의 호출) |
-| `expired` | 통행증 수명(60초, 턴 동안 20초마다 연장)이 지남 |
-| `bad_key` | 통행 키가 없거나 그 세션의 것이 아님(옛 Runtime 이미지) |
-| `wrong_caller` | 통행증에 적힌 실행 역할이 아닌 역할로 옴 |
+| `no_pass` | 세션 없이 온 호출, 또는 그 세션의 권한 기록이 없음(턴 밖의 호출) |
+| `expired` | 권한 기록 수명(60초, 턴 동안 20초마다 연장)이 지남 |
+| `bad_key` | 확인 키가 없거나 그 세션의 것이 아님(옛 Runtime 이미지) |
+| `wrong_caller` | 권한 기록에 적힌 실행 역할이 아닌 역할로 옴 |
 | `gateway_not_allowed` | 이 사람·에이전트에 연결되지 않은 게이트웨이(예: 읽을 권한이 없는 KB) |
-| `tool_not_allowed` | 팀·공유 정책에서 허용하지 않은 툴 또는 이전 형식의 통행증 |
+| `tool_not_allowed` | 팀·공유 정책에서 허용하지 않은 툴 또는 이전 형식의 권한 기록 |
 | `grant_required` | 상태를 바꾸는(쓰기) 툴을 승인된 개인 권한이나 팀의 사유 기록 없이 호출 |
-| `error` | 검문 자체가 실패(`enforce` 에서만 거부) |
+| `error` | 사용자 확인 자체가 실패(`enforce` 에서만 거부) |
 
-**끄는 순서.** `off` 로 apply 하면 검문 Lambda 가 지워지므로, 그 전에 게이트웨이에서 먼저
+**끄는 순서.** `off` 로 apply 하면 사용자 확인 Lambda 가 지워지므로, 그 전에 게이트웨이에서 먼저
 뗍니다. 순서가 바뀌면 KB 게이트웨이의 모든 요청이 실패합니다(그때도 아래 `detach` 호출로
 복구됩니다).
 
@@ -707,8 +707,8 @@ aws logs start-query --region <region> \
   `grant_required` 로 거부되고, 승인 뒤에는 `allow`, 회수 뒤 20초 안에 다시 `grant_required` 입니다.
 
 거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, 에이전트 현황의
-정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
-[README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
+정책 거부 목록에 사유와 함께 쌓입니다. 사용자 확인을 거치지 않는 경로(Harness 내장 툴 등)는
+[보안 설계의 알려진 한계](docs/security.md#알려진-한계)에 적혀 있습니다.
 
 ## Microsoft Entra ID 로그인
 
