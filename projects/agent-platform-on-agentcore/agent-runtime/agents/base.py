@@ -13,7 +13,7 @@ import logging
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Union
 
 from strands import Agent
-from strands.models import BedrockModel
+from strands.models import BedrockModel, CacheConfig
 
 logger = logging.getLogger(__name__)
 
@@ -172,13 +172,12 @@ def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[s
         # before redaction, which is acceptable for this platform's guardrail use.
         kwargs["guardrail_stream_processing_mode"] = "async"
 
-    # Prompt caching for the static prefix. The system prompt and the tool schemas
-    # repeat verbatim on every turn, so a cachePoint after each lets Bedrock read
-    # them back at ~1/10 the input rate instead of re-billing them — which is the
-    # whole point of the cache-read tier the insights page counts
-    # (`cacheReadInputTokens`), and why it was reading 0 until now: nothing put a
-    # cachePoint in the request. Strands inserts those markers from these two
-    # fields (`strands.models.bedrock`).
+    # Prompt caching for the system prompt, the tool schemas and the conversation.
+    # A tool loop calls the model once per step and re-sends everything before it,
+    # so a cachePoint at the end of each section lets Bedrock read that back at
+    # ~1/10 the input rate instead of re-billing it. `CacheConfig` places all three
+    # and moves the conversation's point forward as it grows; the insights page
+    # counts the result as `cacheReadInputTokens`.
     #
     # Gated to Anthropic models on purpose. A cachePoint on a model that does not
     # support prompt caching is a Converse *validation error*, not a no-op — so we
@@ -188,8 +187,7 @@ def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[s
     # and the call still succeeds, so there is nothing to size-check here — a small
     # agent simply gets no caching, a large one does.
     if getattr(config, "prompt_cache", False) and "anthropic" in final_model_id.lower():
-        kwargs["cache_prompt"] = "default"
-        kwargs["cache_tools"] = "default"
+        kwargs["cache_config"] = CacheConfig(strategy="auto")
 
     # Anthropic extended thinking, off unless a budget is set (REASONING_BUDGET).
     # Strands has no dedicated thinking field, so it rides additional_request_fields

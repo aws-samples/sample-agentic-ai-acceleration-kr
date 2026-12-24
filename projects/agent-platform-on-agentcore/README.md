@@ -145,7 +145,11 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
   탭을 닫거나 다른 스레드로 가도 에이전트는 계속 돌고 턴은 DynamoDB 에 저장됩니다.
   `busy` 인 스레드를 다시 열면 `GET /threads/{id}/runs/stream` 이 지금까지의 이벤트를
   재생한 뒤 라이브로 이어 주고, Stop 은 `POST /threads/{id}/runs/cancel` 로 런을 실제로
-  중단합니다(`interrupted`).
+  중단합니다(`interrupted`). 실행 중인 턴은 15초마다 저장하므로 서버 태스크가 강제로
+  종료돼도 그때까지의 답변이 남습니다.
+- 응답 중에도 다음 요청을 5개까지 예약할 수 있습니다(`POST /threads/{id}/queued-turns`).
+  서버가 순서대로 실행하므로 창을 닫아도 됩니다. 앞선 턴이 중지되거나 실패하면 실행하지
+  않고 보류합니다.
 
 <table>
   <tr>

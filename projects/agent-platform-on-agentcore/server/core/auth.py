@@ -19,6 +19,7 @@ Either path yields the same AuthUser, so nothing downstream knows which IdP
 signed someone in — except `provider`, kept so per-user records can say so.
 """
 import logging
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 import jwt
@@ -209,6 +210,28 @@ def _refuse_if_revoked(sub: str, claims: Dict[str, Any], *, privileged: bool) ->
         raise HTTPException(status_code=503, detail="잠시 후 다시 시도해 주세요.")
     if stale:
         raise HTTPException(status_code=401, detail="다시 로그인해 주세요.")
+
+
+def still_signed_in(user: AuthUser) -> bool:
+    """Whether the credential this user arrived with would still be accepted.
+
+    For work the server starts on someone's behalf after their request ended.
+    An unreadable block list is a no: nobody is waiting on the answer, so there
+    is nothing to weigh against running for a person who was just blocked.
+    """
+    if user.token_expires_at is not None and user.token_expires_at <= time.time():
+        return False
+    revocations = _revocations()
+    if revocations is None:
+        return True
+    try:
+        return not any(
+            revocations.revoked(sub, user.token_issued_at, fail_closed=True)
+            for sub in {user.sub, user.idp_sub} if sub
+        )
+    except Exception:
+        logger.warning("Could not read the block list for a queued request", exc_info=True)
+        return False
 
 
 def _user_from_cognito(token: str) -> AuthUser:

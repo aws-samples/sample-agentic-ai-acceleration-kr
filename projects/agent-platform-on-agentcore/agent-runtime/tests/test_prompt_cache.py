@@ -1,7 +1,7 @@
 """프롬프트 캐싱이 실제로 모델에 붙는지 — 그리고 붙으면 안 되는 곳엔 안 붙는지.
 
 `cacheReadInputTokens`가 채워지려면 Converse 요청에 cachePoint가 있어야 하고,
-Strands는 `cache_prompt`/`cache_tools`에서 그 마커를 만든다. 그런데 cachePoint는
+Strands는 `cache_config`에서 그 마커를 만든다. 그런데 cachePoint는
 캐싱을 지원하지 않는 모델에서는 no-op이 아니라 *검증 오류*라, Anthropic 모델에만
 붙여야 한다. 이 두 성질이 깨지면 인사이트의 캐시 읽기가 조용히 0으로 돌아가거나(마커
 누락) 다른 모델을 고른 순간 턴이 통째로 실패한다 — 둘 다 배포에서만 드러난다.
@@ -16,32 +16,49 @@ from config import Config  # noqa: E402
 from agents.base import build_bedrock_model  # noqa: E402
 
 
-def _cache_fields(config, model_id=None):
-    # cache_prompt는 이 Strands 버전에서 deprecation 경고를 내지만 동작은 한다.
+MESSAGES = [
+    {"role": "user", "content": [{"text": "첫 질문"}]},
+    {"role": "assistant", "content": [{"text": "첫 답변"}]},
+    {"role": "user", "content": [{"text": "다음 질문"}]},
+]
+TOOLS = [{"name": "lookup", "description": "d", "inputSchema": {"json": {"type": "object"}}}]
+
+
+def _cached_sections(config, model_id=None):
+    """Which parts of the Converse request carry a cachePoint, read from the
+    request Strands builds rather than from the settings handed to it."""
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        # A deprecated cache setting is a failure here, not noise.
+        warnings.simplefilter("error", UserWarning)
         model = build_bedrock_model(config, model_id, "us-east-1")
-    cfg = model.get_config()
-    return cfg.get("cache_prompt"), cfg.get("cache_tools")
+        request = model.format_request(
+            [dict(m, content=list(m["content"])) for m in MESSAGES], TOOLS,
+            [{"text": "system"}],
+        )
+    has = lambda blocks: any("cachePoint" in block for block in blocks)
+    return {
+        "system": has(request.get("system") or []),
+        "tools": has((request.get("toolConfig") or {}).get("tools") or []),
+        "messages": any(has(m["content"]) for m in request["messages"]),
+    }
 
 
-def test_caching_on_for_anthropic_by_default():
-    prompt, tools = _cache_fields(Config())
-    assert prompt == "default"
-    assert tools == "default"
+ALL = {"system": True, "tools": True, "messages": True}
+NONE = {"system": False, "tools": False, "messages": False}
+
+
+def test_caching_covers_the_conversation_as_well_as_the_static_prefix():
+    # 툴 루프 한 번에 모델을 여러 번 부르고, 그때마다 앞선 대화 전체를 다시 보낸다.
+    assert _cached_sections(Config()) == ALL
 
 
 def test_no_cachepoint_on_unsupported_model():
     # 캐싱을 지원하지 않는 모델에 cachePoint를 붙이면 Converse가 요청을 거절한다.
-    prompt, tools = _cache_fields(Config(), "amazon.titan-text-premier-v1:0")
-    assert prompt is None
-    assert tools is None
+    assert _cached_sections(Config(), "amazon.titan-text-premier-v1:0") == NONE
 
 
 def test_flag_off_disables_caching():
-    prompt, tools = _cache_fields(Config(prompt_cache=False))
-    assert prompt is None
-    assert tools is None
+    assert _cached_sections(Config(prompt_cache=False)) == NONE
 
 
 def test_env_turns_caching_off(monkeypatch):

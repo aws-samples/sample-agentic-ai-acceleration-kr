@@ -79,6 +79,9 @@ class ActiveRun:
         self.fence: Optional[RunFence] = None
         self.expiry: Optional[asyncio.TimerHandle] = None
         self.renewal: Optional[asyncio.Task] = None
+        # The lease delete, once it is under way. Whoever starts the thread's
+        # next run waits for it.
+        self.lease_release: Optional[asyncio.Future] = None
 
     def publish(self, frame: str) -> None:
         # Append and enqueue with no await between: a subscriber registering at
@@ -269,7 +272,7 @@ class RunBroker:
                 del self._runs[run.thread_id]
             if run.lease_held:
                 run.lease_held = False
-                self._release_lease_soon(run, repair)
+                run.lease_release = self._release_lease_soon(run, repair)
 
     def _arm_expiry(self, run: ActiveRun, started: float) -> None:
         # Count from before the I/O. A stuck renewal cannot extend the
@@ -292,7 +295,7 @@ class RunBroker:
         else:
             self._request_cancel(run)
 
-    def _release_lease_soon(self, run: ActiveRun, repair: bool = False) -> None:
+    def _release_lease_soon(self, run: ActiveRun, repair: bool = False) -> Optional[asyncio.Future]:
         # Called from a task's done callback, on the loop: the delete is a
         # blocking boto3 call, so it goes to the executor. Off a loop (a test,
         # a sync caller) it simply runs.
@@ -302,8 +305,8 @@ class RunBroker:
             loop = None
         if loop is None:
             self._release_lease(run.thread_id, run.run_id, repair)
-        else:
-            loop.run_in_executor(None, self._release_lease, run.thread_id, run.run_id, repair)
+            return None
+        return loop.run_in_executor(None, self._release_lease, run.thread_id, run.run_id, repair)
 
     def _release_lease(self, thread_id: str, run_id: str, repair: bool = False) -> None:
         try:

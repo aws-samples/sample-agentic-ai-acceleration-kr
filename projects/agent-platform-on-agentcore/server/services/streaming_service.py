@@ -7,7 +7,7 @@ import functools
 import logging
 import time
 from datetime import datetime
-from typing import AsyncIterator, Callable, Dict, Any, Optional, List, Tuple
+from typing import AsyncIterator, Callable, Dict, Any, Optional, List, Set, Tuple
 from fastapi.responses import StreamingResponse
 
 from services.artifact_service import ArtifactService
@@ -15,12 +15,13 @@ from services.mcp_apps_service import McpAppsRelay, gateway_mcp_url
 from mcp_core.model_context import inject_app_model_context
 from services.registry_service import RegistryService
 from services.thread_service import ThreadService, ThreadForbidden, ThreadNotFound, mutate_thread, save_messages
+from services.turn_queue import save_question
 from services.run_leases import current_fence, RunLeaseUnavailable
-from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
+from services.run_broker import HEARTBEAT_FRAME, ActiveRun, RunAlreadyActive, RunBroker
 from services.agent_access import AgentNotApproved, bind_execution
 from services.policy_denial import identity_denial, is_policy_denial, resolve_turn_team
 from services.grounding_service import is_knowledge_tool, source_text
-from core.auth import AuthUser
+from core.auth import AuthUser, still_signed_in
 from core.config import IDENTITY_GATE_RUNTIME_ROLE
 from services.turn_pass_service import PASS_RENEW_SECONDS, PassUnavailable
 from agents.agentcore_client import AgentCoreClient
@@ -47,6 +48,11 @@ logger = logging.getLogger(__name__)
 # turn that was going fine ends as `interrupted`. Well under the tighter of the two
 # limits, since the clock restarts from the last byte, not from the request.
 HEARTBEAT_INTERVAL_SECONDS = 10.0
+
+# How often a running turn is saved. A task killed outright runs none of the
+# handlers that store a partial answer, so this is the most a turn can lose.
+# Not shorter: every save rewrites the conversation's whole row.
+CHECKPOINT_INTERVAL_SECONDS = 15.0
 
 # Sent during a gap. An SSE comment, not an event: `:` lines are ignored by every
 # SSE parser, and useStream only reads lines beginning with `data: `, so a
@@ -665,6 +671,33 @@ class _PassWatch:
             loop.run_in_executor(None, self._service.revoke, self._session_id, self._turn_id)
 
 
+# Queued turns being started, so none is garbage-collected half way.
+_background: Set[asyncio.Future] = set()
+
+
+class _TurnCheckpoint:
+    """When a running turn is worth saving: it changed, and the interval passed."""
+
+    def __init__(self, interval: float):
+        self._interval = interval
+        self._last = time.monotonic()
+        self._saved: Any = None
+
+    def due(self, content: str, reasoning: Optional[str], tool_uses: Dict[str, Dict[str, Any]]) -> bool:
+        if not (content or reasoning or tool_uses) or time.monotonic() - self._last < self._interval:
+            return False
+        # Everything here only grows while a message is open, so its shape
+        # stands in for the text itself.
+        shape = (len(content), len(reasoning or ""), tuple(
+            (tool_id, len(use.get("input") or ""), "result" in use, use.get("status"), use.get("approval"))
+            for tool_id, use in tool_uses.items()
+        ))
+        if shape == self._saved:
+            return False
+        self._saved, self._last = shape, time.monotonic()
+        return True
+
+
 def execution_config(request_config: Any, bound: Dict[str, Any]) -> Dict[str, Any]:
     """The config a turn runs with: exactly what `bind_execution` returned.
 
@@ -941,7 +974,7 @@ class StreamingService:
 
     @staticmethod
     def _tool_calls_for_storage(
-        tool_uses: Dict[str, Dict[str, Any]]
+        tool_uses: Dict[str, Dict[str, Any]], in_flight: bool = False
     ) -> list:
         """Convert tracked tool uses into the `tool_calls` the frontend reads.
 
@@ -974,6 +1007,11 @@ class StreamingService:
                 "args": parsed_input,
                 "status": tool_use_data.get("status") or "completed",
             }
+            # Saved while the turn runs, a call with no result yet is still
+            # going. If this copy is the last one (the task was killed), a
+            # reopened thread must not show the call as finished.
+            if in_flight and not tool_use_data.get("status") and "result" not in tool_use_data:
+                call["status"] = "interrupted"
             # Refused (or left unanswered) with nothing coming back: the tool
             # never ran, and a reopened thread must not show it as completed.
             if (
@@ -1068,11 +1106,13 @@ class StreamingService:
         tool_uses: Dict[str, Dict[str, Any]],
         charts: Optional[list] = None,
         verifications: Optional[list] = None,
+        in_flight: bool = False,
     ) -> bool:
         """Write the turn's assistant message into the stored transcript.
 
         The one writer for all three endings a turn can have — `messageStop`, a
-        stream that stopped without one, and a severed connection. They used to
+        stream that stopped without one, and a severed connection — and for the
+        checkpoints taken before any of them (`in_flight`). They used to
         carry near-copies of this, and the cancellation path carried none at all:
         the whole turn was discarded, so a thread cut mid-answer came back from
         DynamoDB as the question alone. Deliberately synchronous, because the
@@ -1094,7 +1134,7 @@ class StreamingService:
         if reasoning:
             ai_message["reasoning"] = reasoning
         if tool_uses:
-            tool_calls = self._tool_calls_for_storage(tool_uses)
+            tool_calls = self._tool_calls_for_storage(tool_uses, in_flight=in_flight)
             if tool_calls:
                 ai_message["tool_calls"] = tool_calls
         # Only when present: an empty list on every message would be noise in
@@ -1394,6 +1434,44 @@ class StreamingService:
 
         return prepared_thread, requested_config, learned_target, turn_team
 
+    async def start_queued_turn(self, thread_id: str, caller: AuthUser, after: Optional[ActiveRun] = None) -> bool:
+        """Start the oldest waiting request of a thread; True if a run began.
+
+        Goes through the same door as a request from the browser, so approval,
+        the cost limits and the agent binding are all decided again now. A
+        refusal leaves the request waiting, where the person can see it.
+        """
+        if after is not None and after.lease_release is not None:
+            # Only then can the thread be claimed. It is also what makes the
+            # read below final: a request added while the lease was still held
+            # is in the row by now, and one added later starts itself
+            # (routes/threads.py).
+            await after.lease_release
+        try:
+            thread = await asyncio.to_thread(self.thread_service.get_thread, thread_id)
+            waiting = getattr(thread, "queued_turns", None)
+            if not waiting:
+                return False
+            if not await asyncio.to_thread(still_signed_in, caller):
+                logger.info("Queued request on thread %s held: its sender must sign in again", thread_id)
+                return False
+            entry = waiting[0]
+            history = (thread.values or {}).get("messages") or []
+            await self.stream_thread_execution(
+                thread_id,
+                StreamRequest(values={"messages": [*history, entry["message"]]}, config=entry["config"]),
+                actor_id=caller.sub or None,
+                owner_sub=caller.sub,
+                caller=caller,
+            )
+            return True
+        except RunAlreadyActive:
+            # Someone got there first; that run looks at the queue when it ends.
+            return False
+        except Exception as exc:
+            logger.warning("Queued request on thread %s was not started: %s", thread_id, exc)
+            return False
+
     async def stream_thread_execution(
         self,
         thread_id: str,
@@ -1475,6 +1553,9 @@ class StreamingService:
                     if msg.get("id") and msg["id"] not in baseline_message_ids:
                         baseline_message_ids.append(msg["id"])
                     break
+
+        # How the turn ended, for the requests waiting behind it.
+        outcome = {"finished": False, "failed": False}
 
         async def event_generator() -> AsyncIterator[str]:
             """Generate SSE events using Bedrock"""
@@ -1639,8 +1720,7 @@ class StreamingService:
                         existing_ids = {msg.get("id") for msg in existing_messages if isinstance(msg, dict) and msg.get("id")}
                         
                         if last_user_message.get("id") not in existing_ids:
-                            thread = await _off_loop(save_messages, self.thread_service, thread_id, [last_user_message],
-                                                     append_only=True)
+                            thread = await _off_loop(save_question, self.thread_service, thread_id, last_user_message)
                 else:
                     # No messages from frontend - ensure messages exist (from DDB)
                     if "messages" not in thread.values:
@@ -1756,6 +1836,8 @@ class StreamingService:
                 # Use thread_messages for DDB storage (preserves all conversation history)
                 current_messages = thread_messages.copy()
                 
+                checkpoint = _TurnCheckpoint(CHECKPOINT_INTERVAL_SECONDS)
+
                 # AgentCoreClient already normalizes runtime output to Strands format.
                 #
                 # Wrapped so a silent tool run still puts bytes on the wire: the
@@ -1767,6 +1849,26 @@ class StreamingService:
                 ):
                     if reservation.fence is not None:
                         reservation.fence.check(thread_id)
+                    # Before the event is looked at, so a heartbeat counts too:
+                    # the long silences are the tool runs worth saving.
+                    if checkpoint.due(current_message_content, current_message_reasoning, current_tool_uses):
+                        try:
+                            await _off_loop(self._persist_turn,
+                                thread_id,
+                                current_messages,
+                                message_id=current_message_id,
+                                content=current_message_content,
+                                reasoning=current_message_reasoning,
+                                tool_uses=current_tool_uses,
+                                charts=current_charts,
+                                verifications=current_verifications,
+                                in_flight=True,
+                            )
+                        except RunLeaseUnavailable:
+                            raise
+                        except Exception:
+                            # The turn still saves itself when it ends.
+                            logger.warning("Could not checkpoint the turn on thread %s", thread_id, exc_info=True)
                     if event is _HEARTBEAT:
                         yield HEARTBEAT_FRAME
                         continue
@@ -1789,6 +1891,7 @@ class StreamingService:
                     # on the completed path. Remember it here: the turn is a
                     # failure whatever the stream's shape afterwards.
                     if isinstance(event_for_parsing, dict) and "error" in event_for_parsing:
+                        outcome["failed"] = True
                         turn_usage["failed"] = 1
                         turn_usage["pending"] = 1
                     if "metadata" in event_for_parsing:
@@ -2402,8 +2505,8 @@ class StreamingService:
                         collected = []
                     for record in collected:
                         yield f"data: {json.dumps({'event': {'artifact': _artifact_event(record)}}, default=str)}\n\n"
-
                 await _off_loop(self.thread_service.update_thread_status, thread_id, ThreadStatusEnum.IDLE)
+                outcome["finished"] = True
                 if approval_watch is not None:
                     await _off_loop(approval_watch.stop)
                 if pass_watch is not None:
@@ -2619,6 +2722,15 @@ class StreamingService:
         # its end and the generator's own handlers save it. The response is one
         # subscriber: replay (empty for the starter) and live tail.
         run = self.run_broker.launch(reservation, event_generator(), baseline_message_ids)
+
+        def start_next(_task: asyncio.Task) -> None:
+            if caller is not None and outcome["finished"] and not outcome["failed"]:
+                following = asyncio.ensure_future(self.start_queued_turn(thread_id, caller, after=run))
+                # Held until done: the loop keeps only a weak reference.
+                _background.add(following)
+                following.add_done_callback(_background.discard)
+
+        run.task.add_done_callback(start_next)
         return StreamingResponse(
             run.subscribe(heartbeat_interval=HEARTBEAT_INTERVAL_SECONDS),
             media_type="text/event-stream",

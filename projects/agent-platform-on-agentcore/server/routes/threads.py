@@ -32,8 +32,8 @@ import unicodedata
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, File, UploadFile
 from fastapi.responses import StreamingResponse, Response
-from typing import Literal, Optional, Dict, Any
-from pydantic import BaseModel
+from typing import Literal, List, Optional, Dict, Any, Union
+from pydantic import BaseModel, Field
 from models import (
     Thread,
     ThreadStatus,
@@ -41,6 +41,7 @@ from models import (
     StreamRequest,
 )
 from core.auth import AuthUser, current_user
+from models.common import StreamConfig
 from core.dependencies import (
     thread_service,
     streaming_service,
@@ -61,6 +62,7 @@ from services.browser_screenshot_service import (
 from services.budget_service import BudgetExceeded
 from services.streaming_service import AgentNotApproved, SSE_HEADERS
 import services.streaming_service as streaming_module
+from services import turn_queue
 from repositories.thread_repository import ThreadConflict, ThreadTooLarge
 from services.run_broker import RunAlreadyActive
 from services.run_leases import RunLeaseUnavailable
@@ -286,6 +288,81 @@ async def stream_thread_direct(
 ):
     """Stream thread execution (direct endpoint)"""
     return await _stream(thread_id, request, user)
+
+
+class QueuedMessage(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    content: Union[str, List[Dict[str, Any]]]
+
+
+class QueueTurnRequest(BaseModel):
+    message: QueuedMessage
+    config: Optional[StreamConfig] = None
+
+
+def _own_thread(thread_id: str, user: AuthUser) -> Thread:
+    """The caller's own thread. An admin is somebody else here: a queued request
+    runs with its sender's rights, so only the owner may add or release one."""
+    try:
+        return thread_service.require_owned(thread_id, user.sub, is_admin=False)
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ThreadForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+def _run_in_flight(thread_id: str) -> bool:
+    broker = streaming_service.run_broker
+    if broker.get(thread_id) is not None:
+        return True
+    try:
+        return broker.remote_holder(thread_id) is not None
+    except Exception:
+        # Unknown: say no, and the start that follows is refused by the claim.
+        logger.warning("Run lease for thread %s unreadable", thread_id, exc_info=True)
+        return False
+
+
+@router.post("/{thread_id}/queued-turns")
+async def queue_turn(thread_id: str, body: QueueTurnRequest, user: AuthUser = Depends(current_user)):
+    """Send a request while the agent is still working (services/turn_queue.py).
+
+    `started` is true when nothing was running any more and the queue began to
+    move at once: the turn may end while this request is on its way.
+    """
+    await asyncio.to_thread(_own_thread, thread_id, user)
+    try:
+        thread = await asyncio.to_thread(
+            turn_queue.add, thread_service, thread_id, body.message.model_dump(),
+            body.config.model_dump(exclude_none=True) if body.config else {},
+        )
+    except turn_queue.QueueRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # Checked after the write, never before: a run that ends in between has
+    # already looked at the queue or is about to, and one of the two sees it.
+    started = False
+    if not await asyncio.to_thread(_run_in_flight, thread_id):
+        started = await streaming_service.start_queued_turn(thread_id, user)
+    return {"queued_turns": thread.queued_turns, "started": started}
+
+
+@router.delete("/{thread_id}/queued-turns/{message_id}")
+def drop_queued_turn(thread_id: str, message_id: str, user: AuthUser = Depends(current_user)):
+    """Take a waiting request back. One that already started is not in the list,
+    and stopping it is the run's own Stop."""
+    _own_thread(thread_id, user)
+    try:
+        return {"queued_turns": turn_queue.remove(thread_service, thread_id, message_id).queued_turns}
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _run_holder(thread_id: str, request: Request) -> Optional[str]:

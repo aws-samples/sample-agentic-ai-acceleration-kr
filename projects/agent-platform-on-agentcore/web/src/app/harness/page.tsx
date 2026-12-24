@@ -332,14 +332,14 @@ const TRUNCATION_STRATEGIES: Array<{
   hint: string;
 }> = [
   {
-    value: "sliding_window",
-    label: "슬라이딩 윈도우",
-    hint: "최근 N개 메시지만 유지 (AWS 기본 150)",
-  },
-  {
     value: "summarization",
     label: "요약",
-    hint: "오래된 턴을 요약으로 압축",
+    hint: "오래된 턴을 요약으로 압축 (기본값)",
+  },
+  {
+    value: "sliding_window",
+    label: "슬라이딩 윈도우",
+    hint: "최근 N개 메시지만 유지 (비우면 150)",
   },
   { value: "none", label: "없음", hint: "잘라내지 않음" },
 ];
@@ -532,7 +532,7 @@ export default function HarnessPage() {
   // False when the server could not read what is marked on the harness being edited.
   const [confirmKnown, setConfirmKnown] = useState(true);
   const [truncationStrategy, setTruncationStrategy] =
-    useState<TruncationSettings["strategy"]>("sliding_window");
+    useState<TruncationSettings["strategy"]>("summarization");
   const [truncationCount, setTruncationCount] = useState("");
   const [memoryExpiryDays, setMemoryExpiryDays] = useState("");
 
@@ -628,7 +628,7 @@ export default function HarnessPage() {
     setAllowedTools("");
     setConfirmTools("");
     setConfirmKnown(true);
-    setTruncationStrategy("sliding_window");
+    setTruncationStrategy("summarization");
     setTruncationCount("");
     setMemoryExpiryDays("");
   }, [catalog?.default_model_id]);

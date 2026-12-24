@@ -57,6 +57,9 @@ class Thread(BaseModel):
     # decision: services/agent_access.py re-reads the record whenever the client
     # sends something else. Top-level for the same reason as agent_record_id.
     agent_target: Optional[Dict[str, Optional[str]]] = None
+    # Requests sent while a turn was running, waiting for their own
+    # (services/turn_queue.py). Top-level so PATCH /state cannot write it.
+    queued_turns: List[Dict[str, Any]] = Field(default_factory=list)
 
     class Config:
         json_encoders = {

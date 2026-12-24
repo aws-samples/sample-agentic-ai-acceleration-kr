@@ -40,8 +40,8 @@ class Config:
     # earlier turn blocks every later one, and the text billed grows with the
     # thread. Off restores whole-conversation screening.
     guardrail_latest_message: bool = True
-    # Bedrock prompt caching for the static prefix (system prompt + tool schemas).
-    # On by default because every turn after the first then reads that prefix from
+    # Bedrock prompt caching for the system prompt, tool schemas and conversation.
+    # On by default because every model call after the first then reads them from
     # cache at ~1/10 the input rate instead of re-billing it. Left as a flag so a
     # model or workload where caching is a net loss can turn it off without a
     # redeploy. Only takes effect on models that support cachePoint (see
