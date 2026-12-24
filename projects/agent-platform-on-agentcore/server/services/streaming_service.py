@@ -1809,7 +1809,7 @@ class StreamingService:
                     await _off_loop(builder.prepare, thread_id, sweep_harness_arn)
                     # It has no Memory (see AppBuilderService.MEMORY), so the turn
                     # carries the conversation: the stored one, not the browser's.
-                    config_dict["history"] = list((thread.values or {}).get("messages") or [])
+                    history = list((thread.values or {}).get("messages") or [])
 
                 # Get raw stream from client (uses stream_values, not thread_messages)
                 t_invoke = time.perf_counter()
@@ -1825,7 +1825,7 @@ class StreamingService:
                 config_dict["skip_recall"] = not thread_has_prior_ai_message
                 # Who is in the chat, for the gate on every gateway: written now,
                 # just before the agent can make its first tool call.
-                invoke_kwargs: Dict[str, Any] = {}
+                invoke_kwargs: Dict[str, Any] = {"history": history} if builds_app else {}
                 pass_watch = self._pass_watch_for(agent_client, config_dict, thread_id, turn_id, caller, reservation.run_id)
                 if pass_watch is not None:
                     try:

@@ -330,14 +330,16 @@ class HarnessClient(AgentClient):
         config: Optional[Dict[str, Any]] = None,
         actor_id: Optional[str] = None,
         pass_key: Optional[str] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
+        """`history`: the stored conversation, for a harness that keeps no
+        memory. An argument and not a `config` key: `config` carries whatever
+        the browser sent."""
         harness_arn = (config.get("harness_arn") if config else None) or self.harness_arn
         if not harness_arn:
             yield EventFormatter.error("Harness ARN is required to invoke this agent.")
             return
 
-        # Set by the server for a harness without memory, from the stored thread.
-        history = config.get("history") if config else None
         messages = self._history(history) if history else self._latest_user_message(values)
         if not messages:
             yield EventFormatter.error("No messages provided")
