@@ -115,3 +115,30 @@ def test_tool_allowlist_is_scoped_to_its_gateway_and_fails_closed_on_old_passes(
     assert g.judge(_row(tool_grants={"other": []}), caller, "t___echo", 150) == ""
     del row["tool_grants"]
     assert g.judge(row, caller, "t___echo", 150) == "tool_not_allowed"
+
+
+def test_write_tool_without_a_grant_is_grant_required():
+    caller = caller_of(_req(HARNESS))
+    row = _row(tool_grants={caller.gateway_id: ["t___read"]}, grant_required=["t___w"])
+    assert g.judge(row, caller, "t___w", 150) == "grant_required"
+    # A tool the pass does not flag as write-gated is a plain allow-list miss.
+    assert g.judge(row, caller, "t___other", 150) == "tool_not_allowed"
+    # A granted write tool is in the allow-list and passes.
+    granted = _row(tool_grants={caller.gateway_id: ["t___read", "t___w"]}, grant_required=["t___w"])
+    assert g.judge(granted, caller, "t___w", 150) == ""
+
+
+def test_pass_without_the_field_judges_as_before():
+    caller = caller_of(_req(HARNESS))
+    assert g.judge(_row(tool_grants={caller.gateway_id: ["t___read"]}), caller, "t___w", 150) == "tool_not_allowed"
+
+
+def test_a_grant_required_value_that_is_not_a_list_is_absent():
+    caller = caller_of(_req(HARNESS))
+    for bad in (None, "t___w", {"t___w": True}, 7):
+        row = _row(tool_grants={caller.gateway_id: ["t___read"]}, grant_required=bad)
+        assert g.judge(row, caller, "t___w", 150) == "tool_not_allowed", bad
+
+
+def test_grant_required_has_its_own_sentence():
+    assert "권한을 요청" in g.REASONS["grant_required"]

@@ -35,6 +35,9 @@ from services.budget_service import BudgetService
 from services.grounding_service import GroundingService
 from core import config as _config
 from services.team_service import TeamService
+from services.gateway_tool_catalog import GatewayToolCatalog
+from services.tool_attribute_service import ToolAttributeService
+from services.tool_grant_service import ToolGrantService
 from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
 from services.directory_service import DirectoryService
@@ -74,6 +77,7 @@ from core.config import (
     POLICY_ENGINE_ID,
     MCP_GATEWAY_ARN,
     TEAM_SHARED_ACTIONS,
+    PLATFORM_ROLE_NAMES,
     SKILLS_BUCKET,
     ALLOWED_MODELS,
     BEDROCK_MODEL_ID,
@@ -262,6 +266,25 @@ team_repository = (
     else None
 )
 team_service = TeamService(repository=team_repository)
+
+
+def _fetch_gateway_tools():
+    # Lazy: routes.org imports this module, and it owns the gateway walk.
+    from routes.org import fetch_gateway_tools
+    return fetch_gateway_tools()
+
+
+# Gateway tool names (cached) and the admin's per-tool write / team-only marks.
+gateway_tool_catalog = GatewayToolCatalog(fetch=_fetch_gateway_tools)
+tool_attribute_service = ToolAttributeService(team_repository)
+# Personal, time-limited grants of write / team-only tools. Shared and
+# argument-conditioned tools never go through it (their rights come from Cedar).
+tool_grant_service = ToolGrantService(
+    team_repository, gateway_tool_catalog,
+    shared_actions=TEAM_SHARED_ACTIONS,
+    conditioned_actions=_config.TEAM_CONDITIONED_ACTIONS,
+    max_days=_config.TOOL_GRANT_MAX_DAYS,
+)
 # Attached here because streaming_service is built above, before teams exist (module order).
 streaming_service.team_service = team_service
 # Daily cost limits (per person and per team), checked at the start of each
@@ -312,6 +335,7 @@ team_provisioner = TeamProvisioner(
     policy_engine_id=POLICY_ENGINE_ID,
     gateway_arn=MCP_GATEWAY_ARN,
     shared_actions=TEAM_SHARED_ACTIONS,
+    platform_role_names=PLATFORM_ROLE_NAMES,
 )
 
 audit_service = AuditService(repository=team_repository)
@@ -379,6 +403,12 @@ turn_pass_service = TurnPassService(
         action: _config.DEMO_EXPENSE_TEAMS if action == f"{_config.PLATFORM}-platform-tools___approve_expense" else []
         for action in _config.TEAM_CONDITIONED_ACTIONS
     },
+    # Write / team-only marks and personal grants (decided in services/tool_access.py).
+    tool_attributes=tool_attribute_service,
+    tool_grants=tool_grant_service,
+    policy_engine=bool(POLICY_ENGINE_ID),
+    platform_roles=PLATFORM_ROLE_NAMES,
+    registry_target=_config.REGISTRY_GATEWAY_TARGET,
 )
 streaming_service.turn_pass_service = turn_pass_service
 # A gateway call this server signs (MCP app button, admin tool tester) gets a

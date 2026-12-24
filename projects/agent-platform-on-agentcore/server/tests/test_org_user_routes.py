@@ -13,7 +13,10 @@ from core.auth import AuthUser, require_admin  # noqa: E402
 from services.audit_service import AuditService  # noqa: E402
 from services.org_directory_service import InviteFailed, InviteHalfCreated, NotCognitoUser, OrgUser  # noqa: E402
 from services.team_service import TeamService  # noqa: E402
-from team_table_stub import seed  # noqa: E402
+import routes.tool_grants as tool_grant_routes  # noqa: E402
+from services.gateway_tool_catalog import GatewayToolCatalog  # noqa: E402
+from services.tool_grant_service import ToolGrantService  # noqa: E402
+from team_table_stub import Table as StubTable, seed  # noqa: E402
 
 ADMIN = AuthUser(sub="s-a", username="alice", email="alice@example.com", groups=["admin"])
 ROLES = {"finance": "arn:aws:iam::1:role/f"}
@@ -120,11 +123,15 @@ def setup_function():
     org._audit_override = AuditService(table)
     org._usage_override = Usage()
     org._table = table
+    items = StubTable()
+    tool_grant_routes._service_override = ToolGrantService(
+        items, GatewayToolCatalog(fetch=lambda: ["t___w", "t___x"]), shared_actions=[], conditioned_actions=[])
 
 
 def teardown_function():
     for name in ("_teams_override", "_directory_override", "_audit_override", "_usage_override"):
         setattr(org, name, None)
+    tool_grant_routes._service_override = None
 
 
 def test_admin_only_on_every_user_route():
@@ -229,6 +236,46 @@ def test_reset_and_delete_audit_and_404():
     with pytest.raises(HTTPException) as caught:
         org.get_user("ghost", user=ADMIN)
     assert caught.value.status_code == 404
+
+
+def _grant(sub, tool="t___w"):
+    return tool_grant_routes._service_override.grant(ADMIN, sub, tool, "분기 정산 티켓 생성 필요", 3)
+
+
+def test_deleting_a_user_removes_their_grants():
+    _grant("s-c")
+    _grant("s-c", "t___x")
+    _grant("s-b")
+    org.delete_user("s-c", user=ADMIN)
+    assert [k for k in tool_grant_routes._service_override._repo.items] == [("GRANT", "s-b#t___w")]
+
+
+def test_a_failing_grant_cleanup_surfaces_instead_of_leaving_grants_silently():
+    def boom(sub):
+        raise RuntimeError("table down")
+
+    tool_grant_routes._service_override.delete_for = boom
+    with pytest.raises(RuntimeError):
+        org.delete_user("s-c", user=ADMIN)
+    # Still there, so the admin can retry; nothing was audited as deleted.
+    assert "s-c" in org._directory_override.users
+    assert [e["action"] for e in org._table.audit] == []
+
+
+def test_user_detail_carries_that_persons_grants():
+    _grant("s-b")
+    _grant("s-c")
+    out = org.get_user("s-b", user=ADMIN)
+    assert [(g["sub"], g["tool"], g["status"]) for g in out["tool_grants"]] == [("s-b", "t___w", "active")]
+
+
+def test_user_detail_shows_no_grants_when_the_read_fails():
+    def boom(sub):
+        raise RuntimeError("table down")
+
+    tool_grant_routes._service_override.list_for = boom
+    out = org.get_user("s-b", user=ADMIN)
+    assert out["tool_grants"] == [] and out["sub"] == "s-b"
 
 
 def test_half_created_invite_is_reported_as_failed_and_audited():

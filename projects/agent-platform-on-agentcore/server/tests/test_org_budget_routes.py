@@ -10,11 +10,13 @@ from fastapi import HTTPException
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.auth import AuthUser, require_admin  # noqa: E402
-from routes import org  # noqa: E402
+from routes import org, tool_grants  # noqa: E402
 from services.audit_service import AuditService  # noqa: E402
 from services.budget_service import BudgetService  # noqa: E402
 from services.org_directory_service import NotCognitoUser, OrgUser  # noqa: E402
+from services.gateway_tool_catalog import GatewayToolCatalog  # noqa: E402
 from services.team_service import TeamService  # noqa: E402
+from services.tool_grant_service import ToolGrantService  # noqa: E402
 from team_table_stub import Table, seed  # noqa: E402
 
 ADMIN = AuthUser(sub="s-a", username="alice", email="alice@example.com", groups=["admin"])
@@ -72,11 +74,14 @@ def setup_function():
     org._ledger = Ledger()
     org._budget_override = BudgetService(settings=table, usage=org._ledger, today=lambda: TODAY)
     org._table = table
+    tool_grants._service_override = ToolGrantService(
+        table, GatewayToolCatalog(fetch=lambda: []), shared_actions=[], conditioned_actions=[])
 
 
 def teardown_function():
     for name in ("_teams_override", "_directory_override", "_audit_override", "_usage_override", "_budget_override"):
         setattr(org, name, None)
+    tool_grants._service_override = None
 
 
 def _audit(action):

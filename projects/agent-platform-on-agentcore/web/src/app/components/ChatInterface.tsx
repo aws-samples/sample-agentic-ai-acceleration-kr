@@ -27,6 +27,7 @@ import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { AgentSwitcher } from "@/app/components/AgentSwitcher";
 import { ThreadOverrides } from "@/app/components/ThreadOverrides";
+import { ToolAccessChip } from "@/app/components/ToolAccessChip";
 import { AttachmentBar } from "@/app/components/AttachmentBar";
 import { AgentStatusLine } from "@/app/components/AgentStatusLine";
 import {
@@ -1035,6 +1036,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
                 <div className="flex flex-shrink-0 items-center gap-1.5">
                   {/* Harness agents only; renders nothing for a runtime. */}
+                  <ToolAccessChip />
                   <ThreadOverrides />
                   <AgentSwitcher />
                   <input

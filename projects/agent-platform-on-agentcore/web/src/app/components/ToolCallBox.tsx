@@ -11,6 +11,7 @@ import { fetchBrowserScreenshot, getScreenshotSettings } from "@/lib/browserScre
 import { JsonTree } from "@/app/components/JsonTree";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { looksLikeMarkdown, resultView } from "@/lib/mcp-tools";
+import { OPEN_TOOL_ACCESS_EVENT, gateDenial } from "@/app/components/toolAccess.mjs";
 
 /** Too big to sit inline on one row, so it gets a toggle instead. */
 const isLongText = (text: string) =>
@@ -131,6 +132,10 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       () => !!resultText && looksLikeMarkdown(resultText),
       [resultText]
     );
+
+    /* A call the identity gate refused. Only a result that opens with the gate's
+       marker counts; any other error keeps the ordinary display. */
+    const denial = gateDenial(result);
 
     const copyable =
       view.kind === "json" ? view.raw : view.kind === "text" ? view.text : "";
@@ -316,6 +321,11 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
             <span className="truncate text-xs font-normal text-muted-foreground">
               {name}
             </span>
+            {denial && (
+              <span className="shrink-0 text-xxs font-medium text-destructive">
+                권한 거부
+              </span>
+            )}
           </span>
           {hasContent &&
             (isExpanded ? (
@@ -330,6 +340,18 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
               />
             ))}
         </Button>
+
+        {denial?.code === "grant_required" && (
+          <div className="border-t border-border px-2.5 py-1.5 text-xxs text-muted-foreground">
+            <button
+              type="button"
+              className="underline"
+              onClick={() => window.dispatchEvent(new Event(OPEN_TOOL_ACCESS_EVENT))}
+            >
+              도구 목록 열기
+            </button>
+          </div>
+        )}
 
         {isExpanded && hasContent && (
           <div className="space-y-3 border-t border-border p-2.5">

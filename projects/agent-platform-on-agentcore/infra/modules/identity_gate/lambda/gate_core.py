@@ -25,6 +25,7 @@ REASONS: Dict[str, str] = {
     "wrong_caller": "이 대화의 에이전트가 아닌 곳에서 온 호출입니다.",
     "gateway_not_allowed": "이 사용자는 이 게이트웨이의 도구를 사용할 권한이 없습니다.",
     "tool_not_allowed": "이 사용자의 팀에 허용되지 않은 도구입니다.",
+    "grant_required": "상태를 바꾸는 도구라 승인된 권한이 필요합니다. 채팅의 도구 목록에서 권한을 요청할 수 있습니다.",
     "error": "사용자를 확인하는 중 문제가 생겨 도구를 실행하지 않았습니다.",
 }
 
@@ -166,6 +167,11 @@ def judge(row: Optional[Dict[str, Any]], caller: Caller, tool_name: str, now: in
     if caller.gateway_id in grants:
         allowed = grants[caller.gateway_id]
         if not isinstance(allowed, list) or tool_name not in allowed:
+            # Older servers write no `grant_required`; a non-list value is
+            # treated the same, so those passes keep the plain reason.
+            needs_grant = row.get("grant_required")
+            if isinstance(needs_grant, list) and tool_name in needs_grant:
+                return "grant_required"
             return "tool_not_allowed"
     elif tool_name in (row.get("denied_tools") or []):
         return "tool_not_allowed"

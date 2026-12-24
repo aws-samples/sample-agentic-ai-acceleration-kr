@@ -21,7 +21,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Import routers
-from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps
+from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps, tool_grants
 from core.config import APP_HOSTING_RECONCILE_SECONDS, BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_SECONDS
 from core import config as _config
 from core.deploy_guard import refuse_auth_bypass
@@ -137,6 +137,7 @@ app.include_router(knowledge.router)
 app.include_router(insights.router)
 app.include_router(settings.router)
 app.include_router(org.router)
+app.include_router(tool_grants.router)
 app.include_router(apps.router)
 
 

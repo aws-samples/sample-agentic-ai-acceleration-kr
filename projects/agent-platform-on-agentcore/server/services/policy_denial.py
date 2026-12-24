@@ -54,7 +54,7 @@ def is_policy_denial(result: Any) -> bool:
 # result is text an agent or a tool can shape.
 IDENTITY_REASONS = (
     "no_pass", "expired", "bad_key", "wrong_caller",
-    "gateway_not_allowed", "tool_not_allowed", "error",
+    "gateway_not_allowed", "tool_not_allowed", "grant_required", "error",
 )
 # The tag opens the gate's message, followed by its fixed words; an agent may
 # put a short error prefix before it on the same line. A tag further into a

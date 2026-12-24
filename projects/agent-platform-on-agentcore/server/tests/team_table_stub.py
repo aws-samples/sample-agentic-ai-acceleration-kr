@@ -41,9 +41,9 @@ class Table:
         self._check()
         self.items.pop((pk, sk), None)
 
-    def list_items(self, pk):
+    def list_items(self, pk, prefix=""):
         self._check()
-        return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk}
+        return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk and sk.startswith(prefix)}
 
     def append_audit(self, entry):
         self.audit.append(entry)

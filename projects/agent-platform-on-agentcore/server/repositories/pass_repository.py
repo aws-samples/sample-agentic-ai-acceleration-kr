@@ -92,15 +92,17 @@ class PassRepository(DynamoDBRepository):
             raise
 
     def renew_if(self, session_id: str, turn_id: str, now: int, expires_at: int,
-                 gateways: list, denied_tools: list, tool_grants: dict) -> bool:
+                 gateways: list, denied_tools: list, tool_grants: dict, grant_required: list) -> bool:
         """A renewal can update only its existing pass, even after cancellation."""
         try:
             self.table.update_item(
                 Key={"pk": f"PASS#{session_id}", "sk": "PASS"},
-                UpdateExpression="SET expires_at = :e, gateways = :g, denied_tools = :d, tool_grants = :a",
+                UpdateExpression=("SET expires_at = :e, gateways = :g, denied_tools = :d, tool_grants = :a, "
+                                  "grant_required = :r"),
                 ConditionExpression="turn_id = :t AND expires_at > :now",
                 ExpressionAttributeValues={":t": turn_id, ":now": now, ":e": expires_at,
-                                           ":g": gateways, ":d": denied_tools, ":a": tool_grants},
+                                           ":g": gateways, ":d": denied_tools, ":a": tool_grants,
+                                           ":r": grant_required},
             )
             return True
         except ClientError as exc:

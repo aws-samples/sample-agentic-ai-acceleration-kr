@@ -88,3 +88,14 @@ def test_cost_alert_float_is_stored_as_decimal_and_read_back_as_float():
     stored = t.items[("TEAM", "hr")]["daily_cost_alert_usd"]
     assert isinstance(stored, Decimal) and stored == Decimal("3.5")
     assert svc.get("hr").daily_cost_alert_usd == pytest.approx(3.5)
+
+
+def test_list_items_without_a_prefix_queries_the_whole_partition_and_with_one_narrows_by_sort_key():
+    t = FakeTable(pages=[{"Items": [{"pk": "GRANT", "sk": "u1#t", "status": "active"}]}, {"Items": []}])
+    r = repo(t)
+    assert r.list_items("GRANT") == {"u1#t": {"status": "active"}}
+    r.list_items("GRANT", "u1#")
+    whole, narrowed = (q["KeyConditionExpression"].get_expression() for q in t.queries)
+    assert whole["operator"] == "=" and narrowed["operator"] == "AND"
+    assert narrowed["values"][1].get_expression()["operator"] == "begins_with"
+    assert narrowed["values"][1].get_expression()["values"][1] == "u1#"

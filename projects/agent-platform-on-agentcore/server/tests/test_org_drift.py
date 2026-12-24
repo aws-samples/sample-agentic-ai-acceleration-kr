@@ -82,3 +82,12 @@ def test_without_a_pool_group_kinds_are_skipped():
     out = compute_drift(None, [team("hr"), team("finance", managed_by="workshop")],
                         {"hr": {"role": True, "policies": {"tools": True}}})
     assert out == []
+
+
+def test_platform_forbid_differs_only_when_live_and_wanted_sets_differ():
+    same = compute_drift(None, [], {}, forbid={"live": ["b", "a"], "wanted": ["a", "b"]})
+    assert same == []
+    items = compute_drift(None, [], {}, forbid={"live": ["a"], "wanted": ["a", "b"]})
+    assert [(i["kind"], i["actions"]) for i in items] == [("platform_forbid", ["reapply"])]
+    assert "b" in items[0]["detail"]
+    assert compute_drift(None, [], {}, forbid=None) == []

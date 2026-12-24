@@ -8,7 +8,7 @@ import functools
 import logging
 import time
 from datetime import datetime
-from typing import AsyncIterator, Callable, Dict, Any, Optional, List
+from typing import AsyncIterator, Callable, Dict, Any, Optional, List, Tuple
 from fastapi.responses import StreamingResponse
 
 from services.artifact_service import ArtifactService
@@ -698,6 +698,27 @@ async def _off_loop(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """
     return await asyncio.to_thread(fn, *args, **kwargs)
 
+
+def turn_principal(agent_client: Any, config: Dict[str, Any]) -> Tuple[Dict[str, str], str, List[str]]:
+    """Who a turn's tool calls arrive as: `(agent, role, attached_gateway_ids)`.
+
+    The turn pass and the "my tools" view both ask this, so they cannot
+    disagree about the role or the gateways. A harness is read from the
+    control plane (blocking); a runtime needs no call.
+    """
+    record_id = config.get("registry_record_id") or ""
+    if isinstance(agent_client, HarnessClient):
+        harness_arn = config.get("harness_arn") or agent_client.harness_arn
+        context = agent_client.turn_context(harness_arn, config.get("qualifier"))
+        agent = {"kind": "harness", "id": context["harness_id"], "record_id": record_id}
+        return agent, context["role_name"], context["gateway_ids"]
+    runtime_arn = config.get("agent_runtime_arn") or getattr(agent_client, "agent_runtime_arn", "") or ""
+    agent = {"kind": "runtime", "id": runtime_arn.rsplit("/", 1)[-1], "record_id": record_id}
+    # A runtime agent reaches the platform gateway only, under the one role
+    # every runtime agent runs as.
+    return agent, IDENTITY_GATE_RUNTIME_ROLE, []
+
+
 class StreamingService:
     """Service for handling thread streaming"""
 
@@ -1282,20 +1303,9 @@ class StreamingService:
                 raise PassUnavailable(PASS_UNAVAILABLE_MESSAGE)
             return None
         session_id = AgentCoreClient._session_id(thread_id)
-        record_id = config.get("registry_record_id") or ""
 
         def issue() -> str:
-            if isinstance(agent_client, HarnessClient):
-                harness_arn = config.get("harness_arn") or agent_client.harness_arn
-                context = agent_client.turn_context(harness_arn, config.get("qualifier"))
-                agent = {"kind": "harness", "id": context["harness_id"], "record_id": record_id}
-                role, attached = context["role_name"], context["gateway_ids"]
-            else:
-                runtime_arn = config.get("agent_runtime_arn") or getattr(agent_client, "agent_runtime_arn", "") or ""
-                agent = {"kind": "runtime", "id": runtime_arn.rsplit("/", 1)[-1], "record_id": record_id}
-                # A runtime agent reaches the platform gateway only, under the
-                # one role every runtime agent runs as.
-                role, attached = IDENTITY_GATE_RUNTIME_ROLE, []
+            agent, role, attached = turn_principal(agent_client, config)
             return service.issue(session_id=session_id, user=caller, agent=agent, principal_role=role,
                                  attached_gateway_ids=attached, thread_id=thread_id, turn_id=turn_id)
 

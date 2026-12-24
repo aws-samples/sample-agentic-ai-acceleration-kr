@@ -115,3 +115,10 @@ def test_cedar_actions_keep_only_gateway_names():
 def test_harness_allowed_tools_rewrites_gateway_names_and_keeps_order():
     tools = ["@builtin", "bap-platform-tools___calculate", "@*/bap-platform-tools___calculate", "*"]
     assert harness_allowed_tools(tools) == ["@builtin", "@*/bap-platform-tools___calculate", "*"]
+
+
+def test_reasoned_tools_keeps_reads_and_reasoned_writes():
+    from models.team import TeamConfig, ToolReason, reasoned_tools
+    team = TeamConfig(name="dx", allowed_tools=["t___read", "t___w1", "t___w2", "@builtin"],
+                      tool_reasons={"t___w1": ToolReason(reason="분기 정산 티켓 생성")})
+    assert reasoned_tools(team, {"t___w1", "t___w2"}) == ["t___read", "t___w1"]

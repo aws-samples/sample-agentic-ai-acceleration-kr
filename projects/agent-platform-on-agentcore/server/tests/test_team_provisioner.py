@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from models.team import TeamConfig  # noqa: E402
 from services.team_provisioner import (  # noqa: E402
     ProvisionError, TeamProvisioner, account_id_of, cedar_statement, model_arns_for,
-    policy_name, role_arn, role_name, role_path, role_policy_document,
+    platform_forbid_name, platform_forbid_statement, policy_name, role_arn, role_name, role_path,
+    role_policy_document,
 )
 
 ACCOUNT = "123456789012"
@@ -125,7 +126,7 @@ class AgentCore:
     def get_policy(self, policyEngineId, policyId):
         if policyId not in self.policies:
             raise err("ResourceNotFoundException")
-        return {"policyId": policyId}
+        return {"policyId": policyId, "definition": self.policies[policyId].get("definition", {})}
 
     def delete_policy(self, policyEngineId, policyId):
         self.calls.append(("delete_policy", policyId))
@@ -133,12 +134,14 @@ class AgentCore:
         return {}
 
 
-def provisioner(cognito=None, iam=None, agentcore=None, *, engine="eng-1", gateway=GATEWAY, shared=("bap-web-search___WebSearch",)):
+def provisioner(cognito=None, iam=None, agentcore=None, *, engine="eng-1", gateway=GATEWAY, shared=("bap-web-search___WebSearch",),
+                platform_roles=()):
     return TeamProvisioner(
         cognito or Cognito(), iam or Iam(), agentcore or AgentCore(),
         user_pool_id="pool-1", project="bap", region="us-east-1", account_id=ACCOUNT,
         boundary_arn=BOUNDARY, skills_bucket="bap-skills", policy_engine_id=engine, gateway_arn=gateway,
         shared_actions=list(shared), propagation_seconds=10, sleep=lambda s: None,
+        platform_role_names=list(platform_roles),
     )
 
 
@@ -364,3 +367,110 @@ def test_refresh_rewrites_ready_platform_roles_only_and_reports_failures():
     ])
     assert failed == ["bad"]
     assert list(iam.inline) == [role_name("bap", "ok")]
+
+
+# ── platform forbid policy ─────────────────────────────────────────────────
+def test_forbid_statement_names_every_platform_role_and_action():
+    s = platform_forbid_statement(GATEWAY, ACCOUNT, ["bap-agent-runtime", "bap-ecs-task"], ["t___a", "t___b"])
+    assert s.startswith("forbid(principal is AgentCore::IamEntity, action in [")
+    assert 'AgentCore::Action::"t___a", AgentCore::Action::"t___b"' in s
+    assert f'resource == AgentCore::Gateway::"{GATEWAY}"' in s
+    assert s.count("assumed-role/bap-agent-runtime") == 2 and " || " in s
+    assert "assumed-role/bap-ecs-task" in s
+
+
+def test_forbid_statement_sorts_actions_so_the_same_set_gives_the_same_text():
+    a = platform_forbid_statement(GATEWAY, ACCOUNT, ["r"], ["t___b", "t___a"])
+    assert a == platform_forbid_statement(GATEWAY, ACCOUNT, ["r"], ["t___a", "t___b"])
+
+
+def test_forbid_statement_rejects_unsafe_names():
+    with pytest.raises(ValueError):
+        platform_forbid_statement(GATEWAY, "1", ['x"y'], ["t___a"])
+    with pytest.raises(ValueError):
+        platform_forbid_statement(GATEWAY, "1", ["r"], ['a"b'])
+    with pytest.raises(ValueError):
+        platform_forbid_statement(GATEWAY, "1", [], ["t___a"])
+
+
+def test_platform_forbid_name_is_not_the_terraform_name():
+    assert platform_forbid_name("my-proj") == "my_proj_platform_restricted"
+
+
+def test_sync_creates_then_updates_then_deletes():
+    ac = AgentCore()
+    prov = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"])
+    pid = prov.sync_platform_forbid(["t___a"])
+    assert ("create_policy", "bap_platform_restricted") in ac.calls
+    assert prov.sync_platform_forbid(["t___a", "t___b"]) == pid
+    assert ("update_policy", pid) in ac.calls
+    assert 't___b' in ac.policies[pid]["definition"]["cedar"]["statement"]
+    assert prov.sync_platform_forbid([]) is None
+    assert pid not in ac.policies
+
+
+def test_sync_empty_with_no_policy_is_a_noop():
+    ac = AgentCore()
+    assert provisioner(agentcore=ac, platform_roles=["r"]).sync_platform_forbid([]) is None
+    assert ac.calls == []
+
+
+def test_sync_without_policy_engine_is_a_noop():
+    ac = AgentCore()
+    assert provisioner(agentcore=ac, engine="", platform_roles=["r"]).sync_platform_forbid(["t___a"]) is None
+    assert ac.calls == []
+
+
+def test_sync_with_actions_but_no_platform_roles_is_a_provision_error():
+    with pytest.raises(ProvisionError) as exc:
+        provisioner().sync_platform_forbid(["t___a"])
+    assert exc.value.step == "cedar_policy"
+
+
+def test_sync_unsafe_action_is_a_provision_error():
+    with pytest.raises(ProvisionError) as exc:
+        provisioner(platform_roles=["r"]).sync_platform_forbid(['a"b'])
+    assert exc.value.step == "cedar_policy"
+
+
+def test_sync_aws_failure_is_a_provision_error():
+    class Boom(AgentCore):
+        def create_policy(self, **kw):
+            raise err("ThrottlingException")
+    with pytest.raises(ProvisionError) as exc:
+        provisioner(agentcore=Boom(), platform_roles=["r"]).sync_platform_forbid(["t___a"])
+    assert exc.value.step == "cedar_policy"
+
+
+def test_sync_adopts_a_policy_another_task_created_after_our_lookup():
+    # Two server tasks race: ours listed nothing, then the create hit "already exists".
+    class Racing(AgentCore):
+        def __init__(self):
+            super().__init__()
+            self.listed = 0
+
+        def list_policies(self, policyEngineId, nextToken=None):
+            self.listed += 1
+            if self.listed == 1:
+                return {"policies": []}
+            return super().list_policies(policyEngineId, nextToken)
+
+    ac = Racing()
+    ac.policies["pol-x"] = {"name": "bap_platform_restricted", "definition": {"cedar": {"statement": "old"}}}
+    pid = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"]).sync_platform_forbid(["t___a"])
+    assert pid == "pol-x"
+    assert ("update_policy", "pol-x") in ac.calls
+    assert "t___a" in ac.policies["pol-x"]["definition"]["cedar"]["statement"]
+
+
+def test_platform_forbid_actions_reads_the_live_policy():
+    prov = provisioner(platform_roles=["bap-agent-runtime"])
+    assert prov.platform_forbid_actions() is None
+    prov.sync_platform_forbid(["t___b", "t___a"])
+    assert prov.platform_forbid_actions() == ["t___a", "t___b"]
+    prov.sync_platform_forbid([])
+    assert prov.platform_forbid_actions() is None
+
+
+def test_platform_forbid_actions_without_policy_engine_is_none():
+    assert provisioner(engine="", platform_roles=["r"]).platform_forbid_actions() is None
