@@ -4,16 +4,18 @@
 #
 # Everyone who may chat with the builder can have it run any shell command, and
 # a command can use this role's credentials. So the role is its own, not the
-# shared harness role: it calls models, pulls its image, keeps its own
-# conversation and writes logs. No gateway, browser, bucket or secret.
+# shared harness role: it calls the deployment's models, pulls its image and
+# writes logs. No gateway, browser, bucket, secret or Memory: a harness's Memory
+# holds every person's conversations, so the builder runs without one.
 
 data "aws_caller_identity" "current" {}
 
 locals {
   account = data.aws_caller_identity.current.account_id
-  # AgentCore names a harness's Memory and workload identity after the harness,
-  # which is what lets the statements below name only this one's.
+  # AgentCore names a harness's workload identity after the harness, which is
+  # what lets the statement below name only this one's.
   harness_name = "${replace(var.project, "-", "_")}_app_builder"
+  model_ids    = distinct(var.model_ids)
 }
 
 resource "aws_ecr_repository" "this" {
@@ -72,14 +74,20 @@ resource "aws_iam_role" "this" {
 }
 
 data "aws_iam_policy_document" "this" {
+  # The deployment's own list (bedrock_model_id, allowed_models), not any model
+  # in the account. A command can still call these directly, outside the
+  # platform's usage ledger and guardrail (docs/app-builder.md).
   statement {
     sid     = "BedrockModelInvocation"
     actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = [
-      "arn:aws:bedrock:*::foundation-model/*",
-      "arn:aws:bedrock:*:${local.account}:inference-profile/*",
-      "arn:aws:bedrock:*:${local.account}:application-inference-profile/*",
-    ]
+    resources = concat(
+      [for id in local.model_ids : "arn:aws:bedrock:*:${local.account}:inference-profile/${id}"],
+      # The model behind a cross-region profile (`global.`, `us.`, ...).
+      distinct([for id in local.model_ids : "arn:aws:bedrock:*::foundation-model/${replace(id, "/^(global|us|eu|apac|jp|au|ca)\\./", "")}*"]),
+      # One per agent when the deployment routes cost through them; their ids
+      # are not known before the server makes them.
+      var.cost_profiles ? ["arn:aws:bedrock:*:${local.account}:application-inference-profile/*"] : [],
+    )
   }
 
   # The server adds the guardrail to every harness model call (harness_role).
@@ -113,18 +121,6 @@ data "aws_iam_policy_document" "this" {
     sid       = "ImagePullTokens"
     actions   = ["ecr:GetAuthorizationToken", "ecr-public:GetAuthorizationToken", "sts:GetServiceBearerToken"]
     resources = ["*"]
-  }
-
-  statement {
-    sid = "OwnConversationMemory"
-    actions = [
-      "bedrock-agentcore:CreateEvent",
-      "bedrock-agentcore:DeleteEvent",
-      "bedrock-agentcore:GetEvent",
-      "bedrock-agentcore:ListEvents",
-      "bedrock-agentcore:RetrieveMemoryRecords",
-    ]
-    resources = ["arn:aws:bedrock-agentcore:${var.region}:${local.account}:memory/${local.harness_name}-*"]
   }
 
   statement {

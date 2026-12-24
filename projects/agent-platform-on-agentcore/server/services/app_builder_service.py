@@ -39,6 +39,10 @@ PROMPT_PATH = Path(__file__).resolve().parents[1] / "data" / "app_builder_prompt
 # browser, no web_fetch. The role it runs as could not use them either.
 ALLOWED_TOOLS = ["shell", "read", "write", "edit", "todo_write", "retrieve_context"]
 MAX_ITERATIONS = 150
+# None. A harness's Memory holds everyone's conversations with it, and its role
+# has to be able to read them; here anyone chatting can have the shell use that
+# role. The server sends each turn the person's own conversation instead.
+MEMORY = {"disabled": {}}
 TURN_SECONDS = 3600
 
 # A restore that has to reinstall added packages is the slow case.
@@ -67,7 +71,7 @@ class AppBuilderService:
         self.artifacts = artifacts
         self.image_uri = image_uri
         self.role_arn = role_arn
-        # Terraform decides it: the role may read only the Memory named after it.
+        # Terraform decides it: the role names the workload identity after it.
         self.name = name
         self.subnets = subnets or []
         self.security_groups = security_groups or []
@@ -111,6 +115,7 @@ class AppBuilderService:
                     "executionRoleArn": self.role_arn,
                     "environmentArtifact": self._artifact(),
                     "environment": self._environment(),
+                    "memory": MEMORY,
                 })
                 return True
             if found.status not in ("READY", "UPDATE_FAILED"):
@@ -119,6 +124,7 @@ class AppBuilderService:
                 harnessId=found.harness_id,
                 environmentArtifact={"optionalValue": self._artifact()},
                 environment=self._environment(),
+                memory={"optionalValue": MEMORY},
                 systemPrompt=[{"text": self._prompt()}],
                 allowedTools=ALLOWED_TOOLS,
             )
