@@ -180,6 +180,12 @@ def role_policy_document(
         account = guardrail.split(":")[4]
         statements.append({"Sid": "ApplyGuardrail", "Effect": "Allow", "Action": ["bedrock:ApplyGuardrail"],
                            "Resource": [guardrail, f"arn:aws:bedrock:*:{account}:guardrail-profile/*"]})
+    # A team harness with confirm patterns calls the hook Lambda as this role
+    # (same statement as the terraform module, and inside the boundary).
+    hook = getattr(cfg, "TOOL_APPROVAL_LAMBDA_ARN", "")
+    if hook:
+        statements.append({"Sid": "ToolConfirmationHook", "Effect": "Allow",
+                           "Action": ["lambda:InvokeFunction"], "Resource": [hook]})
     return {"Version": "2012-10-17", "Statement": statements}
 
 

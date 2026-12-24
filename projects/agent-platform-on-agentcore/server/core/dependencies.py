@@ -273,6 +273,24 @@ streaming_service.grounding_service = GroundingService(
     guardrail_id=_config.GROUNDING_GUARDRAIL_ID, guardrail_version=_config.GROUNDING_GUARDRAIL_VERSION
 )
 
+# Tool confirmation: a harness asks the person in the chat before it runs a tool
+# its builder marked. The table is shared with the hook Lambda
+# (infra/modules/tool_approval). Without the table or the Lambda's ARN the
+# service is unconfigured: nothing is asked and no harness can be given
+# confirm patterns.
+from repositories.approval_repository import ApprovalRepository
+from services.tool_approval_service import ToolApprovalService
+
+approval_repository = (
+    ApprovalRepository(table_name=_config.TOOL_APPROVAL_TABLE, region_name=AWS_REGION)
+    if _config.TOOL_APPROVAL_TABLE
+    else None
+)
+tool_approval_service = ToolApprovalService(
+    repository=approval_repository, lambda_arn=_config.TOOL_APPROVAL_LAMBDA_ARN
+)
+streaming_service.tool_approval_service = tool_approval_service
+
 import core.auth as _auth
 _auth.entra_team_resolver = team_service.teams_for_entra_groups
 
@@ -446,6 +464,7 @@ def verify_tables() -> None:
         user_repository,
         run_repository,
         app_repository,
+        approval_repository,
     ):
         if repository is not None:
             repository.verify()

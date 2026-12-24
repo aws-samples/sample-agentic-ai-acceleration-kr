@@ -18,6 +18,19 @@ export interface ToolCall {
    * is exactly the old behaviour.
    */
   contentOffset?: number;
+  /**
+   * The confirmation card's question, while a harness holds this call until the
+   * person answers (hooks/toolApproval.mjs). Live only; never stored.
+   */
+  approvalRequest?: {
+    toolName: string;
+    input: string;
+    inputTruncated: boolean;
+    /** Epoch seconds after which the call is refused unanswered. */
+    expiresAt?: number;
+  };
+  /** How the card was answered. Stored with the call, so a reopened thread shows it. */
+  approval?: "allowed" | "allowed_for_thread" | "denied" | "expired";
 }
 
 /**

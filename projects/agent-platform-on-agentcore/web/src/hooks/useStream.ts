@@ -12,6 +12,8 @@ import { settlePendingToolCalls } from "./settleToolCalls.mjs";
 // Where a toolResult lands, likewise pure — see applyToolResult.test.mjs for the
 // overwrite contract it shares with the server.
 import { applyToolResult } from "./applyToolResult.mjs";
+// Confirmation cards for harness tool calls — see toolApproval.test.mjs.
+import { applyApprovalRequest, applyApprovalResolved, closeOpenApprovals } from "./toolApproval.mjs";
 // Closing a tool-use block on contentBlockStop, likewise pure — see closeToolUse.test.mjs.
 import { closeToolUse } from "./closeToolUse.mjs";
 // The stored transcript minus the turn in flight, for reopening a busy thread —
@@ -694,6 +696,21 @@ export function useStream<T = any>(options: UseStreamOptions) {
                       ...prev,
                       messages: applyToolResult(prev.messages, eventData),
                     }));
+                  } else if (eventObj.toolApprovalRequest || eventObj.toolApprovalResolved) {
+                    // A harness is holding a tool call until the person answers
+                    // its card, or that card has just been answered. Both are
+                    // written onto the call itself, where the card is drawn.
+                    const asked = Boolean(eventObj.toolApprovalRequest);
+                    eventData = asked
+                      ? eventObj.toolApprovalRequest
+                      : eventObj.toolApprovalResolved;
+                    const payload = eventData;
+                    setState((prev) => ({
+                      ...prev,
+                      messages: asked
+                        ? applyApprovalRequest(prev.messages, payload)
+                        : applyApprovalResolved(prev.messages, payload),
+                    }));
                   } else if (eventObj.chart || eventObj.verification) {
                     // Both arrive after the answer text and belong to the turn
                     // that produced them, so they attach to the assistant
@@ -1027,7 +1044,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
         if (!abortController.signal.aborted) {
           setState((prev) => ({
             ...prev,
-            messages: settlePendingToolCalls(prev.messages),
+            messages: settlePendingToolCalls(closeOpenApprovals(prev.messages)),
             isLoading: false,
             status: undefined,
           }));
@@ -1180,8 +1197,8 @@ export function useStream<T = any>(options: UseStreamOptions) {
               // again (the composer puts the text back), so it is neither shown
               // twice nor sent as history with the next turn.
               messages: isRefusal(error)
-                ? withoutUnsentTurn(settlePendingToolCalls(prev.messages))
-                : settlePendingToolCalls(prev.messages),
+                ? withoutUnsentTurn(settlePendingToolCalls(closeOpenApprovals(prev.messages)))
+                : settlePendingToolCalls(closeOpenApprovals(prev.messages)),
               // Surfaced in the UI, not just handed to onError: the callers use
               // that purely to revalidate the thread list, so a refused request
               // would otherwise leave no trace on screen at all.
@@ -1233,7 +1250,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
         // spinner: the `catch` below deliberately skips an aborted request, and the
         // server's own frames are no longer being read. Stopping is the user saying
         // the turn is over, which is exactly when nothing may still look busy.
-        messages: settlePendingToolCalls(prev.messages),
+        messages: settlePendingToolCalls(closeOpenApprovals(prev.messages, "denied")),
       };
     });
   }, [apiClient]);

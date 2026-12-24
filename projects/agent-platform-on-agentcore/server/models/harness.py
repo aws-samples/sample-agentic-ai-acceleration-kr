@@ -237,6 +237,31 @@ def allowed_tools_without_shell(allowed_tools: Optional[List[str]], tool_names: 
     return out
 
 
+CONFIRM_TOOLS_MAX = 50
+# A bare tool name, or `@<server>` / `@<server>/<tool>`. A slash without the
+# `@` is not a form the hook reads, so it would never match.
+_CONFIRM_PATTERN_RE = re.compile(r"\*|[A-Za-z0-9_.*?\[\]-]+|@[A-Za-z0-9_.*?\[\]-]+(/[A-Za-z0-9_.*?\[\]-]+)?")
+
+
+def clean_confirm_tools(patterns: Optional[List[str]]) -> List[str]:
+    """Confirm patterns as stored: trimmed, de-duplicated, order kept.
+
+    Same forms as `allowedTools` (`*`, `@builtin`, `@<server>/<tool>`, a bare
+    tool name, globs). Raises ValueError on anything else: a pattern that can
+    never match would look like protection and give none.
+    """
+    out: List[str] = []
+    for raw in patterns or []:
+        entry = (raw or "").strip() if isinstance(raw, str) else ""
+        if not entry or len(entry) > 200 or not _CONFIRM_PATTERN_RE.fullmatch(entry):
+            raise ValueError(f"실행 전 확인 도구 패턴이 올바르지 않습니다: {raw!r}")
+        if entry not in out:
+            out.append(entry)
+    if len(out) > CONFIRM_TOOLS_MAX:
+        raise ValueError(f"실행 전 확인 도구는 {CONFIRM_TOOLS_MAX}개까지 지정할 수 있습니다.")
+    return out
+
+
 def model_block_parts(model: Optional[Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
     """(provider kind, config) of a stored or returned `model` block.
 
@@ -390,6 +415,9 @@ class ComposeHarnessRequest(BaseModel):
     builtin_tools: List[str] = []
     gateway_arns: List[str] = []
     allowed_tools: Optional[List[str]] = None
+    # Tools that ask the person in the chat before they run, in `allowedTools`
+    # pattern syntax (services/tool_approval_service.py). Empty = none.
+    confirm_tools: Optional[List[str]] = None
     max_iterations: Optional[int] = None
     timeout_seconds: Optional[int] = None
     # Output ceiling for one model call. Omitted, the service applies
@@ -431,6 +459,9 @@ class UpdateHarnessRequest(BaseModel):
     builtin_tools: Optional[List[str]] = None
     gateway_arns: Optional[List[str]] = None
     allowed_tools: Optional[List[str]] = None
+    # None leaves confirmation as it is; a list replaces it, and an empty list
+    # removes the hook.
+    confirm_tools: Optional[List[str]] = None
     max_iterations: Optional[int] = None
     timeout_seconds: Optional[int] = None
     max_tokens: Optional[int] = None
@@ -479,6 +510,10 @@ class HarnessSummary(BaseModel):
     allowed_tools: Optional[List[str]] = None
     truncation: Optional[TruncationSettings] = None
     memory: Optional[MemorySettings] = None
+    # Tools the builder marked for confirmation. Filled on a single-harness
+    # read only (a listing does not pay a table read per harness). None when
+    # they could not be read: unknown, which an edit must not save as "none".
+    confirm_tools: Optional[List[str]] = []
     # Each tool/skill by the source the form re-selects it with. Tool *names* are
     # derived and lossy (sanitised record names), so they are not what to match.
     gateway_arns: Optional[List[str]] = None
@@ -524,3 +559,5 @@ class HarnessCatalog(BaseModel):
     configured: bool
     # Registered model backends outside Bedrock (LiteLLM proxies, LLM gateways).
     llm_endpoints: List[LlmEndpoint] = []
+    # Whether "ask before this tool runs" is deployed (table + hook Lambda).
+    tool_confirmation: bool = False

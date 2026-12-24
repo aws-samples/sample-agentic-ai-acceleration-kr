@@ -32,7 +32,8 @@ import unicodedata
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, File, UploadFile
 from fastapi.responses import StreamingResponse, Response
-from typing import Optional, Dict, Any
+from typing import Literal, Optional, Dict, Any
+from pydantic import BaseModel
 from models import (
     Thread,
     ThreadStatus,
@@ -45,7 +46,11 @@ from core.dependencies import (
     streaming_service,
     attachment_service,
     browser_screenshot_service,
+    tool_approval_service,
 )
+from agents.agentcore_client import AgentCoreClient
+from services.audit_service import audit
+from services.tool_approval_service import AlreadyDecided, NoSuchCall
 from models.attachment import Attachment, UnsupportedAttachment
 from services.attachment_service import AttachmentNotFound, AttachmentsNotConfigured
 from services.browser_screenshot_service import (
@@ -343,6 +348,15 @@ def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> bool:
         return False
 
 
+def _owns(thread_id: str, user: AuthUser) -> bool:
+    """Whether the caller is the thread's owner — not admin, not "no such thread"."""
+    try:
+        thread_service.require_owned(thread_id, user.sub, is_admin=False)
+        return True
+    except (ThreadNotFound, ThreadForbidden):
+        return False
+
+
 @router.post("/{thread_id}/runs/cancel")
 def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends(current_user)):
     """Stop the run on this thread, if any.
@@ -360,7 +374,70 @@ def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends
         # bound to its reserver, so it can only ever cancel this caller's run.
         if exc.status_code != 404:
             raise
-    return {"cancelled": _cancel_run(thread_id, user, request)}
+    cancelled = _cancel_run(thread_id, user, request)
+    # A harness tool call may be waiting on a confirmation card. The run's own
+    # task refuses it as it stops; said here as well because this request may
+    # have landed on another task, and the waiting hook reads only the table.
+    # Only for the caller's own conversation: the not-found pass above lets any
+    # signed-in user reach this line with someone else's thread id, and an
+    # admin's pass does not make them the person the card asks.
+    if tool_approval_service.configured and (cancelled or _owns(thread_id, user)):
+        try:
+            tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id))
+        except Exception:
+            logger.warning("Could not release tool confirmations on thread %s", thread_id, exc_info=True)
+    return {"cancelled": cancelled}
+
+
+class ToolApprovalDecision(BaseModel):
+    decision: Literal["allow_once", "allow_for_thread", "deny"]
+
+
+@router.post("/{thread_id}/tool-approvals/{tool_call_id}")
+def decide_tool_approval(
+    thread_id: str,
+    tool_call_id: str,
+    body: ToolApprovalDecision,
+    user: AuthUser = Depends(current_user),
+):
+    """Answer "may this tool run?" for a harness tool call waiting on its
+    confirmation card (services/tool_approval_service.py).
+
+    Only the conversation's owner, and here an admin is somebody else: allowing
+    a tool is acting as that person, not administration — the same reason an
+    admin may not stream a run on another person's thread.
+
+    The answer is a row the waiting hook Lambda reads, so this needs no run on
+    this server task; the turn's own task sees the row change and updates the
+    card. 409 when the question was already answered or had lapsed.
+
+    The audit record names the tool and the scope, never the input: a tool
+    input can hold anything the conversation did.
+    """
+    if not tool_approval_service.configured:
+        raise HTTPException(status_code=404, detail="Tool confirmation is not enabled")
+    try:
+        thread_service.require_owned(thread_id, user.sub, is_admin=False)
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ThreadForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    # Derived here, never taken from the request: the session a caller may
+    # answer for is the one their own thread runs on.
+    session_id = AgentCoreClient._session_id(thread_id)
+    tool = tool_approval_service.tool_of(session_id, tool_call_id)
+    try:
+        outcome = tool_approval_service.decide(session_id, tool_call_id, body.decision, user.sub)
+    except NoSuchCall:
+        raise HTTPException(status_code=404, detail="확인을 기다리는 도구 호출이 없습니다.")
+    except AlreadyDecided:
+        raise HTTPException(status_code=409, detail="이미 처리되었거나 시간이 지난 요청입니다.")
+    if body.decision == "deny":
+        audit(user, "tool.deny", f"thread/{thread_id}", after={"tool": tool})
+    else:
+        audit(user, "tool.approve", f"thread/{thread_id}", after={
+            "tool": tool, "scope": "thread" if body.decision == "allow_for_thread" else "once"})
+    return {"outcome": outcome}
 
 
 @router.delete("/{thread_id}")

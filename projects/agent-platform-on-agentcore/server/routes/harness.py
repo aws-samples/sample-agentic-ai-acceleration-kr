@@ -26,9 +26,10 @@ router = APIRouter(prefix="/api/harnesses", tags=["harness"])
 
 _service = HarnessService()
 
-from core.dependencies import team_service  # noqa: E402 — after the singleton, like routes/registry.py
+from core.dependencies import team_service, tool_approval_service  # noqa: E402 — after the singleton, like routes/registry.py
 
 _service.teams = team_service
+_service.tool_approval = tool_approval_service
 
 
 def _readable_gateways(user: AuthUser) -> list:

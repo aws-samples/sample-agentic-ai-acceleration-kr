@@ -63,6 +63,20 @@ data "aws_iam_policy_document" "harness_execution" {
     }
   }
 
+  # A harness whose builder marked tools for confirmation calls this function
+  # as its `before_tool_call` hook, as this role. Without the grant the hook
+  # fails and (failureMode deny) every tool call of that harness is refused.
+  # In the boundary too, so team roles the server creates can carry it.
+  dynamic "statement" {
+    for_each = var.tool_approval_lambda_arn != "" ? [1] : []
+    content {
+      sid       = "ToolConfirmationHook"
+      effect    = "Allow"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [var.tool_approval_lambda_arn]
+    }
+  }
+
   statement {
     sid    = "ContainerImagePull"
     effect = "Allow"

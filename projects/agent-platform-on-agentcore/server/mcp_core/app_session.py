@@ -73,7 +73,9 @@ def parse_resource_result(result: Any, expected_uri: str) -> UiResourcePayload:
             f"요청한 URI와 응답이 다릅니다: 요청={expected_uri!r} 응답={uri!r}"
         )
 
-    mime_type = getattr(content, "mimeType", None)
+    # mcp 2.x는 필드를 snake_case(`mime_type`)로 바꿨다 — 2.x로 올린 뒤 `mimeType`만
+    # 읽어서 모든 앱이 None으로 거부됐다. 1.x/dict 형태 객체를 위해 camelCase도 본다.
+    mime_type = getattr(content, "mime_type", None) or getattr(content, "mimeType", None)
     if mime_type != APP_MIME_TYPE:
         raise ValueError(
             f"지원하지 않는 mimeType입니다: {mime_type!r} (기대: {APP_MIME_TYPE!r})"

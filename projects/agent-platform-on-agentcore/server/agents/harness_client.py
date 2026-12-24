@@ -184,6 +184,26 @@ class HarnessClient(AgentClient):
         _HARNESS_READS[harness_arn] = (time.monotonic(), harness)
         return harness
 
+    def turn_limit_seconds(self) -> Optional[int]:
+        """The harness's `timeoutSeconds`, or None when it has none or cannot be
+        read. Blocking; never raises.
+
+        Read for a tool confirmation card: a hook may wait past this limit, but
+        the harness then refuses the tool and ends the turn with
+        `timeout_exceeded` (probe harness, 2026-12-13), so an answer given after
+        it runs nothing.
+        """
+        try:
+            if self.control_client is None:
+                self.control_client = self._new_control_client()
+            if self.control_client is None:
+                return None
+            limit = self._read_harness(self.harness_arn).get("timeoutSeconds")
+            return int(limit) if limit else None
+        except Exception as exc:
+            logger.warning("Could not read the turn limit of %s: %s", self.harness_arn, exc)
+            return None
+
     def _tools_override(self, harness_arn: str, qualifier: Optional[str]) -> Optional[List[str]]:
         """endpoint_tools_override for this harness. Blocking; never raises.
 

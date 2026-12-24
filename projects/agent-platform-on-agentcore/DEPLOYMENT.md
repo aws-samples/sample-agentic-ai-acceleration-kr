@@ -228,6 +228,11 @@ user_password  = "<choose-a-password>"
 > 지금처럼 전체 공개로 두려면 `alb_ingress_cidrs = ["0.0.0.0/0"]` 을 적습니다. WAF 는 다음
 > apply 에서 새로 붙으므로, 한 NAT 주소 뒤의 사무실이라면 `waf_rate_limit`(기본 5분에 2,000건)을
 > 인원에 맞게 올리거나 `enable_waf = false` 로 둡니다.
+>
+> **툴 실행 전 확인**(Harness 조합 화면의 "실행 전 확인 툴")은 따로 켤 것이 없습니다. apply 가
+> DynamoDB 테이블 `<project>-tool-approvals` 와 Lambda `<project>-tool-approval-hook` 을 만들고
+> 서버에 연결합니다. 툴을 지정한 harness 가 없으면 둘 다 호출되지 않아 비용이 없습니다. 기존
+> 팀의 실행 역할에는 서버가 다음 기동 때 훅 호출 권한을 더합니다.
 
 ### apply
 

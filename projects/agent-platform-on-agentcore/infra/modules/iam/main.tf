@@ -94,6 +94,7 @@ data "aws_iam_policy_document" "task" {
       var.users_table_arn,
       var.teams_table_arn,
       var.runs_table_arn,
+      var.tool_approvals_table_arn,
     ]
   }
 

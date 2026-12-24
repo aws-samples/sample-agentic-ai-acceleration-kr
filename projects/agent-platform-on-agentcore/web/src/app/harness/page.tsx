@@ -58,7 +58,7 @@ import {
   type LlmEndpoint,
   type TruncationSettings,
 } from "@/lib/harness";
-import { compositionFromHarness } from "./harnessComposition.mjs";
+import { compositionFromHarness, confirmToolsField } from "./harnessComposition.mjs";
 import {
   EndpointModelFields,
   ModelSourceToggle,
@@ -526,6 +526,11 @@ export default function HarnessPage() {
   const [maxIterations, setMaxIterations] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState("");
   const [allowedTools, setAllowedTools] = useState("");
+  // Tools that ask the person in the chat before they run (comma-separated,
+  // same pattern syntax as the allow-list).
+  const [confirmTools, setConfirmTools] = useState("");
+  // False when the server could not read what is marked on the harness being edited.
+  const [confirmKnown, setConfirmKnown] = useState(true);
   const [truncationStrategy, setTruncationStrategy] =
     useState<TruncationSettings["strategy"]>("sliding_window");
   const [truncationCount, setTruncationCount] = useState("");
@@ -621,6 +626,8 @@ export default function HarnessPage() {
     setMaxIterations("");
     setTimeoutSeconds("");
     setAllowedTools("");
+    setConfirmTools("");
+    setConfirmKnown(true);
     setTruncationStrategy("sliding_window");
     setTruncationCount("");
     setMemoryExpiryDays("");
@@ -665,6 +672,8 @@ export default function HarnessPage() {
       setMaxIterations(detail.max_iterations ? String(detail.max_iterations) : "");
       setTimeoutSeconds(detail.timeout_seconds ? String(detail.timeout_seconds) : "");
       setAllowedTools((detail.allowed_tools ?? []).join(", "));
+      setConfirmTools((detail.confirm_tools ?? []).join(", "));
+      setConfirmKnown(detail.confirm_tools !== null);
       setTruncationStrategy(detail.truncation?.strategy ?? "sliding_window");
       setTruncationCount(
         detail.truncation?.messages_count ? String(detail.truncation.messages_count) : ""
@@ -720,6 +729,7 @@ export default function HarnessPage() {
         builtin_tools: builtins,
         gateway_arns: gatewayArns,
         allowed_tools: splitList(allowedTools),
+        confirm_tools: confirmToolsField(confirmTools, "update", Boolean(catalog?.tool_confirmation), confirmKnown),
         max_iterations: optionalInt(maxIterations),
         timeout_seconds: optionalInt(timeoutSeconds),
         truncation,
@@ -771,6 +781,7 @@ export default function HarnessPage() {
         builtin_tools: builtins,
         gateway_arns: gatewayArns,
         allowed_tools: splitList(allowedTools).length ? splitList(allowedTools) : undefined,
+        confirm_tools: confirmToolsField(confirmTools, "create", Boolean(catalog?.tool_confirmation)),
         max_tokens: optionalInt(maxTokens),
         max_iterations: optionalInt(maxIterations),
         timeout_seconds: optionalInt(timeoutSeconds),
@@ -1436,6 +1447,24 @@ export default function HarnessPage() {
                     </p>
                   </div>
 
+                  {catalog?.tool_confirmation && (
+                    <div className="grid gap-2">
+                      <Label htmlFor="h-confirm">실행 전 확인 툴</Label>
+                      <Input
+                        id="h-confirm"
+                        value={confirmTools}
+                        onChange={(e) => setConfirmTools(e.target.value)}
+                        placeholder="예: @builtin, *___send_mail"
+                        disabled={!confirmKnown}
+                      />
+                      <p className="text-xxs leading-normal text-muted-foreground">
+                        {confirmKnown
+                          ? "이 툴은 대화 중인 사용자가 허용해야 실행되며, 답을 기다리는 시간도 제한 시간에 포함됩니다."
+                          : "지금 설정을 읽지 못했습니다. 저장해도 기존 설정은 그대로 유지됩니다."}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="grid gap-2">
                       <Label htmlFor="h-trunc">컨텍스트 잘라내기</Label>
@@ -1559,6 +1588,7 @@ export default function HarnessPage() {
                           maxIterations && `반복 ${maxIterations}회`,
                           timeoutSeconds && `제한 ${timeoutSeconds}초`,
                           allowedTools.trim() && `허용 툴 ${splitList(allowedTools).length}개`,
+                          confirmTools.trim() && `실행 전 확인 ${splitList(confirmTools).length}개`,
                           team && `팀 ${team}`,
                           memoryExpiryDays && `메모리 ${memoryExpiryDays}일`,
                         ].filter(Boolean).join(" · ") || <span className="text-muted-foreground">서버 기본값</span>}

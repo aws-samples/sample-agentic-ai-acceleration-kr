@@ -1,5 +1,6 @@
 "use client";
 
+import { approvalFields } from "@/hooks/toolApproval.mjs";
 import React, {
   useState,
   useRef,
@@ -514,6 +515,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 status: existingStatus || defaultStatus,
                 result: result,
                 contentOffset,
+                // The confirmation card is drawn from these; see toolApproval.mjs.
+                ...approvalFields(toolCall as any),
               } as ToolCall;
             }
           );
