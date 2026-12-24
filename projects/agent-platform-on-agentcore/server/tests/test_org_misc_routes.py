@@ -74,7 +74,7 @@ class AttrRepo:
     def __init__(self):
         self.rows = {}
 
-    def list_items(self, pk):
+    def list_items(self, pk, prefix="", consistent=False):
         return {k: dict(v) for k, v in self.rows.items()}
 
     def put_item(self, pk, sk, item):
@@ -305,6 +305,13 @@ def test_drift_reports_a_forbid_policy_that_differs():
     items = [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
     assert len(items) == 1 and items[0]["actions"] == ["reapply"]
     org._provisioner_override.forbid_live = [FETCH]
+    assert not [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
+
+
+def test_drift_reads_the_marks_fresh_not_from_the_cache():
+    org._provisioner_override.forbid_live = [FETCH]
+    org._tool_attributes_override.all()  # this task cached "nothing is team-only"
+    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}  # another task saved the mark
     assert not [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
 
 

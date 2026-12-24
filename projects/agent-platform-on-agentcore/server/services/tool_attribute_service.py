@@ -45,7 +45,7 @@ class ToolAttributeService:
         with self._lock:
             if fresh or not self._loaded or self._clock() - self._loaded_at >= self._ttl:
                 try:
-                    self._cache = self._read()
+                    self._cache = self._read(consistent=fresh)
                     self._loaded, self._loaded_at = True, self._clock()
                 except Exception as exc:
                     if not self._loaded:
@@ -53,10 +53,11 @@ class ToolAttributeService:
                     logger.warning("tool attribute refresh failed, serving the last good value: %s", exc)
             return dict(self._cache)
 
-    def _read(self) -> Dict[str, ToolAttributes]:
+    def _read(self, consistent: bool = False) -> Dict[str, ToolAttributes]:
+        # A fresh read builds the forbid policy: it must see the mark just saved.
         if self._repo is None:
             return {}
-        rows = self._repo.list_items(TOOL_PK)
+        rows = self._repo.list_items(TOOL_PK, consistent=consistent)
         return {tool: ToolAttributes(write=bool(r.get("write")), team_only=bool(r.get("team_only")),
                                      updated_by=r.get("updated_by", ""), updated_at=r.get("updated_at", ""))
                 for tool, r in rows.items()}

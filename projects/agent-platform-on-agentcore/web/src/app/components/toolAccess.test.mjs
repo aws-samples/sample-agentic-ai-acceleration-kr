@@ -33,6 +33,12 @@ test("an allowed tool is described by its basis", () => {
   assert.equal(accessLine(t("personal", { expires_at: NOW + 7200 }), NOW), "개인 권한 · 2시간 남음");
 });
 
+test("an allowed tool without a team name reads without a leading blank", () => {
+  const t = (basis) => ({ allowed: true, basis, reason: "", team: "" });
+  assert.equal(accessLine(t("team"), NOW), "내 팀");
+  assert.equal(accessLine(t("conditioned"), NOW), "조건부");
+});
+
 test("a denied tool is described by its reason", () => {
   const d = (reason) => ({ allowed: false, basis: "", reason });
   assert.equal(accessLine(d("team"), NOW), "내 팀에 없는 도구");

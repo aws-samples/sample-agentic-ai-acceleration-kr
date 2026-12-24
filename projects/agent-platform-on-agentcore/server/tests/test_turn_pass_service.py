@@ -506,6 +506,27 @@ def test_a_personal_grant_is_capped_by_the_agent_role():
     assert repo.rows[(f"PASS#{SID}", "PASS")]["tool_grants"] == {"gw-main": ["t___x"]}
 
 
+def test_grant_required_lists_only_tools_a_grant_could_open_for_the_role():
+    svc = service(tool_attributes=Attributes({"t___w": (True, False), "t___wt": (True, True)}),
+                  tool_grants=Grants(), policy_engine=True, platform_roles=["bap-agent-runtime"])
+    # t___wt is team-only: a grant cannot open it on a platform agent, so it stays a plain denial.
+    assert svc.rights(NOBODY, [], principal_role="bap-agent-runtime").grant_required == ["t___w"]
+    assert svc.rights(NOBODY, [], principal_role="bap-agent-runtime").grants == {"gw-main": []}
+    # A role no team owns and that is not a platform role may call nothing.
+    assert svc.rights(NOBODY, [], principal_role="someone-else").grant_required == []
+
+
+def test_policy_engine_without_platform_roles_warns_once_at_startup(caplog):
+    with caplog.at_level("WARNING"):
+        service(tool_grants=Grants(), policy_engine=True, platform_roles=())
+    assert caplog.text.count("PLATFORM_ROLE_NAMES") == 1
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        service(tool_grants=Grants(), policy_engine=True, platform_roles=["bap-agent-runtime"])
+        service(tool_grants=Grants(), policy_engine=False, platform_roles=())
+    assert "PLATFORM_ROLE_NAMES" not in caplog.text
+
+
 def test_inactive_grants_open_nothing():
     rows = [grant("t___a", 99999, sub="u2", status="requested"), grant("t___b", 99999, sub="u2", status="revoked"),
             grant("t___c", 1000, sub="u2")]

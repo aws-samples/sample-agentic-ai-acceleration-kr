@@ -151,6 +151,9 @@ def access(record_id: str = Query(..., min_length=1), user: AuthUser = Depends(c
     unavailable = {"available": False}
     if passes.mode == "off" or not passes.managed_gateway:
         return unavailable
+    if passes.policy_engine and not passes.platform_roles:
+        # The platform roles' ceiling is unknown: do not claim every tool is beyond it.
+        return unavailable
     try:
         role, attached = _agent_of(live, config)
         inputs = passes.access_inputs(user)

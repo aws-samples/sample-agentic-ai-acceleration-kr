@@ -329,6 +329,7 @@ locals {
   drop_demo_tools = var.demo_tools ? [] : [
     "--drop-tool", "approve_expense",
     "--drop-tool", "lookup_salary",
+    "--drop-tool", "create_ticket",
   ]
   target_upsert_command = join(" ", concat([
     var.python_bin, local.script, "upsert",

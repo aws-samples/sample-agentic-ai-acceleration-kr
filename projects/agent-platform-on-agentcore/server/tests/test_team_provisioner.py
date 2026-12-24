@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models.team import TeamConfig  # noqa: E402
 from services.team_provisioner import (  # noqa: E402
-    ProvisionError, TeamProvisioner, account_id_of, cedar_statement, model_arns_for,
+    STEP_POLICY, ProvisionError, TeamProvisioner, account_id_of, cedar_statement, model_arns_for,
     platform_forbid_name, platform_forbid_statement, policy_name, role_arn, role_name, role_path,
     role_policy_document,
 )
@@ -474,3 +474,93 @@ def test_platform_forbid_actions_reads_the_live_policy():
 
 def test_platform_forbid_actions_without_policy_engine_is_none():
     assert provisioner(engine="", platform_roles=["r"]).platform_forbid_actions() is None
+
+
+# ── the platform forbid against a policy engine that validates asynchronously ──
+class Statused(AgentCore):
+    """Policies carry a status the way the live service does: each read of a
+    policy takes the next status from its queue and stays on the last one."""
+
+    def __init__(self, *statuses, reasons=()):
+        super().__init__()
+        self.queue = list(statuses)
+        self.reasons = list(reasons)
+
+    def get_policy(self, policyEngineId, policyId):
+        got = super().get_policy(policyEngineId, policyId)
+        status = self.queue.pop(0) if len(self.queue) > 1 else self.queue[0]
+        return {**got, "status": status, "statusReasons": self.reasons if status.endswith("_FAILED") else []}
+
+
+def slow_provisioner(ac, slept):
+    return TeamProvisioner(
+        Cognito(), Iam(), ac, user_pool_id="pool-1", project="bap", region="us-east-1", account_id=ACCOUNT,
+        boundary_arn=BOUNDARY, skills_bucket="bap-skills", policy_engine_id="eng-1", gateway_arn=GATEWAY,
+        shared_actions=[], propagation_seconds=10, sleep=slept.append, platform_role_names=["bap-agent-runtime"])
+
+
+def test_platform_forbid_skips_the_semantic_findings_a_forbid_always_trips():
+    # With no team holding the tool, the analyzer calls any forbid "Overly
+    # Restrictive" and FAIL_ON_ANY_FINDINGS rejects it. Schema checks run in either mode.
+    ac = AgentCore()
+    prov = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"])
+    pid = prov.sync_platform_forbid(["t___a"])
+    assert ac.policies[pid]["validationMode"] == "IGNORE_ALL_FINDINGS"
+    prov.sync_platform_forbid(["t___a", "t___b"])
+    assert ac.policies[pid]["validationMode"] == "IGNORE_ALL_FINDINGS"
+
+
+def test_sync_waits_for_the_policy_to_become_active():
+    slept = []
+    ac = Statused("CREATING", "CREATING", "ACTIVE")
+    assert slow_provisioner(ac, slept).sync_platform_forbid(["t___a"]) == "pol-1"
+    assert len(slept) == 2
+
+
+def test_sync_raises_and_removes_a_policy_the_engine_rejected():
+    ac = Statused("CREATING", "CREATE_FAILED", reasons=["Overly Restrictive: denies every request"])
+    with pytest.raises(ProvisionError) as exc:
+        slow_provisioner(ac, []).sync_platform_forbid(["t___a"])
+    assert exc.value.step == STEP_POLICY
+    assert "CREATE_FAILED" in exc.value.message and "Overly Restrictive" in exc.value.message
+    assert ac.policies == {}  # nothing dead left under the name
+
+
+def test_sync_replaces_a_policy_left_in_create_failed():
+    ac = Statused("CREATE_FAILED", "ACTIVE")
+    ac.policies["dead"] = {"name": "bap_platform_restricted", "definition": {"cedar": {"statement": "x"}}}
+    pid = slow_provisioner(ac, []).sync_platform_forbid(["t___a"])
+    assert pid != "dead" and "dead" not in ac.policies
+    assert "t___a" in ac.policies[pid]["definition"]["cedar"]["statement"]
+
+
+def test_sync_gives_up_when_the_policy_never_settles():
+    slept = []
+    with pytest.raises(ProvisionError) as exc:
+        slow_provisioner(Statused("CREATING"), slept).sync_platform_forbid(["t___a"])
+    assert exc.value.step == STEP_POLICY and slept
+
+
+def test_a_policy_that_is_not_active_forbids_nothing():
+    ac = Statused("CREATE_FAILED")
+    ac.policies["dead"] = {"name": "bap_platform_restricted", "definition": {"cedar": {
+        "statement": 'forbid(principal, action in [AgentCore::Action::"t___a"], resource);'}}}
+    assert slow_provisioner(ac, []).platform_forbid_actions() is None
+
+
+def test_sync_with_nothing_to_change_does_not_rewrite_the_policy():
+    # Saving a tool's write mark re-syncs the forbid; an unchanged policy must not cost a validation wait.
+    ac = AgentCore()
+    prov = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"])
+    pid = prov.sync_platform_forbid(["t___a"])
+    ac.calls.clear()
+    assert prov.sync_platform_forbid(["t___a"]) == pid
+    assert ("update_policy", pid) not in ac.calls
+
+
+def test_sync_rewrites_an_unchanged_policy_that_is_not_active():
+    ac = Statused("UPDATE_FAILED", "ACTIVE")
+    prov = slow_provisioner(ac, [])
+    ac.policies["p"] = {"name": "bap_platform_restricted", "definition": {"cedar": {"statement": "old"}}}
+    assert prov.sync_platform_forbid(["t___a"]) == "p"
+    assert ("update_policy", "p") in ac.calls

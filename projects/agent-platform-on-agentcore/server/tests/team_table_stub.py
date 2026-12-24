@@ -7,6 +7,8 @@ class Table:
         self.audit = []
         self.items = {}
         self.fail = fail
+        # `consistent` of each list_items call, in order.
+        self.list_reads = []
 
     def _check(self):
         if self.fail:
@@ -41,8 +43,9 @@ class Table:
         self._check()
         self.items.pop((pk, sk), None)
 
-    def list_items(self, pk, prefix=""):
+    def list_items(self, pk, prefix="", consistent=False):
         self._check()
+        self.list_reads.append(consistent)
         return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk and sk.startswith(prefix)}
 
     def append_audit(self, entry):

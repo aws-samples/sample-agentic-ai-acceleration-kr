@@ -115,14 +115,16 @@ class TeamRepository(DynamoDBRepository):
     def delete_item(self, pk: str, sk: str) -> None:
         self.table.delete_item(Key={"pk": pk, "sk": sk})
 
-    def list_items(self, pk: str, prefix: str = "") -> Dict[str, Dict[str, Any]]:
+    def list_items(self, pk: str, prefix: str = "", consistent: bool = False) -> Dict[str, Dict[str, Any]]:
         """Every row of one partition (or only those whose sort key starts with
-        `prefix`), keyed by sort key."""
+        `prefix`), keyed by sort key. `consistent` sees a write made just before."""
         items: Dict[str, Dict[str, Any]] = {}
         condition = Key("pk").eq(pk)
         if prefix:
             condition = condition & Key("sk").begins_with(prefix)
         kwargs: Dict[str, Any] = {"KeyConditionExpression": condition}
+        if consistent:
+            kwargs["ConsistentRead"] = True
         while True:
             resp = self.table.query(**kwargs)
             for item in resp.get("Items") or []:

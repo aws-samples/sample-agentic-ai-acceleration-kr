@@ -91,14 +91,14 @@ class Clock:
 
 
 class Env:
-    def __init__(self, mode="log_only", policy_engine=False, marks_error=None, grants=()):
+    def __init__(self, mode="log_only", policy_engine=False, marks_error=None, grants=(), platform_roles=("bap-platform",)):
         self.teams = [TeamConfig(name="dx", allowed_tools=[READ, WRITE]), TeamConfig(name="hr", allowed_tools=[HR_ONLY])]
         self.grants = Grants(grants)
         self.passes = TurnPassService(
             repository=object(), mode=mode, teams=Teams(self.teams), knowledge=None,
             platform_gateway_ids=[GATEWAY], revocations=None, clock=lambda: NOW, managed_gateway=GATEWAY,
             shared_actions=[PUBLIC], tool_attributes=Marks(marks_error), tool_grants=self.grants,
-            policy_engine=policy_engine, platform_roles=["bap-platform"],
+            policy_engine=policy_engine, platform_roles=list(platform_roles),
         )
         self.catalog = Catalog([PUBLIC, READ, WRITE, HR_ONLY])
         self.access = Access(self.passes, self.catalog)
@@ -160,6 +160,12 @@ def test_team_tool_outside_the_agent_role_is_agent_role_and_not_requestable():
     assert hr_view[HR_ONLY]["basis"] == "" and hr_view[HR_ONLY]["requestable"] is False
     dx_view = env.tools("u1")  # not their team's tool either way
     assert dx_view[HR_ONLY]["reason"] == "agent_role" and dx_view[HR_ONLY]["requestable"] is False
+
+
+def test_policy_engine_without_platform_roles_is_unavailable():
+    # The role ceiling is unknown, so the view must not claim every tool is beyond it.
+    assert Env(policy_engine=True, platform_roles=()).get().json() == {"available": False}
+    assert Env(policy_engine=False, platform_roles=()).get().json()["available"] is True
 
 
 def test_requestable_only_for_denied_tools_a_person_could_ask_for():

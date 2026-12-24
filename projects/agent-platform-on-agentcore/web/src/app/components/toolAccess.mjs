@@ -45,9 +45,9 @@ export function accessLine(tool, nowSeconds = Math.floor(Date.now() / 1000)) {
     case "shared":
       return "모두 사용";
     case "team":
-      return `${tool.team} 팀`;
+      return tool.team ? `${tool.team} 팀` : "내 팀";
     case "conditioned":
-      return `${tool.team} 팀 · 조건부`;
+      return tool.team ? `${tool.team} 팀 · 조건부` : "조건부";
     case "personal":
       return `개인 권한 · ${remainingLabel(tool.expires_at, nowSeconds)}`;
     default:

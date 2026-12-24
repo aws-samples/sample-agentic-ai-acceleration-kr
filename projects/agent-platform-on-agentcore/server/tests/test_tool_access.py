@@ -45,9 +45,16 @@ def test_2_a_conditioned_tool_follows_its_own_team_list():
     hr = AuthUser(sub="h", username="h", groups=["team:hr"])
     assert decide(hr, PLATFORM, ["t___cap"], i)["t___cap"].basis == "conditioned"
     assert decide(hr, PLATFORM, ["t___cap"], i)["t___cap"].allowed is True
+    assert decide(hr, PLATFORM, ["t___cap"], i)["t___cap"].team == "hr"
     # Listed by dx and shared: neither counts for a conditioned tool.
     d = decide(DX_USER, PLATFORM, ["t___cap"], i)["t___cap"]
     assert d.allowed is False and d.reason == "team"
+
+
+def test_2_a_conditioned_decision_names_the_first_matching_team_by_name():
+    i = inputs(teams=[team("hr", []), team("fin", []), team("ops", [])], conditioned={"t___cap": ["ops", "fin"]})
+    both = AuthUser(sub="b", username="b", groups=["team:hr", "team:ops", "team:fin"])
+    assert decide(both, PLATFORM, ["t___cap"], i)["t___cap"].team == "fin"
 
 
 def test_2_a_conditioned_tool_needs_a_ready_team():

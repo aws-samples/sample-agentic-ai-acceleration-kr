@@ -441,15 +441,25 @@ variable "extra_platform_role_names" {
   default     = []
 }
 
+variable "tool_grant_max_days" {
+  type        = number
+  description = "Longest a personal grant of a write or team-only tool may last, in days (TOOL_GRANT_MAX_DAYS on the server)."
+  default     = 90
+  validation {
+    condition     = var.tool_grant_max_days >= 1
+    error_message = "tool_grant_max_days must be at least 1."
+  }
+}
+
 variable "demo_tools" {
   type        = bool
-  description = "Workshop mock tools (approve_expense, lookup_salary) on the Lambda tools target. They return canned results; leave off outside the workshop."
+  description = "Workshop mock tools (approve_expense, lookup_salary, create_ticket) on the Lambda tools target. They return canned results; leave off outside the workshop."
   default     = false
 }
 
 variable "demo_expense_teams" {
   type        = list(string)
-  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy, and approve_expense stays unreachable."
+  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy. After a fresh install with demo_tools on, an admin marks approve_expense and lookup_salary team-only on the Organization page (조직 → 도구); until then those two mock tools are open to platform agents."
   default     = []
 }
 
