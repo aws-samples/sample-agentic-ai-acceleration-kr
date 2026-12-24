@@ -6,7 +6,7 @@ module ships (`default`): a single agent that calls the platform's MCP gateway t
 conversation through AgentCore Memory, and streams Strands events back to the platform
 server. The same runtime answers the platform's **basic chat** (model picked per turn).
 
-Deploying it is optional — see [`DEPLOYMENT.md`](../DEPLOYMENT.md#runtime-에이전트와-기본-채팅)
+Deploying it is optional — see [`DEPLOYMENT.md`](../DEPLOYMENT.md#runtime-에이전트와-기본-에이전트)
 for the end-to-end procedure. This file explains how the code is put together.
 
 ## How a turn flows

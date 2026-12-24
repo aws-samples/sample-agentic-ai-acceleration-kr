@@ -96,30 +96,30 @@ server/
 - **Managed Agent Harness** → `HarnessClient`가 `InvokeHarness` 호출,
   `harness_event_adapter`가 이벤트를 Strands 형식으로 변환
 
-### 통행증 (`services/turn_pass_service.py`)
+### 권한 기록 (`services/turn_pass_service.py`)
 
 게이트웨이는 실행 역할만 보므로, 서버가 턴마다 "이 세션은 지금 이 사람의 대화"라는
-통행증을 DynamoDB(`TURN_PASS_TABLE`)에 쓰고 게이트웨이의 검문 Lambda
+권한 기록을 DynamoDB(`TURN_PASS_TABLE`)에 쓰고 게이트웨이의 사용자 확인 Lambda
 (`infra/modules/identity_gate`)가 `tools/call` 마다 읽습니다. `IDENTITY_GATE_MODE` 가
 `off`(기본)면 아무것도 쓰지 않습니다.
 
-- `streaming_service` 가 실행 대상을 확정한 뒤 `issue()` 로 통행증(`sub`, 팀, 실행 역할 이름,
-  쓸 수 있는 게이트웨이, 막힌 툴, 60초 수명)을 쓰고, 통행 키를 Runtime 에는 payload
+- `streaming_service` 가 실행 대상을 확정한 뒤 `issue()` 로 권한 기록(`sub`, 팀, 실행 역할 이름,
+  쓸 수 있는 게이트웨이, 막힌 툴, 60초 수명)을 쓰고, 확인 키를 Runtime 에는 payload
   `pass_key`, Harness 에는 `baggage` 의 `platform.pass` 로 넘깁니다. Runtime은 같은 세션의 MCP 연결을
   재사용하므로 세션 키를 유지하고, Harness는 턴마다 새 키를 받습니다.
 - 턴 동안 `_PassWatch` 가 20초마다 원래 로그인 토큰의 발급 시각으로 차단 여부를 확인하고
-  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 통행증 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
-  사용자가 차단되면 통행증을 지우고
+  최신 팀 정책과 KB 공유 상태로 권한을 갱신합니다. 권한 기록 만료 시각은 원래 토큰의 만료와 발급·갱신 후 60초 중 이른 시각입니다. 정책을 읽지 못하면 만료 시각을 연장하지 않습니다.
+  사용자가 차단되면 권한 기록을 지우고
   `run_broker.cancel` 로 턴을 끝냅니다. 턴이 끝나면(정상·오류·취소) `revoke()` 합니다.
 - 쓸 수 있는 게이트웨이는 플랫폼 게이트웨이 + 에이전트에 연결된 게이트웨이이고, KB
   게이트웨이는 `knowledge_service.gateway_access(user)` 가 읽을 수 있다고 한 것만 넣습니다.
   플랫폼 Lambda 툴 Gateway에서는 `tool_grants[게이트웨이 ID]`의 도구만 일반 사용자에게 허용합니다.
   그 밖의 게이트웨이는 `denied_tools`로 다른 팀 전용 툴을 제한합니다.
-- `enforce` 에서 통행증을 쓰지 못하면 턴을 시작하지 않습니다. `log_only` 에서는 그대로 진행하고
-  검문이 `no_pass` 로 기록합니다.
+- `enforce` 에서 권한 기록을 쓰지 못하면 턴을 시작하지 않습니다. `log_only` 에서는 그대로 진행하고
+  사용자 확인이 `no_pass` 로 기록합니다.
 - 서버가 직접 부르는 호출(MCP Apps 버튼, MCP 서버 점검)은 `server_call(user, gateway_id)` 가
-  `srv-` 세션의 일회성 통행증을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
-- 검문이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
+  `srv-` 세션의 일회성 권한 기록을 쓰고 `X-Agent-Session-Scope`·`X-Platform-Pass` 헤더로 보냅니다.
+- 사용자 확인이 거부한 툴 결과(`[identity-gate:<사유>]`)는 `policy_denial.identity_denial` 이 읽어
   사용량 원장에 `kind="identity"` 로 남기고 에이전트 현황의 정책 패널이 사유와 함께 보여 줍니다.
 
 Harness 의 실행 전 확인 훅은 microVM 의 실행 역할로 호출되므로, 훅이 쓴 질문은 서버가
@@ -370,7 +370,7 @@ MCP 서버의 `resources/read`를 호출하고, 리소스 `_meta.ui`(`csp`, `per
 
 ### `/api/mcp-apps/tools/call` (POST)
 
-앱이 새 실행을 요청하면 호스트에서 사용자가 확인합니다. 서버는 스레드 소유권, 저장된 호출의 레코드와 현재 리비전을 확인합니다. 게이트웨이를 거친 원래 호출의 후속 도구는 같은 게이트웨이와 타깃으로 보냅니다. 게이트웨이에 등록된 전체 도구 이름과 명시적 앱 가시성을 검사하며, 사용자 통행증을 발급할 수 없으면 503을 반환합니다. HTML 리소스는 확인한 원본 MCP 서버에서 읽습니다.
+앱이 새 실행을 요청하면 호스트에서 사용자가 확인합니다. 서버는 스레드 소유권, 저장된 호출의 레코드와 현재 리비전을 확인합니다. 게이트웨이를 거친 원래 호출의 후속 도구는 같은 게이트웨이와 타깃으로 보냅니다. 게이트웨이에 등록된 전체 도구 이름과 명시적 앱 가시성을 검사하며, 사용자 권한 기록을 발급할 수 없으면 503을 반환합니다. HTML 리소스는 확인한 원본 MCP 서버에서 읽습니다.
 
 **인증**: `current_user` (login 필수)
 
