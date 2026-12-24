@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Commit what the turn changed and copy the whole history out.
+
+    app-save <base64 of {"url": <presigned PUT>, "message": <commit message>}>
+
+The server runs this when a turn finishes. The commit is the version history;
+the bundle (one file, every commit) is what app-setup restores from. Prints
+{"saved": true} or {"saved": false} when nothing changed since the last save.
+"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+APP = os.path.join(os.environ.get("APP_WORKSPACE", "/mnt/workspace"), "app")
+MARK = "refs/app-builder/saved"
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", *args], cwd=APP, check=check, capture_output=True, text=True)
+
+
+args = json.loads(base64.b64decode(sys.argv[1]))
+try:
+    git("add", "-A")
+    if git("diff", "--cached", "--quiet", check=False).returncode:
+        git("commit", "--quiet", "-m", (args.get("message") or "Update").strip()[:200])
+    # The agent may have left a branch of its own checked out.
+    head = git("rev-parse", "HEAD").stdout.strip()
+    if git("rev-parse", "--verify", "--quiet", MARK, check=False).stdout.strip() == head:
+        print(json.dumps({"saved": False}))
+        sys.exit(0)
+    if git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip() != "main":
+        git("checkout", "--quiet", "-B", "main")
+    with tempfile.TemporaryDirectory() as folder:
+        bundle = os.path.join(folder, "app.bundle")
+        git("bundle", "create", "--quiet", bundle, "main")
+        with open(bundle, "rb") as handle:
+            request = urllib.request.Request(args["url"], data=handle.read(), method="PUT")
+        request.add_header("Content-Type", "application/octet-stream")
+        with urllib.request.urlopen(request, timeout=60):
+            pass
+    # After the upload: a copy that never arrived is tried again next turn.
+    git("update-ref", MARK, head)
+    print(json.dumps({"saved": True}))
+except subprocess.CalledProcessError as exc:
+    sys.exit(f"{' '.join(exc.cmd[:3])}: {(exc.stderr or '')[-400:]}")

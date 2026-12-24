@@ -131,3 +131,9 @@ identity_gate_mode = "enforce"
 # app_hosting_max_apps        = 20
 # app_hosting_max_apps_per_user = 3
 # app_hosting_self_approval   = false
+
+# ── App builder (an agent that writes web apps in the chat) ─────────────────
+# Off by default; needs app hosting. After the apply, push the image and create
+# the agent on the Apps page (docs/app-builder.md).
+# enable_app_builder          = true
+# app_builder_image_tag       = "v1"

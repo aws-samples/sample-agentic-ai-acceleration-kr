@@ -632,3 +632,32 @@ variable "waf_rate_limit" {
   type        = number
   default     = 2000
 }
+
+# ── App builder ──────────────────────────────────────────────────────────────
+# An agent that writes web apps in the chat (docs/app-builder.md). Two applies:
+# the first makes the image repository, then push the image, then an
+# administrator creates the agent on the Apps page.
+
+variable "enable_app_builder" {
+  description = "Offer the app builder agent. Needs enable_app_hosting: that is where what it builds is published. Off leaves the plan unchanged."
+  type        = bool
+  default     = false
+}
+
+variable "app_builder_image_tag" {
+  description = "Tag of the image in <project>/app-builder. Tags there are immutable: push a new one and change this to update."
+  type        = string
+  default     = "v1"
+}
+
+variable "app_builder_subnet_ids" {
+  description = "Run builder sessions in these subnets instead of AgentCore's own network, e.g. behind a Network Firewall that lists what they may reach. Inside a VPC they can also reach whatever the security groups allow there. Set together with app_builder_security_group_ids."
+  type        = list(string)
+  default     = []
+}
+
+variable "app_builder_security_group_ids" {
+  description = "Security groups for app_builder_subnet_ids."
+  type        = list(string)
+  default     = []
+}

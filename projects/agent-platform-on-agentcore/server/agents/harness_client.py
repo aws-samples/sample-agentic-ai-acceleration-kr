@@ -87,6 +87,10 @@ def endpoint_tools_override(
     return None if exact and stored == safe else safe
 
 
+# How much of a conversation is sent to a harness that keeps no memory.
+HISTORY_MAX_CHARS = 120_000
+
+
 class HarnessClient(AgentClient):
     """Client for agents backed by an AgentCore managed harness."""
 
@@ -294,6 +298,31 @@ class HarnessClient(AgentClient):
                 return MessageUtils.build_strands_conversation([msg])
         return []
 
+    @staticmethod
+    def _history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The conversation itself, for a harness that keeps no memory.
+
+        Text only: what its tools did is in its workspace. Newest first up to
+        HISTORY_MAX_CHARS, then put in the shape the model takes: it starts with
+        the person, and the two sides alternate (a turn that produced no text
+        leaves two questions in a row, which become one).
+        """
+        kept: List[Dict[str, Any]] = []
+        room = HISTORY_MAX_CHARS
+        for message in reversed(MessageUtils.build_strands_conversation(messages)):
+            text = "\n".join(b["text"] for b in message["content"] if (b.get("text") or "").strip())
+            if not text:
+                continue
+            if kept and len(text) > room:
+                break
+            room -= len(text)
+            if kept and kept[-1]["role"] == message["role"]:
+                kept[-1]["content"][0]["text"] = f"{text}\n\n{kept[-1]['content'][0]['text']}"
+            else:
+                kept.append({"role": message["role"], "content": [{"text": text}]})
+        kept.reverse()
+        return kept[1:] if kept and kept[0]["role"] != "user" else kept
+
     async def execute_stream(
         self,
         thread_id: str,
@@ -301,13 +330,17 @@ class HarnessClient(AgentClient):
         config: Optional[Dict[str, Any]] = None,
         actor_id: Optional[str] = None,
         pass_key: Optional[str] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
+        """`history`: the stored conversation, for a harness that keeps no
+        memory. An argument and not a `config` key: `config` carries whatever
+        the browser sent."""
         harness_arn = (config.get("harness_arn") if config else None) or self.harness_arn
         if not harness_arn:
             yield EventFormatter.error("Harness ARN is required to invoke this agent.")
             return
 
-        messages = self._latest_user_message(values)
+        messages = self._history(history) if history else self._latest_user_message(values)
         if not messages:
             yield EventFormatter.error("No messages provided")
             return

@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Make the project ready before the agent looks at it. The server runs this at
+the start of every turn, so it has to be quick when there is nothing to do.
+
+    app-setup [base64 of {"url": <presigned GET of the backup>}]
+
+/mnt/workspace normally still holds the project from the turn before. It is
+empty in a new conversation, and after AgentCore reset it (14 days unused, or a
+new version of the harness): then the backup is restored, or without one the
+starter is copied. Prints {"state": "ready" | "restored" | "new"}.
+"""
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+WORKSPACE = os.environ.get("APP_WORKSPACE", "/mnt/workspace")
+SCAFFOLD = os.environ.get("APP_SCAFFOLD", "/opt/app-builder/scaffold")
+APP = os.path.join(WORKSPACE, "app")
+
+
+def git(*args, cwd=None):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def packages(path):
+    with open(os.path.join(path, "package.json")) as handle:
+        manifest = json.load(handle)
+    return manifest.get("dependencies"), manifest.get("devDependencies")
+
+
+def main():
+    args = json.loads(base64.b64decode(sys.argv[1])) if len(sys.argv) > 1 else {}
+    state = "ready"
+    if not os.path.isdir(os.path.join(APP, ".git")):
+        os.makedirs(WORKSPACE, exist_ok=True)
+        # Built beside the target and moved into place, so a setup cut short
+        # leaves nothing the next one would take for a finished project.
+        building = tempfile.mkdtemp(prefix=".setup-", dir=WORKSPACE)
+        target = os.path.join(building, "app")
+        if args.get("url"):
+            bundle = os.path.join(building, "app.bundle")
+            with urllib.request.urlopen(args["url"], timeout=60) as response, open(bundle, "wb") as out:
+                shutil.copyfileobj(response, out)
+            git("clone", "--quiet", "--branch", "main", bundle, target)
+            git("remote", "remove", "origin", cwd=target)
+            state = "restored"
+        else:
+            shutil.copytree(SCAFFOLD, target)
+            os.rename(os.path.join(target, "gitignore"), os.path.join(target, ".gitignore"))
+            git("init", "--quiet", cwd=target)
+            git("add", "-A", cwd=target)
+            git("commit", "--quiet", "-m", "Start", cwd=target)
+            state = "new"
+        shutil.rmtree(APP, ignore_errors=True)
+        os.rename(target, APP)
+        shutil.rmtree(building, ignore_errors=True)
+
+    # The image's own packages serve a project that added none. One that did
+    # needs a folder of its own again after a restore.
+    if packages(APP) != packages(SCAFFOLD) and not os.path.isdir(os.path.join(APP, "node_modules")):
+        subprocess.run(["npm", "ci"], cwd=APP, check=True, capture_output=True, timeout=240)
+    print(json.dumps({"state": state}))
+
+
+try:
+    main()
+except subprocess.CalledProcessError as exc:
+    sys.exit(f"{' '.join(exc.cmd[:3])}: {(exc.stderr or b'').decode(errors='replace')[-400:]}")

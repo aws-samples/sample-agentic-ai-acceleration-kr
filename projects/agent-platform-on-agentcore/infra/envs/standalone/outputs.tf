@@ -208,3 +208,8 @@ output "identity_gate_log_group" {
   description = "One JSON line per gateway tool call: the person, the tool and the decision."
   value       = local.identity_gate_on ? module.identity_gate[0].log_group_name : ""
 }
+
+output "app_builder_repository_url" {
+  description = "Push the app builder image here (docs/app-builder.md). Empty when it is off."
+  value       = var.enable_app_builder ? module.app_builder[0].repository_url : ""
+}

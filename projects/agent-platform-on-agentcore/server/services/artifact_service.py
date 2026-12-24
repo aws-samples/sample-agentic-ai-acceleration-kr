@@ -242,18 +242,22 @@ class ArtifactService:
         """
         return f"{ARTIFACT_PREFIX}/{thread_id}/{artifact_id}/v{version}.{extension}"
 
-    def presign_put(self, s3_key: str, expires_in: int = 300) -> str:
+    def presign_put(self, s3_key: str, expires_in: int = 300, size: Optional[int] = None) -> str:
         """A URL the sandbox can PUT one object to, and nothing else.
 
         The key is built entirely here, so the agent's container cannot choose
         where its bytes land. Content type is deliberately not signed: the stored
         type is overridden on every read path, which removes any chance of an
         upload failing on a header mismatch.
+
+        `size` signs the length: S3 then refuses a body of any other, for as long
+        as the URL lives. Without it the holder may later put a larger one.
         """
         self._require_configured()
         return self.s3.generate_presigned_url(
             "put_object",
-            Params={"Bucket": self.bucket, "Key": s3_key},
+            Params={"Bucket": self.bucket, "Key": s3_key,
+                    **({"ContentLength": size} if size is not None else {})},
             ExpiresIn=expires_in,
         )
 
@@ -269,6 +273,8 @@ class ArtifactService:
         source_path: str,
         source_mtime: int,
         message_id: Optional[str] = None,
+        kind: str = "file",
+        title: str = "",
     ) -> ArtifactVersion:
         """Record a version whose object is already in S3.
 
@@ -280,8 +286,8 @@ class ArtifactService:
             artifact_id=artifact_id,
             version=version,
             thread_id=thread_id,
-            title=filename,
-            kind="file",
+            title=title or filename,
+            kind=kind,
             s3_key=s3_key,
             size_bytes=size_bytes,
             created_at=datetime.utcnow().isoformat(),

@@ -233,3 +233,46 @@ export function artifactBundleName(title) {
   const base = (title || "").replace(/[\\/\u0000-\u001f]+/g, " ").trim().slice(0, 120);
   return `${base || "artifact"}.html`;
 }
+
+/**
+ * The app a conversation's page was already published as, among those the
+ * caller manages: the one that took a version from it most recently.
+ *
+ * @template {{ can_manage: boolean, versions?: Array<{ uploaded_at: string, source?: { artifact_id: string } | null }> }} A
+ * @param {A[]} apps
+ * @param {string} artifactId
+ * @returns {A | null}
+ */
+export function appOfArtifact(apps, artifactId) {
+  let found = null;
+  let latest = "";
+  for (const app of apps) {
+    if (!app.can_manage) continue;
+    for (const version of app.versions ?? []) {
+      if (version.source?.artifact_id === artifactId && version.uploaded_at >= latest) {
+        found = app;
+        latest = version.uploaded_at;
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * What the Apps page offers about the app builder.
+ *
+ * @param {{ configured: boolean, harness_arn: string | null, status: string | null, outdated: boolean } | null} builder
+ * @param {boolean} isAdmin
+ * @returns {{ chat: boolean, setup: "create" | "update" | null, waiting: boolean }}
+ */
+export function builderOffer(builder, isAdmin) {
+  if (!builder?.configured) return { chat: false, setup: null, waiting: false };
+  if (!builder.harness_arn) return { chat: false, setup: isAdmin ? "create" : null, waiting: false };
+  const settled = builder.status === "READY" || builder.status === "UPDATE_FAILED";
+  return {
+    // While it is updated, AgentCore keeps serving the version before.
+    chat: settled || builder.status === "UPDATING",
+    setup: isAdmin && settled && builder.outdated ? "update" : null,
+    waiting: builder.status === "CREATING" || builder.status === "UPDATING",
+  };
+}

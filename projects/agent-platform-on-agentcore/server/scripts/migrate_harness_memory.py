@@ -78,6 +78,12 @@ def main():
             skipped += 1
             continue
 
+        if name.endswith("app_builder"):
+            # Without Memory on purpose: services/app_builder_service.py.
+            print(f"skip {name}: runs without memory by design")
+            skipped += 1
+            continue
+
         if args.dry_run:
             print(f"would migrate {name} ({harness_id})")
             migrated += 1

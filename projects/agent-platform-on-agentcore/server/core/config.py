@@ -470,3 +470,15 @@ APP_HOSTING_RECONCILE_SECONDS = int(os.getenv("APP_HOSTING_RECONCILE_SECONDS", "
 # Browser session after each deploy (services/app_thumbnailer.py). On wherever
 # app hosting is; "false" leaves every card with the drawn placeholder.
 APP_HOSTING_THUMBNAILS = os.getenv("APP_HOSTING_THUMBNAILS", "true").lower() == "true"
+
+# ── App builder (terraform: enable_app_builder) ──────────────────────────────
+# The image an app-builder session works in and the role it runs as. Off unless
+# both are set. Subnets and security groups are optional: without them the
+# workspace is on AgentCore's own network, outside this VPC.
+APP_BUILDER_IMAGE_URI = os.getenv("APP_BUILDER_IMAGE_URI", "").strip()
+APP_BUILDER_ROLE_ARN = os.getenv("APP_BUILDER_ROLE_ARN", "").strip()
+APP_BUILDER_HARNESS_NAME = os.getenv("APP_BUILDER_HARNESS_NAME", "").strip() or "app_builder"
+APP_BUILDER_SUBNETS = [v.strip() for v in os.getenv("APP_BUILDER_SUBNETS", "").split(",") if v.strip()]
+APP_BUILDER_SECURITY_GROUPS = [
+    v.strip() for v in os.getenv("APP_BUILDER_SECURITY_GROUPS", "").split(",") if v.strip()
+]

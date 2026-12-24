@@ -9,6 +9,8 @@ import { test } from "node:test";
 
 import {
   addressHint,
+  appOfArtifact,
+  builderOffer,
   appIdProblem,
   canPublish,
   fileProblem,
@@ -219,4 +221,30 @@ test("opening the same app in two tabs leaves two independent short-lived host c
     cookies.set(selector, proof);
   }
   assert.equal(cookies.size, 2);
+});
+
+test("publishing again finds the app the page was last published as", () => {
+  const app = (id, can_manage, ...versions) => ({
+    id, can_manage, versions: versions.map(([artifact_id, uploaded_at]) => ({ uploaded_at, source: artifact_id ? { artifact_id } : null })),
+  });
+  const apps = [
+    app("older", true, ["a", "2026-12-01"], [null, "2026-12-30"]),
+    app("newer", true, ["a", "2026-12-02"]),
+    app("not-mine", false, ["a", "2026-12-31"]),
+    { id: "listed-only", can_manage: true },
+  ];
+  assert.equal(appOfArtifact(apps, "a").id, "newer");
+  assert.equal(appOfArtifact(apps, "b"), null);
+});
+
+test("the builder is offered once it can answer, its setup only to an admin", () => {
+  const builder = (over) => ({ configured: true, harness_arn: "arn", status: "READY", outdated: false, ...over });
+  assert.deepEqual(builderOffer(null, true), { chat: false, setup: null, waiting: false });
+  assert.deepEqual(builderOffer(builder({ configured: false }), true), { chat: false, setup: null, waiting: false });
+  assert.equal(builderOffer(builder({ harness_arn: null, status: null }), true).setup, "create");
+  assert.equal(builderOffer(builder({ harness_arn: null, status: null }), false).setup, null);
+  assert.deepEqual(builderOffer(builder({ status: "CREATING" }), true), { chat: false, setup: null, waiting: true });
+  assert.deepEqual(builderOffer(builder(), false), { chat: true, setup: null, waiting: false });
+  assert.equal(builderOffer(builder({ outdated: true }), true).setup, "update");
+  assert.deepEqual(builderOffer(builder({ status: "UPDATING", outdated: true }), true), { chat: true, setup: null, waiting: true });
 });
