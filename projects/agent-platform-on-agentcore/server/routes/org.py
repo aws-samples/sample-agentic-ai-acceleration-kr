@@ -20,8 +20,12 @@ from pydantic import BaseModel
 from core import clock
 from core.auth import AuthUser, require_admin
 from core.config import MCP_GATEWAY_ARN, TEAM_CONDITIONED_ACTIONS, TEAM_SHARED_ACTIONS
-from core.dependencies import app_hosting_service, audit_service, org_directory_service, team_provisioner, team_service, usage_service
+from core.dependencies import (
+    app_hosting_service, audit_service, budget_service, org_directory_service, team_provisioner, team_service,
+    usage_service,
+)
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
+from services.budget_service import MODES as BUDGET_MODES, validate_limit
 from services.org_directory_service import InviteFailed, NotCognitoUser, UserGone
 from services.org_drift import compute_drift
 from services.registry_service import ReadThroughCache, RegistryNotConfigured
@@ -34,7 +38,7 @@ logger = logging.getLogger(__name__)
 COST_WINDOW_DAYS = 30
 
 _teams_override = _provisioner_override = _directory_override = _audit_override = None
-_usage_override = _registry_override = _known_tools_override = None
+_usage_override = _registry_override = _known_tools_override = _budget_override = None
 
 
 def _teams():
@@ -55,6 +59,10 @@ def _audit():
 
 def _usage():
     return _usage_override or usage_service
+
+
+def _budget():
+    return _budget_override or budget_service
 
 
 _registry_singleton = None
@@ -155,6 +163,23 @@ def _check_tools(tools: List[str]) -> None:
     if conditioned:
         raise HTTPException(status_code=400, detail=(
             f"{', '.join(conditioned)} 은 인자 조건이 붙은 정책으로만 허용되는 툴이라 팀 정책에 넣을 수 없습니다."))
+
+
+def _check_limit(usd: Optional[float]) -> None:
+    """A cost limit that is set is a positive amount; None means "no limit".
+
+    And it has to be enforceable: the check reads today's spend from the usage
+    ledger, so on a deployment without one a stored limit would show on screen
+    and never refuse a turn. Clearing a limit is always allowed.
+    """
+    if usd is None:
+        return
+    try:
+        validate_limit(usd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not _budget().configured:
+        raise HTTPException(status_code=501, detail="사용량 테이블(USAGE_TABLE)이 없어 비용 한도를 강제할 수 없습니다.")
 
 
 # ── teams ──────────────────────────────────────────────────────────────────
@@ -263,6 +288,7 @@ def create_team(body: TeamCreate, user: AuthUser = Depends(require_admin)) -> Te
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _check_tools(body.allowed_tools)
+    _check_limit(body.daily_cost_limit_usd)
     try:
         team = _teams().create(body, by=_actor(user))
     except ValueError as exc:
@@ -317,6 +343,7 @@ def update_team(name: str, body: TeamConfigUpdate, user: AuthUser = Depends(requ
         raise HTTPException(status_code=409, detail="프로비저닝 중인 팀은 끝난 뒤 수정할 수 있습니다.")
     if body.allowed_tools is not None:
         _check_tools(body.allowed_tools)
+    _check_limit(body.daily_cost_limit_usd)
     try:
         merged = svc.put(name, body, by=_actor(user))
     except TeamStorageUnavailable as exc:
@@ -490,10 +517,20 @@ class InviteRequest(BaseModel):
     send_email: bool = True
 
 
+class CostLimitUpdate(BaseModel):
+    """One person's daily cost limit: follow the org default, a custom amount,
+    or no limit at all. `usd` is read for "custom" only."""
+    mode: str
+    usd: Optional[float] = None
+
+
 class UserUpdate(BaseModel):
     role: Optional[str] = None
     teams: Optional[List[str]] = None
     enabled: Optional[bool] = None
+    # Omitted = unchanged. Stored by `sub` in the teams table, not in the IdP,
+    # so it is writable for Entra people too.
+    cost_limit: Optional[CostLimitUpdate] = None
 
 
 def _known_team_names() -> set:
@@ -553,8 +590,46 @@ def _read_usage_by_user(usage, start: str, end: str) -> Dict[str, Dict[str, int]
     return out
 
 
-def _user_row(person, usage: Dict[str, Dict[str, int]]) -> Dict[str, Any]:
-    return {**person.model_dump(), **usage.get(person.sub, {"turns_30d": 0, "model_cost_micros_30d": 0})}
+class _CostLimits:
+    """The limits every user row joins: the org default and the overrides, read
+    once per request. `known` is False when they could not be read, and the
+    rows then say nothing rather than "no limit"."""
+
+    def __init__(self) -> None:
+        self.default: Optional[float] = None
+        self.overrides: Dict[str, Dict[str, Any]] = {}
+        self.known = False
+
+    @classmethod
+    def read(cls) -> "_CostLimits":
+        out = cls()
+        try:
+            out.default = _budget().default_user_limit()
+            out.overrides = _budget().user_overrides()
+            out.known = True
+        except Exception:
+            logger.warning("Cost limits unavailable", exc_info=True)
+        return out
+
+    def of(self, sub: str) -> Optional[Dict[str, Any]]:
+        return _budget().resolve(self.overrides.get(sub), self.default) if self.known else None
+
+
+def _user_row(person, usage: Dict[str, Dict[str, int]], limits: Optional[_CostLimits] = None) -> Dict[str, Any]:
+    limits = limits or _CostLimits.read()
+    return {**person.model_dump(), **usage.get(person.sub, {"turns_30d": 0, "model_cost_micros_30d": 0}),
+            "cost_limit": limits.of(person.sub)}
+
+
+def _user_detail(person) -> Dict[str, Any]:
+    """A user row plus today's spend, for the one person a sheet is open on.
+    None when the ledger could not be read: a 0 would say "nothing spent"."""
+    try:
+        today = _budget().user_spent_today(person.sub) if _budget().configured else None
+    except Exception:
+        logger.warning("Today's spend of %s unavailable", person.sub, exc_info=True)
+        today = None
+    return {**_user_row(person, _usage_by_user()), "today_cost_micros": today}
 
 
 @router.get("/users")
@@ -583,7 +658,8 @@ def list_users(q: str = Query(""), team: str = Query(""), role: str = Query(""),
         if status and status != "disabled" and p.status != status:
             continue
         rows.append(p)
-    return {"users": [_user_row(p, usage) for p in rows], "total": len(people),
+    limits = _CostLimits.read()
+    return {"users": [_user_row(p, usage, limits) for p in rows], "total": len(people),
             "sources": {"cognito": "live", "entra": "last_login"}}
 
 
@@ -622,7 +698,7 @@ def _person_or_404(sub: str):
 
 @router.get("/users/{sub}")
 def get_user(sub: str, user: AuthUser = Depends(require_admin)) -> dict:
-    return _user_row(_person_or_404(sub), _usage_by_user())
+    return _user_detail(_person_or_404(sub))
 
 
 def _apps_people_changed(why: str) -> None:
@@ -636,6 +712,39 @@ def _apps_people_changed(why: str) -> None:
 
 def _admins_left_without(sub: str) -> int:
     return sum(1 for p in _directory().list_users() if p.role == "admin" and p.sub != sub and p.enabled)
+
+
+def _check_cost_limit(limit: CostLimitUpdate) -> None:
+    """Refuse a bad override before anything in the request is written."""
+    if limit.mode not in BUDGET_MODES:
+        raise HTTPException(status_code=400, detail=f"알 수 없는 한도 방식입니다: {limit.mode}")
+    if limit.mode == "custom":
+        if limit.usd is None:
+            raise HTTPException(status_code=400, detail="개인 한도 금액이 없습니다.")
+        _check_limit(limit.usd)
+
+
+def _store_cost_limit(person, limit: CostLimitUpdate) -> dict:
+    """Write the override and return what it replaced, for the audit entry and
+    for putting it back."""
+    budget = _budget()
+    try:
+        before = budget.user_limit(person.sub)
+        budget.set_user_limit(person.sub, limit.mode, limit.usd)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.warning("Could not store the cost limit of %s", person.sub, exc_info=True)
+        raise HTTPException(status_code=503, detail="한도를 저장하지 못했습니다.")
+    return {"mode": before["mode"], "usd": before["usd"]}
+
+
+def _restore_cost_limit(person, before: dict) -> None:
+    try:
+        _budget().set_user_limit(person.sub, before["mode"], before["usd"])
+    except Exception:
+        # The request is already failing; what is left behind has to be findable.
+        logger.error("Could not put back the cost limit of %s (was %s)", person.sub, before, exc_info=True)
 
 
 @router.patch("/users/{sub}")
@@ -654,28 +763,58 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
         raise HTTPException(status_code=400, detail="자기 자신의 관리자 역할은 내릴 수 없습니다.")
     if body.role == "user" and person.role == "admin" and _admins_left_without(sub) == 0:
         raise HTTPException(status_code=400, detail="마지막 관리자의 역할은 내릴 수 없습니다.")
+    if body.cost_limit is not None:
+        _check_cost_limit(body.cost_limit)
+    # Two stores and no transaction between them. The limit is ours and can be
+    # put back, the IdP's writes cannot, so the limit goes first: a store that
+    # is down fails the request before anything else changed, and a request the
+    # IdP then refuses (an Entra person's role is not ours to change) takes the
+    # limit back out. Its audit entry is written only once the request held.
+    limit_before = _store_cost_limit(person, body.cost_limit) if body.cost_limit is not None else None
     narrowed = False
+    # What the IdP has taken so far, newest last. If a later write fails these
+    # are written back (best effort) so a request that answers with an error has
+    # not half-happened; each reversal is audited like the change it undoes.
+    undo: list = []
     try:
         if body.role is not None and body.role != person.role:
             _directory().set_role(person, body.role)
             _audit().record(user, "user.update_role", person.email or sub, before={"role": person.role}, after={"role": body.role})
             narrowed = narrowed or body.role != "admin"
+            undo.append(("user.update_role", lambda: _directory().set_role(person, person.role),
+                         {"role": body.role}, {"role": person.role}))
         if body.teams is not None and sorted(body.teams) != sorted(person.teams):
             _directory().set_teams(person, body.teams)
             _audit().record(user, "user.update_teams", person.email or sub, before={"teams": person.teams}, after={"teams": body.teams})
             narrowed = narrowed or bool(set(person.teams) - set(body.teams))
+            undo.append(("user.update_teams", lambda: _directory().set_teams(person, person.teams),
+                         {"teams": body.teams}, {"teams": person.teams}))
         if body.enabled is not None and body.enabled != person.enabled:
             _directory().set_enabled(person, body.enabled)
             _audit().record(user, "user.enable" if body.enabled else "user.disable", person.email or sub)
             narrowed = narrowed or not body.enabled
-    except NotCognitoUser as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except UserGone:
-        raise HTTPException(status_code=404, detail="사용자가 없습니다.")
+    except Exception as exc:
+        if limit_before is not None:
+            _restore_cost_limit(person, limit_before)
+        for action, put_back, changed, original in reversed(undo):
+            try:
+                put_back()
+                _audit().record(user, action, person.email or sub, before=changed, after=original)
+            except Exception:
+                logger.error("Could not undo %s for %s (now %s, was %s)", action, sub, changed, original, exc_info=True)
+        if isinstance(exc, NotCognitoUser):
+            raise HTTPException(status_code=400, detail=str(exc))
+        if isinstance(exc, UserGone):
+            raise HTTPException(status_code=404, detail="사용자가 없습니다.")
+        raise
     finally:
         if narrowed:
             _apps_people_changed("user.update")
-    return _user_row(_directory().get_user(sub) or person, _usage_by_user())
+    if body.cost_limit is not None:
+        limit = body.cost_limit
+        _audit().record(user, "user.update_limit", person.email or person.sub, before=limit_before,
+                        after={"mode": limit.mode, "usd": limit.usd if limit.mode == "custom" else None})
+    return _user_detail(_directory().get_user(sub) or person)
 
 
 @router.post("/users/{sub}/reset-password", status_code=204)
@@ -704,7 +843,47 @@ def delete_user(sub: str, user: AuthUser = Depends(require_admin)) -> None:
     except UserGone:
         raise HTTPException(status_code=404, detail="사용자가 없습니다.")
     _audit().record(user, "user.delete", person.email or sub, before=person.model_dump())
+    try:
+        # Keyed by sub, so it would otherwise outlive the account for nothing.
+        _budget().set_user_limit(sub, "default")
+    except Exception:
+        logger.warning("Could not remove the cost limit of deleted user %s", sub, exc_info=True)
     _apps_people_changed("user.delete")
+
+
+# ── daily cost limits ──────────────────────────────────────────────────────
+class BudgetSettings(BaseModel):
+    # What one person may spend in a day unless they have their own limit.
+    # None = no default: only people with a custom limit are limited.
+    user_daily_limit_usd: Optional[float] = None
+
+
+def _default_limit() -> Optional[float]:
+    try:
+        return _budget().default_user_limit()
+    except Exception:
+        logger.warning("Could not read the default cost limit", exc_info=True)
+        raise HTTPException(status_code=503, detail="한도를 읽지 못했습니다.")
+
+
+@router.get("/budget")
+def get_budget(user: AuthUser = Depends(require_admin)) -> dict:
+    return {"user_daily_limit_usd": _default_limit()}
+
+
+@router.put("/budget")
+def put_budget(body: BudgetSettings, user: AuthUser = Depends(require_admin)) -> dict:
+    _check_limit(body.user_daily_limit_usd)
+    before = _default_limit()
+    try:
+        _budget().set_default_user_limit(body.user_daily_limit_usd)
+    except Exception:
+        logger.warning("Could not store the default cost limit", exc_info=True)
+        raise HTTPException(status_code=503, detail="한도를 저장하지 못했습니다.")
+    after = _default_limit()
+    _audit().record(user, "budget.update_default", "user_daily_limit_usd",
+                    before={"user_daily_limit_usd": before}, after={"user_daily_limit_usd": after})
+    return {"user_daily_limit_usd": after}
 
 
 # ── drift / audit / tools ──────────────────────────────────────────────────

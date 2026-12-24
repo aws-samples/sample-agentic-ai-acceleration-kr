@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Plus, RefreshCw } from "lucide-react";
+import { AuditTab } from "./AuditTab";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -15,24 +16,26 @@ import { budgetLabel, budgetTone } from "../teamBudget.mjs";
 import { DriftBand } from "./DriftBand";
 import { TeamCreateDialog } from "./TeamCreateDialog";
 import { TeamDetail } from "./TeamDetail";
+import { DefaultCostLimit } from "./DefaultCostLimit";
 import { TeamTable } from "./TeamTable";
-import { ToneDot } from "./ToneBadge";
+import { ToneWord } from "./ToneBadge";
 import { UserList } from "./UserList";
 import { UserSheet } from "./UserSheet";
 
 const POLL_MS = 3000;
+// Which flag the rail word shows when a team has more than one.
+const RAIL_SEVERITY: Record<string, number> = { blocked: 4, error: 3, warn: 2, muted: 1 };
 // Past this many teams the rail gets a filter box; below it the list is the search.
-// Which flag the rail dot shows when a team has more than one.
-const RAIL_SEVERITY: Record<string, number> = { error: 3, warn: 2, muted: 1 };
 const TEAM_FILTER_AT = 8;
 
 type OrgView = ReturnType<typeof viewFromParams>;
 
 /**
  * Teams and people in one place: the rail lists every team plus the two views
- * no single team owns (everyone, and the people no team claims), and the pane
- * beside it shows the pick. People belong to several teams or none, so they
- * are not only reachable through a team.
+ * no single team owns (everyone, and the people no team claims), and below the
+ * teams the org-wide pages (the default per-person limit, the audit log); the
+ * pane beside it shows the pick. People belong to several teams or none, so
+ * they are not only reachable through a team.
  */
 export function OrgDirectory({ initial }: { initial: OrgView }) {
   const { user: me } = useAuth();
@@ -83,6 +86,7 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
 
   const teamNames = useMemo(() => (teams?.teams ?? []).map((t) => t.name), [teams]);
   const showProvider = new Set((users ?? []).map((u) => u.provider)).size > 1;
+  const hasEntra = (users ?? []).some((u) => u.provider === "entra");
   const teamless = users ? users.filter((u) => u.teams.length === 0).length : "…";
   const shownTeams = (teams?.teams ?? []).filter((t) => {
     const needle = filter.trim().toLowerCase();
@@ -101,7 +105,7 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
       : <p className="text-xs text-muted-foreground">불러오는 중…</p>;
   }
 
-  const railItem = (key: string, active: boolean, onClick: () => void, label: string, right: ReactNode) => (
+  const railItem = (key: string, active: boolean, onClick: () => void, label: string, right?: ReactNode) => (
     <button key={key} type="button" onClick={onClick}
       className={cn("flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs",
         active ? "bg-muted font-medium" : "hover:bg-muted/50")}>
@@ -131,20 +135,20 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           )}
           <div className="max-h-[calc(100vh-22rem)] overflow-auto">
           {shownTeams.map((t) => {
+            // The rail flags only what needs a look — a team mid-change or failed,
+            // or one near or over its line — as one word for the worst of them;
+            // the table on the right spells each one out.
             const status = teamStatusLabel(t);
-            // The rail flags only what needs a look — a team mid-change, or one
-            // near or over its alert — and as one dot for the worst of them:
-            // the table on the right already spells each one out.
-            const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd).tone;
-            const budgetWord = budget === "warn" || budget === "error" ? budgetLabel(budget) : null;
+            const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd, t.daily_cost_limit_usd).tone;
+            const budgetWord = budget === "warn" || budget === "error" || budget === "blocked" ? budgetLabel(budget) : null;
             const flags = [
-              ...(t.status !== "ready" ? [{ label: status.label, tone: status.tone }] : []),
-              ...(budgetWord ? [{ label: budgetWord, tone: budget }] : []),
+              ...(t.status !== "ready" ? [{ word: t.status === "error" ? "오류" : status.label, label: status.label, tone: status.tone }] : []),
+              ...(budgetWord ? [{ word: budgetWord, label: `오늘 비용 ${budgetWord}`, tone: budget }] : []),
             ];
             const worst = flags.sort((x, y) => (RAIL_SEVERITY[y.tone] ?? 0) - (RAIL_SEVERITY[x.tone] ?? 0))[0];
             return railItem(t.name, view.kind === "team" && view.name === t.name, () => go({ kind: "team", name: t.name }), t.label || t.name, (
               <>
-                {worst && <ToneDot tone={worst.tone} label={flags.map((f) => f.label).join(" · ")} />}
+                {worst && <ToneWord label={worst.word} tone={worst.tone} title={flags.map((f) => f.label).join(" · ")} />}
                 <span className="min-w-4 text-right tabular-nums">{t.members}</span>
               </>
             ));
@@ -153,6 +157,9 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           <Button size="sm" variant="ghost" className="mt-1 justify-start text-xs" disabled={!teams.provisioner_enabled} onClick={() => setCreating(true)}>
             <Plus className="mr-1 size-3" />새 팀
           </Button>
+          <div className="my-1.5 border-t" />
+          {railItem("limits", view.kind === "limits", () => go({ kind: "limits" }), "기본 비용 한도")}
+          {railItem("audit", view.kind === "audit", () => go({ kind: "audit" }), "감사 로그")}
         </nav>
 
         <section className="min-w-0 rounded-lg border bg-card p-4 shadow-xs">
@@ -173,8 +180,20 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
                 showProvider={showProvider} onOpen={setPerson} onRefresh={() => void loadUsers(true)} />}
             </div>
           )}
+          {view.kind === "limits" && (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-base font-semibold">기본 비용 한도</h3>
+              <DefaultCostLimit onChanged={() => void loadUsers()} />
+            </div>
+          )}
+          {view.kind === "audit" && (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-base font-semibold">감사 로그</h3>
+              <AuditTab />
+            </div>
+          )}
           {view.kind === "team" && (current ? (
-            <TeamDetail key={current.name} team={current} users={users ?? []} showProvider={showProvider} reloadKey={memberReload}
+            <TeamDetail key={current.name} team={current} users={users ?? []} showProvider={showProvider} hasEntra={hasEntra} reloadKey={memberReload}
               onOpenUser={setPerson}
               onChanged={() => { void loadTeams(); void loadUsers(true); }}
               onDeleted={() => go({ kind: "teams" })} />

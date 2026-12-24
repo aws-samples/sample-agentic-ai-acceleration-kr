@@ -38,8 +38,8 @@ export function AuditTab() {
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="rounded-md border bg-muted/30 p-2 text-xxs text-muted-foreground">
-        이 페이지에서 한 변경만 남습니다. 콘솔·IdP 쪽 변경은 팀 탭의 드리프트 점검으로 드러납니다.
+      <p className="text-xxs text-muted-foreground">
+        이 콘솔에서 한 변경만 남고, 콘솔·IdP 에서 직접 바꾼 것은 위의 드리프트로 드러납니다.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Input type="date" className="h-8 w-36 text-xs" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -57,7 +57,7 @@ export function AuditTab() {
           <thead><tr className="text-left text-muted-foreground"><th className="py-1">시각</th><th>행위자</th><th>행위</th><th>대상</th><th>변경</th><th>결과</th></tr></thead>
           <tbody>
             {entries.map((e) => (
-              <tr key={e.id} className="border-t align-top">
+              <tr key={e.id} className="border-t align-middle">
                 <td className="py-1.5 whitespace-nowrap text-muted-foreground">{e.at.replace("T", " ").slice(0, 19)}</td>
                 <td>{e.actor_email || e.actor_sub}</td>
                 <td>{auditActionLabel(e.action)}</td>

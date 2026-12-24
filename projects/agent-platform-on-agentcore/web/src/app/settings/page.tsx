@@ -156,7 +156,7 @@ function SettingsPageInner() {
             <TabsContent value="rates">
               <SectionCard
                 title="모델 토큰 가격"
-                description={`이 스택이 제공하는 모델과 최근 ${RATE_WINDOW_DAYS}일에 실행된 모델입니다.`}
+                description="대화 비용은 이 가격으로 계산합니다."
                 bodyClassName="@container"
               >
                 <PlotStack>

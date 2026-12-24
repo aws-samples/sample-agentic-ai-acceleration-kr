@@ -48,6 +48,8 @@ import {
   rateSourceLabel,
   formatUsdPer1m,
   rateCandidateNote,
+  modelFamilyLabel,
+  compareRateRows,
   missingTiers,
   overlaySummary,
 } from "./insightsFormat.mjs";
@@ -736,9 +738,31 @@ test("rate sources read as the admin's words, not the machine tag", () => {
   assert.equal(rateSourceLabel("card:2026-09-23.1"), "가격표");
   assert.equal(rateSourceLabel("bill"), "AWS 청구서");
   assert.equal(rateSourceLabel("Cost Explorer daily lines 2026-09-20..2026-09-21"), "AWS 청구서");
-  assert.equal(rateSourceLabel("price-list"), "Price List");
+  assert.equal(rateSourceLabel("price-list"), "AWS 공시 가격");
   assert.equal(rateSourceLabel("admin:admin@example.com"), "직접 입력 · admin@example.com");
   assert.equal(rateSourceLabel(null), "—");
+});
+
+test("a rate family reads as the model's name", () => {
+  assert.equal(modelFamilyLabel("claude-opus-5-5"), "Claude Opus 5.5");
+  assert.equal(modelFamilyLabel("claude-fable-5"), "Claude Fable 5");
+  assert.equal(modelFamilyLabel("claude-haiku-4-5"), "Claude Haiku 4.5");
+  assert.equal(modelFamilyLabel("gpt-5.6-luna"), "GPT-5.6 Luna");
+  assert.equal(modelFamilyLabel("gpt-6-sol"), "GPT-6 Sol");
+  assert.equal(modelFamilyLabel("qwen3-coder-next"), "qwen3-coder-next");
+});
+
+test("rate rows sort by model line, newest version first", () => {
+  const rows = ["claude-fable-5", "claude-opus-4-8", "claude-fable-5-2", "claude-opus-5", "claude-fable-5-1"]
+    .map((family) => ({ family, routing: "global" }));
+  assert.deepEqual(rows.sort(compareRateRows).map((row) => row.family), [
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5", "claude-opus-4-8",
+  ]);
+  const gpt = ["gpt-6-sol", "gpt-5.6-terra", "claude-opus-5", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-5.6-luna"]
+    .map((family) => ({ family, routing: "global" }));
+  assert.deepEqual(gpt.sort(compareRateRows).map((row) => row.family), [
+    "claude-opus-5", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-luna", "gpt-5.6-terra",
+  ]);
 });
 
 test("per-million rates show at least two decimals and never a stray exponent", () => {
@@ -759,7 +783,7 @@ test("a candidate's note states its evidence", () => {
     rateCandidateNote({ source: "bill", effective_from: "2026-09-24", last_day: "2026-09-24", days_observed: 1 }),
     "청구서 · 09-24 · 1일 관측",
   );
-  assert.equal(rateCandidateNote({ source: "price-list" }), "Price List 게시값");
+  assert.equal(rateCandidateNote({ source: "price-list" }), "AWS 공시 가격");
 });
 
 test("a row opens with exactly the tiers it lacks", () => {

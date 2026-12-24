@@ -177,6 +177,8 @@ GATED_ELSEWHERE = [
     Route("GET", "/api/settings/teams", False),
     # Organization page (test_org_team_routes.py, test_org_user_routes.py,
     # test_org_misc_routes.py): every route is admin-only.
+    Route("GET", "/api/org/budget", True),
+    Route("PUT", "/api/org/budget", True, body={}),
     Route("GET", "/api/org/teams", True),
     Route("POST", "/api/org/teams", True),
     Route("GET", "/api/org/teams/{name}", True),
@@ -236,6 +238,11 @@ GATED_ELSEWHERE = [
     # agent other people already use.
     Route("PUT", "/api/harnesses/h1", True, body={}),
     Route("DELETE", "/api/harnesses/h1", True),
+    # LLM endpoints: anyone composing a harness reads the list; the endpoint
+    # decides where a stored key is sent, so adding and removing are admin.
+    Route("GET", "/api/harnesses/llm-endpoints", False),
+    Route("POST", "/api/harnesses/llm-endpoints", True, body={}),
+    Route("DELETE", "/api/harnesses/llm-endpoints/e1", True),
     Route("GET", "/api/knowledge", False),
     Route("POST", "/api/knowledge", False),
     Route("GET", "/api/knowledge/source-buckets", False),

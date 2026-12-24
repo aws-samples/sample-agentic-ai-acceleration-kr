@@ -51,6 +51,7 @@ import { RegisterDialog } from "./components/RegisterDialog";
 import { BucketSkillsDialog } from "./components/BucketSkillsDialog";
 import { DeployedAgentsDialog } from "./components/DeployedAgentsDialog";
 import { RecordEditDialog } from "./components/RecordEditDialog";
+import { ApproveDialog } from "./components/ApproveDialog";
 import { McpEndpointCard } from "./components/McpEndpointCard";
 import { toast } from "sonner";
 
@@ -265,13 +266,6 @@ export default function RegistryPage() {
     async (id: string, action: StatusAction) => {
       try {
         await updateRegistryRecordStatus(id, action);
-        if (action === "approve") {
-          // Approval only reaches search once the index catches up, so the
-          // record can look unchanged for a while after this succeeds.
-          toast.success(
-            "승인되었습니다. 검색 색인 반영까지 수 초에서 수 분이 걸릴 수 있습니다."
-          );
-        }
         setDetailOpen(false);
         await load();
       } catch (e) {
@@ -279,6 +273,32 @@ export default function RegistryPage() {
       }
     },
     [load]
+  );
+
+  // Approval goes through the review dialog: the server refuses one that does
+  // not carry the confirmed items. A failure rejects so the dialog can show it.
+  const [approveTarget, setApproveTarget] = useState<{ id: string; name: string } | null>(null);
+  const approve = useCallback(
+    async (id: string, review: string[]) => {
+      await updateRegistryRecordStatus(id, "approve", review);
+      // Approval only reaches search once the index catches up, so the
+      // record can look unchanged for a while after this succeeds.
+      toast.success("승인되었습니다. 검색 색인 반영까지 수 초에서 수 분이 걸릴 수 있습니다.");
+      setApproveTarget(null);
+      setDetailOpen(false);
+      await load();
+    },
+    [load]
+  );
+  const onStatus = useCallback(
+    async (id: string, action: StatusAction) => {
+      if (action === "approve") {
+        setApproveTarget({ id, name: detail?.record_id === id ? detail.name : id });
+        return;
+      }
+      await doStatus(id, action);
+    },
+    [detail, doStatus]
   );
 
   // Editing drops the record to DRAFT. Submitting is the curator's call, so it
@@ -434,7 +454,7 @@ export default function RegistryPage() {
         harness={harness}
         isAdmin={isAdmin && registryEnabled}
         onChat={chatWithAgent}
-        onStatus={registryEnabled ? doStatus : async () => {}}
+        onStatus={registryEnabled ? onStatus : async () => {}}
         onEdit={registryEnabled ? () => setShowEdit(true) : undefined}
         onDelete={registryEnabled ? setDeleteTarget : undefined}
         onRecomposeHarness={(h) => router.push(`/harness?edit=${encodeURIComponent(h.harness_id)}`)}
@@ -493,6 +513,10 @@ export default function RegistryPage() {
           onError={setError}
           info={info}
         />
+      )}
+
+      {isAdmin && (
+        <ApproveDialog target={approveTarget} onClose={() => setApproveTarget(null)} onApprove={approve} />
       )}
 
       {isAdmin && (

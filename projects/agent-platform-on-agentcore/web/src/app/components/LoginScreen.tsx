@@ -90,9 +90,9 @@ export function LoginScreen() {
       <div className="relative w-full max-w-sm">
         <div className="mb-7 flex flex-col items-center text-center">
           <BrandMark className="mb-4 size-11 rounded-lg [&_svg]:size-6" />
-          <h1 className="text-2xl font-semibold tracking-tight">Agent Platform</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Agent Platform on AgentCore</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            조직 계정으로 로그인하세요
+            조직의 에이전트를 한곳에서 만들고 운영하세요
           </p>
         </div>
 
@@ -172,9 +172,6 @@ export function LoginScreen() {
             </p>
           )}
         </div>
-        <p className="mt-6 text-center text-xxs text-muted-foreground">
-          on Amazon Bedrock AgentCore
-        </p>
       </div>
     </div>
   );

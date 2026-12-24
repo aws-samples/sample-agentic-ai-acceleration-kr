@@ -14,9 +14,18 @@ export function managedByLabel(team) {
   return team.managed_by === "platform" ? "플랫폼" : team.managed_by || "외부";
 }
 
+// The provisioner's step names (services/team_provisioner.py STEP_*), as an admin reads them.
+const TEAM_STEP = {
+  cognito_group: "Cognito 그룹",
+  iam_role: "실행 역할",
+  cedar_policy: "게이트웨이 정책",
+  propagation: "권한 전파",
+};
+
 export function teamStatusLabel(team) {
   if (team.status === "error") {
-    const step = team.error && team.error.step ? ` · ${team.error.step}` : "";
+    const raw = team.error && team.error.step;
+    const step = raw ? ` · ${TEAM_STEP[raw] || raw}` : "";
     return { label: `오류${step}`, tone: "error" };
   }
   const [label, tone] = TEAM_STATUS[team.status] || [team.status || "—", "muted"];
@@ -79,7 +88,8 @@ const COGNITO_STATUS = {
 
 export function userStatusLabel(user) {
   if (!user.enabled) return { label: "비활성", tone: "muted" };
-  if (user.provider !== "cognito") return { label: "마지막 로그인 기준", tone: "muted" };
+  // Entra keeps the account state; the pool has nothing to say about it.
+  if (user.provider !== "cognito") return { label: "—", tone: "muted" };
   const [label, tone] = COGNITO_STATUS[user.status] || [user.status || "—", "muted"];
   return { label, tone };
 }
@@ -124,6 +134,7 @@ const ACTIONS = {
   "user.invite": "사용자 초대",
   "user.update_role": "역할 변경",
   "user.update_teams": "팀 변경",
+  "user.update_limit": "비용 한도 변경",
   "user.disable": "비활성화",
   "user.enable": "복구",
   "user.reset_password": "비밀번호 초기화",
@@ -146,6 +157,21 @@ const ACTIONS = {
   "mcp.tool_call": "툴 호출",
   "knowledge.create": "지식 베이스 생성",
   "knowledge.delete": "지식 베이스 삭제",
+  "user.update": "사용자 변경",
+  "budget.update_default": "기본 비용 한도 변경",
+  "app.create": "앱 생성",
+  "app.version": "앱 새 버전",
+  "app.request": "앱 게시 요청",
+  "app.approve": "앱 승인",
+  "app.reject": "앱 반려",
+  "app.publish": "앱 공개",
+  "app.unpublish": "앱 비공개",
+  "app.suspend": "앱 중지",
+  "app.resume": "앱 재개",
+  "app.takedown": "앱 긴급 내림",
+  "app.reconcile": "앱 상태 정리",
+  "app.open": "앱 열기",
+  "app.delete": "앱 삭제",
 };
 
 export function auditActionLabel(action) {
@@ -177,19 +203,23 @@ export function parseEmails(text) {
 
 /**
  * The Organization directory's pick, as the address holds it: `?team=<name>`,
- * `?view=users|noteam`, or nothing for 모든 팀. The users tab the directory
- * replaced (`?tab=users`) still lands on 모든 사용자.
+ * `?view=users|noteam|limits|audit`, or nothing for 모든 팀. The page tabs the
+ * directory replaced still land: `?tab=users` on 모든 사용자, `?tab=audit` on
+ * 감사 로그.
  *
- * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "team", name: string}} OrgView
+ * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "limits"} | {kind: "audit"} | {kind: "team", name: string}} OrgView
  * @param {URLSearchParams} params
  * @returns {OrgView}
  */
 export function viewFromParams(params) {
   const team = params.get("team");
   if (team) return { kind: "team", name: team };
-  const view = params.get("view") ?? (params.get("tab") === "users" ? "users" : null);
-  return view === "users" || view === "noteam" ? { kind: view } : { kind: "teams" };
+  const tab = params.get("tab");
+  const view = params.get("view") ?? (tab === "users" || tab === "audit" ? tab : null);
+  return ORG_VIEWS.has(view) ? { kind: view } : { kind: "teams" };
 }
+
+const ORG_VIEWS = new Set(["users", "noteam", "limits", "audit"]);
 
 /** @param {OrgView} view @returns {string} the `/org` query for it, `""` for 모든 팀. */
 export function viewQuery(view) {

@@ -329,6 +329,8 @@ export interface RateRow {
   unpriced_since: string | null;
   tiers: Record<string, RateTier | null>;
   complete: boolean;
+  /** False for the newest model of a line that this stack neither offers nor ran, listed for reference. Absent on an older server. */
+  in_use?: boolean;
   /** Prompt size above which a call is billed on the family's long card (`long_*` tiers); null when it has one card. */
   long_context_threshold?: number | null;
 }
@@ -727,6 +729,8 @@ export interface TeamUsageRow {
   policy_denials: number;
   denied_tools: Record<string, number>;
   daily_cost_alert_usd: number | null;
+  /** Enforced daily limit; null when the team has none. */
+  daily_cost_limit_usd: number | null;
   today_cost_micros: number;
   max_day_cost_micros: number;
   /** Days in the window at or over the alert; null when the team has no alert. */

@@ -166,6 +166,9 @@ class UpdateStatusRequest(BaseModel):
     # AWS requires a statusReason on every transition; omitted, the server
     # sends a per-action default.
     reason: Optional[str] = None
+    # approve only: the review items the approver confirmed
+    # (services/registry_review.py). An approval missing one is refused.
+    review: Optional[List[str]] = None
 
 
 class AgentRuntimeSummary(BaseModel):

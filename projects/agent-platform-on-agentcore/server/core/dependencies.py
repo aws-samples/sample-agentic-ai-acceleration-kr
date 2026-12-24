@@ -31,6 +31,9 @@ from services.rate_card_service import RateCardService
 from services.evaluation_service import EvaluationService
 from services.layout_service import LayoutService
 from services.nav_service import NavService
+from services.budget_service import BudgetService
+from services.grounding_service import GroundingService
+from core import config as _config
 from services.team_service import TeamService
 from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
@@ -261,6 +264,14 @@ team_repository = (
 team_service = TeamService(repository=team_repository)
 # Attached here because streaming_service is built above, before teams exist (module order).
 streaming_service.team_service = team_service
+# Daily cost limits (per person and per team), checked at the start of each
+# turn. Needs both tables: the limits live with the teams, the spend in the
+# usage ledger. Without either it is unconfigured and checks nothing.
+budget_service = BudgetService(settings=team_repository, usage=usage_repository)
+streaming_service.budget_service = budget_service
+streaming_service.grounding_service = GroundingService(
+    guardrail_id=_config.GROUNDING_GUARDRAIL_ID, guardrail_version=_config.GROUNDING_GUARDRAIL_VERSION
+)
 
 import core.auth as _auth
 _auth.entra_team_resolver = team_service.teams_for_entra_groups

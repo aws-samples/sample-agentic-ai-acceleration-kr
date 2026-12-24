@@ -9,6 +9,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { deleteOrgUser, resetUserPassword, updateOrgUser, type OrgUser } from "@/lib/org";
 import { providerLabel, userStatusLabel } from "../orgTable.mjs";
 import { ToneBadge } from "./ToneBadge";
+import { UserCostLimit } from "./UserCostLimit";
 import { UserUsage } from "./UserUsage";
 
 /**
@@ -51,7 +52,7 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
     <Sheet open={user !== null} onOpenChange={(o) => !o && onClose()}>
       <SheetContent className="w-[480px] overflow-y-auto sm:max-w-[480px]">
         <SheetHeader>
-          <SheetTitle className="flex items-center gap-2">{user.email || user.sub} <ToneBadge label={status.label} tone={status.tone} /></SheetTitle>
+          <SheetTitle className="flex items-center gap-2">{user.email || user.sub} {(cognito || !user.enabled) && <ToneBadge label={status.label} tone={status.tone} />}</SheetTitle>
           <SheetDescription>
             {[showProvider && providerLabel(user.provider), user.name, user.last_login && `마지막 로그인 ${user.last_login.slice(0, 10)}`].filter(Boolean).join(" · ") || "—"}
           </SheetDescription>
@@ -62,15 +63,20 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
           <UserUsage sub={user.sub} />
         </section>
 
+        <UserCostLimit user={user} onChanged={onChanged} />
+
         {!cognito ? (
-          <section className="mt-4 grid gap-2 text-xs">
-            <p className="text-muted-foreground">역할·팀·상태는 Entra ID 에서 바꿉니다. 아래 그룹 ID 를 팀 탭에서 팀에 매핑하면 팀원이 됩니다.</p>
+          <section className="mt-6 grid gap-2 border-t pt-4 text-xs">
+            <h4 className="text-sm font-semibold">역할·팀</h4>
+            <p className="text-muted-foreground">역할과 상태는 Entra ID 에서 바뀌며, 아래 그룹 ID 를 팀 설정의 Entra 그룹에 넣으면 그 팀 구성원이 됩니다.</p>
             <div>소속 팀: {user.teams.length ? user.teams.join(", ") : "—"}</div>
+            <div className="text-muted-foreground">Entra 그룹 ID</div>
             <ul className="rounded-md border p-2 font-mono text-xxs">{user.groups.length ? user.groups.map((g) => <li key={g}>{g}</li>) : <li>—</li>}</ul>
           </section>
         ) : (
           <>
-            <section className="mt-4 grid gap-3">
+            <section className="mt-6 grid gap-3 border-t pt-4">
+              <h4 className="text-sm font-semibold">역할·팀</h4>
               <div className="flex items-center gap-2">
                 <Label>역할</Label>
                 <select className="h-8 w-40 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={role} onChange={(e) => setRole(e.target.value as "admin" | "user")}>
@@ -89,7 +95,7 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
               </div>
               <div className="flex items-center gap-2">
                 <Button size="sm" disabled={busy !== null} onClick={() => run("save", () => updateOrgUser(user.sub, { role, teams: picked }), "저장됨")}>
-                  {busy === "save" && <LoaderCircle className="mr-1 size-3 animate-spin" />}저장
+                  {busy === "save" && <LoaderCircle className="mr-1 size-3 animate-spin" />}역할·팀 저장
                 </Button>
                 {note && <span className="text-xxs text-muted-foreground">{note}</span>}
                 {error && <span className="text-xxs text-destructive">{error}</span>}

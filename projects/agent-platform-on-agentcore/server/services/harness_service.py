@@ -383,34 +383,42 @@ class HarnessService:
         gateways (attached by ARN), bucket skills, the built-in tools and the AWS
         skill catalogue. Harness creation from those alone still works.
         """
-        types = (DESCRIPTOR_MCP, DESCRIPTOR_AGENT_SKILLS)
-        composables: List[ComposableRecord] = []
-        if registry_enabled():
-            try:
-                listings = fan_out(
-                    lambda descriptor_type: self.registry.list_records(
-                        descriptor_type=descriptor_type
-                    ),
-                    list(types),
-                )
-                pairs = [
-                    (descriptor_type, summary)
-                    for descriptor_type, summaries in zip(types, listings)
-                    for summary in summaries
-                ]
-                # Every composable record's descriptor in one bulk read (approved
-                # records need no per-record Get). Re-reading each record here cost
-                # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
-                details = self.registry.record_details([summary for _, summary in pairs])
-                composables = [
-                    self._composable(descriptor_type, summary, details.get(summary.record_id))
-                    for descriptor_type, summary in pairs
-                ]
-            except Exception as exc:
-                if not is_registry_unavailable(exc):
-                    raise
-                logger.warning("Registry catalog unavailable; using fallback: %s", exc)
-                composables = []
+        def registry_composables() -> List[ComposableRecord]:
+            types = (DESCRIPTOR_MCP, DESCRIPTOR_AGENT_SKILLS)
+            composables: List[ComposableRecord] = []
+            if registry_enabled():
+                try:
+                    listings = fan_out(
+                        lambda descriptor_type: self.registry.list_records(
+                            descriptor_type=descriptor_type
+                        ),
+                        list(types),
+                    )
+                    pairs = [
+                        (descriptor_type, summary)
+                        for descriptor_type, summaries in zip(types, listings)
+                        for summary in summaries
+                    ]
+                    # Every composable record's descriptor in one bulk read (approved
+                    # records need no per-record Get). Re-reading each record here cost
+                    # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
+                    details = self.registry.record_details([summary for _, summary in pairs])
+                    composables = [
+                        self._composable(descriptor_type, summary, details.get(summary.record_id))
+                        for descriptor_type, summary in pairs
+                    ]
+                except Exception as exc:
+                    if not is_registry_unavailable(exc):
+                        raise
+                    logger.warning("Registry catalog unavailable; using fallback: %s", exc)
+                    composables = []
+            return composables
+
+        # The registry listing and the skills bucket are independent reads, and
+        # each takes most of a second; run them side by side.
+        composables, bucket_skills = fan_out(
+            lambda read: read(), [registry_composables, self._list_bucket_skills]
+        )
 
         return HarnessCatalog(
             mcp_servers=[c for c in composables if c.descriptor_type == DESCRIPTOR_MCP],
@@ -419,7 +427,7 @@ class HarnessService:
             ],
             # Bucket-discovered skills need no registry, so they populate in both
             # modes — the registry-off compose UI's only skill source.
-            bucket_skills=self._list_bucket_skills(),
+            bucket_skills=bucket_skills,
             aws_skill_categories=AWS_SKILL_CATEGORIES,
             builtin_tools=BUILTIN_TOOL_TYPES,
             default_model_id=BEDROCK_MODEL_ID,

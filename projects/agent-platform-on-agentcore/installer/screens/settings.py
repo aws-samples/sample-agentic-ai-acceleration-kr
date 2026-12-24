@@ -101,6 +101,7 @@ class Settings(Screen):
         admin, user = edits.get("admin_email", ""), edits.get("user_email", "")
         if admin.strip() and admin.strip().lower() == user.strip().lower():
             blocking.append("user_email: admin_email 과 다른 주소여야 합니다 (예: name+user@example.com).")
+        blocking.extend(values.cross_errors(edits))
         if blocking:
             set_text(self.query_one("#save-status", Static),
                      "저장하지 않았습니다:\n" + "\n".join(blocking))

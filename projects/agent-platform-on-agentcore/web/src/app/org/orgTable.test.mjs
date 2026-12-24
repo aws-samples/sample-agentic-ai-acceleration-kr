@@ -30,7 +30,7 @@ const team = (over) => ({ name: "hr", managed_by: "platform", status: "ready", p
 test("team status reads as words with a tone", () => {
   assert.deepEqual(teamStatusLabel(team()), { label: "준비됨", tone: "ok" });
   assert.deepEqual(teamStatusLabel(team({ status: "provisioning" })), { label: "프로비저닝 중", tone: "warn" });
-  assert.deepEqual(teamStatusLabel(team({ status: "error", error: { step: "iam_role" } })), { label: "오류 · iam_role", tone: "error" });
+  assert.deepEqual(teamStatusLabel(team({ status: "error", error: { step: "iam_role" } })), { label: "오류 · 실행 역할", tone: "error" });
   assert.deepEqual(teamStatusLabel(team({ status: "deleting" })), { label: "삭제 중", tone: "muted" });
   assert.deepEqual(teamStatusLabel(team({ managed_by: "workshop" })), { label: "준비됨", tone: "ok" });
   assert.equal(managedByLabel(team()), "플랫폼");
@@ -84,7 +84,7 @@ test("user status: disabled wins, Entra says as-of-login, Cognito states are wor
   assert.deepEqual(userStatusLabel(users[2]), { label: "비활성", tone: "muted" });
   assert.deepEqual(userStatusLabel(users[1]), { label: "임시 비밀번호", tone: "warn" });
   assert.deepEqual(userStatusLabel(users[0]), { label: "활성", tone: "ok" });
-  assert.deepEqual(userStatusLabel(users[3]), { label: "마지막 로그인 기준", tone: "muted" });
+  assert.deepEqual(userStatusLabel(users[3]), { label: "—", tone: "muted" });
 });
 
 test("labels", () => {
@@ -95,6 +95,8 @@ test("labels", () => {
   assert.equal(shortTool("plain"), "plain");
   assert.equal(auditActionLabel("team.create"), "팀 생성");
   assert.equal(auditActionLabel("user.reset_password"), "비밀번호 초기화");
+  assert.equal(auditActionLabel("app.publish"), "앱 공개");
+  assert.equal(auditActionLabel("budget.update_default"), "기본 비용 한도 변경");
   assert.equal(auditActionLabel("something.else"), "something.else");
   assert.equal(driftTitle({ kind: "unregistered_group", team: "zzz" }), "미등록 팀 · zzz");
   assert.equal(driftTitle({ kind: "missing_role", team: "hr" }), "실행 역할 없음 · hr");
@@ -124,14 +126,15 @@ test("in-flight rows older than five minutes are stale, ready rows never", () =>
   assert.equal(driftTitle({ kind: "stale_deleting", team: "hr" }), "삭제 멈춤 · hr");
 });
 
-test("the directory pick survives the address, and the old users tab still lands on everyone", () => {
+test("the directory pick survives the address, and the old page tabs still land", () => {
   const parse = (q) => viewFromParams(new URLSearchParams(q));
   assert.deepEqual(parse(""), { kind: "teams" });
   assert.deepEqual(parse("team=finance"), { kind: "team", name: "finance" });
   assert.deepEqual(parse("view=noteam"), { kind: "noteam" });
   assert.deepEqual(parse("tab=users"), { kind: "users" });
+  assert.deepEqual(parse("tab=audit"), { kind: "audit" });
   assert.deepEqual(parse("view=bogus"), { kind: "teams" });
-  for (const view of [{ kind: "teams" }, { kind: "users" }, { kind: "noteam" }, { kind: "team", name: "r&d" }]) {
+  for (const view of [{ kind: "teams" }, { kind: "users" }, { kind: "noteam" }, { kind: "limits" }, { kind: "audit" }, { kind: "team", name: "r&d" }]) {
     assert.deepEqual(parse(viewQuery(view).replace(/^\?/, "")), view);
   }
 });

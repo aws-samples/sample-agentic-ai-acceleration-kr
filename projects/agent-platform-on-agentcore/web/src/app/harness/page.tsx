@@ -287,6 +287,8 @@ function modelGroups(extraId?: string): Array<{
 }> {
   const groups = new Map<string, Array<{ id: string; label: string }>>();
   for (const model of BEDROCK_MODELS) {
+    // A superseded model is offered only to the harness that already runs it.
+    if (model.legacy && model.id !== extraId) continue;
     const list = groups.get(model.provider) ?? [];
     list.push({ id: model.id, label: model.label });
     groups.set(model.provider, list);
@@ -486,7 +488,11 @@ export default function HarnessPage() {
   const [registryByArn, setRegistryByArn] = useState<Record<string, DeployedTarget>>({});
   const [registering, setRegistering] = useState<string | null>(null);
   const [registryEnabled, setRegistryEnabled] = useState(true);
-  const [loading, setLoading] = useState(true);
+  // Only the catalogue's first load is waited on, and only by what needs it
+  // (tool step, review, submit). Reloads after a save keep the form on screen.
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  // The `?edit=` deep link needs the list as well as the catalogue.
+  const [harnessesLoaded, setHarnessesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -543,42 +549,50 @@ export default function HarnessPage() {
   };
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
-    try {
-      const [caps, cat, list, deployed, knowledge] = await Promise.all([
-        getCapabilities(),
-        getHarnessCatalog(),
-        listHarnesses().catch(() => [] as HarnessSummary[]),
-        // Registry annotation is supplementary; the page works without it.
-        listDeployedTargets().catch(() => ({
-          targets: [] as DeployedTarget[],
-          unregistered: 0,
-        })),
-        // Knowledge bases are optional too: the feature may not be provisioned,
-        // in which case the section below simply has nothing to offer.
-        listKnowledgeBases("READY").catch(() => [] as KnowledgeBaseRecord[]),
-      ]);
-      setRegistryEnabled(caps.registryEnabled);
-      setCatalog(cat);
-      setHarnesses(list);
-      setKnowledgeBases(
-        knowledge.filter((kb): kb is AttachableKnowledgeBase => !!kb.gateway_arn)
-      );
-      setRegistryByArn(
-        Object.fromEntries(
-          deployed.targets
-            .filter((t) => t.kind === "harness")
-            .map((t) => [t.arn, t])
-        )
-      );
-      setModelId((prev) => prev || cat.default_model_id);
-      setLlmEndpoints(cat.llm_endpoints ?? []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
+    const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+    // Each response is applied as it lands rather than behind one Promise.all:
+    // the catalogue alone took ~1.3 s and held back the whole page with it.
+    await Promise.all([
+      getCapabilities()
+        .then((caps) => setRegistryEnabled(caps.registryEnabled))
+        .catch(fail),
+      getHarnessCatalog()
+        .then((cat) => {
+          setCatalog(cat);
+          setModelId((prev) => prev || cat.default_model_id);
+          setLlmEndpoints(cat.llm_endpoints ?? []);
+        })
+        .catch(fail)
+        .finally(() => setCatalogLoading(false)),
+      listHarnesses()
+        .catch(() => [] as HarnessSummary[])
+        .then((list) => {
+          setHarnesses(list);
+          setHarnessesLoaded(true);
+        }),
+      // Registry annotation is supplementary; the page works without it.
+      listDeployedTargets()
+        .catch(() => ({ targets: [] as DeployedTarget[], unregistered: 0 }))
+        .then((deployed) =>
+          setRegistryByArn(
+            Object.fromEntries(
+              deployed.targets
+                .filter((t) => t.kind === "harness")
+                .map((t) => [t.arn, t])
+            )
+          )
+        ),
+      // Knowledge bases are optional too: the feature may not be provisioned,
+      // in which case the section below simply has nothing to offer.
+      listKnowledgeBases("READY")
+        .catch(() => [] as KnowledgeBaseRecord[])
+        .then((knowledge) =>
+          setKnowledgeBases(
+            knowledge.filter((kb): kb is AttachableKnowledgeBase => !!kb.gateway_arn)
+          )
+        ),
+    ]);
   }, []);
 
   useEffect(() => {
@@ -858,14 +872,14 @@ export default function HarnessPage() {
   // the wizard once the catalogue and list are in.
   const editLink = useRef<string | null>(null);
   useEffect(() => {
-    if (loading || !catalog || editLink.current !== null) return;
+    if (!harnessesLoaded || !catalog || editLink.current !== null) return;
     const id = new URLSearchParams(window.location.search).get("edit") ?? "";
     editLink.current = id;
     const target = id ? harnesses.find((h) => h.harness_id === id) : undefined;
     if (target) void startEdit(target);
     // startEdit is recreated each render; the ref makes this run once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, catalog, harnesses]);
+  }, [harnessesLoaded, catalog, harnesses]);
 
   return (
     <>
@@ -943,7 +957,7 @@ export default function HarnessPage() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                disabled={saving || loadingEdit !== null}
+                                disabled={saving || loadingEdit !== null || !catalog}
                                 onClick={() => startEdit(harness)}
                               >
                                 {loadingEdit === harness.harness_id ? (
@@ -988,9 +1002,7 @@ export default function HarnessPage() {
           </Notice>
         )}
 
-        {loading ? (
-          <LoadingState label="카탈로그를 불러오는 중…" />
-        ) : !catalog?.configured ? (
+        {catalog && !catalog.configured ? (
           <EmptyState
             icon={TriangleExclamationPoint}
             title="하네스 실행 역할이 설정되지 않았습니다"
@@ -1081,7 +1093,9 @@ export default function HarnessPage() {
                     <ModelSourceToggle value={modelSource} onChange={setModelSource} />
                   </div>
 
-                  {onEndpoint ? (
+                  {onEndpoint && catalogLoading ? (
+                    <LoadingState label="엔드포인트를 불러오는 중…" />
+                  ) : onEndpoint ? (
                     <EndpointModelFields
                       endpoints={llmEndpoints}
                       endpointName={endpointName}
@@ -1099,7 +1113,7 @@ export default function HarnessPage() {
                         <SelectValue placeholder="모델 선택" />
                       </SelectTrigger>
                       <SelectContent>
-                        {modelGroups(catalog.default_model_id).map((group) => (
+                        {modelGroups(catalog?.default_model_id).map((group) => (
                           <SelectGroup key={group.provider}>
                             <SelectLabel>{group.provider}</SelectLabel>
                             {group.models.map((model) => (
@@ -1131,7 +1145,15 @@ export default function HarnessPage() {
               </Card>
               )}
 
-              {step === 1 && (
+              {(step === 1 || step === 3) && !catalog && catalogLoading && (
+                <Card>
+                  <CardContent className="py-10">
+                    <LoadingState label="카탈로그를 불러오는 중…" />
+                  </CardContent>
+                </Card>
+              )}
+
+              {step === 1 && catalog && (
               <Card>
                 <CardHeader>
                   <CardTitle>도구·스킬</CardTitle>
@@ -1476,7 +1498,7 @@ export default function HarnessPage() {
               </Card>
               )}
 
-              {step === 3 && (
+              {step === 3 && catalog && (
                 <Card>
                   <CardHeader>
                     <CardTitle>검토</CardTitle>
@@ -1566,7 +1588,7 @@ export default function HarnessPage() {
                     다음
                   </Button>
                 ) : (
-                  <Button disabled={saving || !stepOneValid} onClick={submit}>
+                  <Button disabled={saving || !stepOneValid || !catalog} onClick={submit}>
                     {saving && <LoaderCircle className="size-4 animate-spin" />}
                     {saving
                       ? savingPhase ?? (editing ? "하네스를 수정하는 중…" : "하네스를 생성하는 중…")

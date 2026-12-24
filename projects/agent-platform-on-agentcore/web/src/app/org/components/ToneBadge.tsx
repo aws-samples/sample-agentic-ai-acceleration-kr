@@ -5,6 +5,7 @@ const TONE: Record<string, BadgeVariant> = {
   ok: "success",
   warn: "warning",
   error: "destructive",
+  blocked: "destructive",
   muted: "outline",
 };
 
@@ -18,6 +19,18 @@ export function ToneBadge({ label, tone }: { label: string; tone: string }) {
       {label}
     </Badge>
   );
+}
+
+// Text inks for the rail's flag word: the word itself is the signal there, so it wears the tone.
+const WORD: Record<string, string> = {
+  warn: "text-warning",
+  error: "text-destructive",
+  blocked: "text-destructive",
+};
+
+/** A short flag word in its tone's ink, for the team rail where a badge would not fit. */
+export function ToneWord({ label, tone, title }: { label: string; tone: string; title?: string }) {
+  return <span title={title} className={`text-xxs font-medium ${WORD[tone] ?? "text-muted-foreground"}`}>{label}</span>;
 }
 
 /**
