@@ -692,6 +692,11 @@ main() {
         fi
     fi
 
+    # Configure generates Dockerfile even when our maintained recipe differs.
+    # CodeBuild reads Dockerfile from the project root and supplies no build args.
+    [[ "$REGION_NAME" =~ ^[a-z0-9-]+$ ]] || { print_error "Invalid AWS region"; return 1; }
+    sed "s/^ARG DEFAULT_REGION=.*/ARG DEFAULT_REGION=$REGION_NAME/" Dockerfile.runtime > Dockerfile
+
     # Launch the agent
     wait_for_runtime_ready
     launch_agent

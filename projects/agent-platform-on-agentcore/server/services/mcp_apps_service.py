@@ -461,10 +461,9 @@ class McpAppsRelay:
     # 아래 네 메서드는 실제 MCP 세션을 연다. 테스트는 McpAppsRelay 전체를 스텁으로
     # 대체하므로, 여기서 네트워크를 타는 것은 통합 테스트에서만 확인한다.
     def _session_read(self, url: str, uri: str) -> Any:
-        from mcp_core.app_session import open_session
+        from mcp_core.app_session import run_session
 
-        with open_session(url) as session:
-            return session.read_resource(uri)
+        return run_session(url, lambda session: session.read_resource(uri))
 
     def _session_list_tools(self, url: str) -> List[Any]:
         # Bound the full session, including an unresponsive initialize handshake.
@@ -488,14 +487,11 @@ class McpAppsRelay:
         판정을 예외가 아니라 값으로 돌려준다. 세션 안에서 raise하면 anyio task
         group이 ExceptionGroup으로 감싸서 호출자의 except가 타입을 놓친다.
         """
-        from mcp_core.app_session import open_session
+        from mcp_core.app_session import list_session_tools, run_session
         from mcp_core.ui_meta import declares_app_visibility, is_app_callable
 
-        with open_session(url, **({"headers": headers} if headers else {})) as session:
-            # `list_tools` is every page already (a list), not one ListToolsResult:
-            # reading `.tools` off it failed every app-originated call with 502
-            # since tools/list followed `nextCursor` (bst T1 smoke, 2026-10-18).
-            by_name = {getattr(tool, "name", None): tool for tool in session.list_tools()}
+        async def list_and_call(session):
+            by_name = {getattr(tool, "name", None): tool for tool in await list_session_tools(session)}
 
             # 에이전트는 접두사가 붙은 이름으로 부른다 (`_prefix_free`). 원본 서버는 그
             # 이름을 모르므로 벗긴 이름으로 찾는다 — 이 세션 안에서 해야 목록을 두 번
@@ -518,26 +514,23 @@ class McpAppsRelay:
             if _is_agentcore_gateway_url(url) and not declares_app_visibility(meta):
                 return "forbidden", None
 
-            result = session.call_tool(resolved, arguments)
+            result = await session.call_tool(resolved, arguments)
             return "ok", (
                 result.model_dump(by_alias=True, exclude_none=True)
                 if hasattr(result, "model_dump")
                 else result
             )
 
+        return run_session(url, list_and_call, headers=headers)
+
     def _session_call_tool(
         self, url: str, tool_name: str, arguments: Dict[str, Any],
         headers: Optional[Dict[str, str]] = None,
     ) -> Any:
-        from mcp_core.app_session import open_session
+        from mcp_core.app_session import run_session
 
-        with open_session(url, **({"headers": headers} if headers else {})) as session:
-            result = session.call_tool(tool_name, arguments)
-            return (
-                result.model_dump(by_alias=True, exclude_none=True)
-                if hasattr(result, "model_dump")
-                else result
-            )
+        result = run_session(url, lambda session: session.call_tool(tool_name, arguments), headers=headers)
+        return result.model_dump(by_alias=True, exclude_none=True) if hasattr(result, "model_dump") else result
 
 
 # Share the bounded tool catalogs and registry client with streams and relay routes.

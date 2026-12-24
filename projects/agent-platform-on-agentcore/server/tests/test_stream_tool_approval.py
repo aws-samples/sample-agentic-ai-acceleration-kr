@@ -47,14 +47,14 @@ class Approvals:
         self.calls.append(("patterns", harness_arn))
         return list(self._patterns)
 
-    def listen(self, session_id, harness_arn, *, owner_sub, ttl_seconds=60):
+    def listen(self, session_id, harness_arn, *, owner_sub, run_id, ttl_seconds=60):
         assert harness_arn == HARNESS_ARN
         self.calls.append(("listen", session_id))
 
-    def stop_listening(self, session_id):
+    def stop_listening(self, session_id, *, run_id):
         self.calls.append(("stop_listening", session_id))
 
-    def pending(self, session_id, harness_arn, verified_only=True):
+    def pending(self, session_id, harness_arn, verified_only=True, *, run_id):
         assert harness_arn == HARNESS_ARN
         # The stream decides what counts: it reads every open question and
         # verifies the ones whose tool call it has seen.
@@ -64,14 +64,14 @@ class Approvals:
             raise RuntimeError("table unreachable")
         return [dict(c) for c in self.open]
 
-    def verify(self, session_id, tool_call_id, owner_sub):
+    def verify(self, session_id, tool_call_id, owner_sub, *, run_id):
         self.calls.append(("verify", tool_call_id))
         return True
 
     def outcome(self, session_id, tool_call_id):
         return self.outcomes.get(tool_call_id)
 
-    def deny_all_pending(self, session_id):
+    def deny_all_pending(self, session_id, *, run_id):
         self.calls.append(("deny_all_pending", session_id))
 
     def names(self):
@@ -314,7 +314,7 @@ def test_the_card_never_promises_more_time_than_the_turn_has(monkeypatch):
 
 def test_a_question_still_open_when_the_turn_runs_out_is_lapsed(monkeypatch):
     approvals = Approvals()
-    approvals.expire_pending = lambda sid: approvals.calls.append(("expire_pending", sid))
+    approvals.expire_pending = lambda sid, **kw: approvals.calls.append(("expire_pending", sid))
     monkeypatch.setattr(LimitedHarness, "limit", 0)
     run(turn(approvals), approvals, client_cls=LimitedHarness)
     assert ("expire_pending", SID) in approvals.calls
@@ -363,7 +363,7 @@ def test_a_failed_turn_releases_the_hook_without_blocking_the_server():
     import threading
     approvals = Approvals()
     released_on = []
-    approvals.deny_all_pending = lambda sid: released_on.append(threading.current_thread())
+    approvals.deny_all_pending = lambda sid, **kw: released_on.append(threading.current_thread())
 
     class Failing(Harness):
         async def execute_stream(self, thread_id, values, config=None, actor_id=None):

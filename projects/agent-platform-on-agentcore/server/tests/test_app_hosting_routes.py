@@ -271,3 +271,31 @@ def test_an_artifact_that_is_not_yours_cannot_be_named_as_the_source(client, art
         "app_id": "demo", "title": "Demo", "artifact_id": "nope", "artifact_version": "1"})
     assert missing.status_code == 404
     assert client(OWNER).get("/api/apps/demo").status_code == 404        # nothing was created
+
+
+def test_parallel_launches_bind_each_ticket_to_its_own_host_cookie(client):
+    from urllib.parse import parse_qs, urlparse
+
+    create(client)
+    browser = client(OWNER)
+    tickets = []
+    for i in (1, 2):
+        selector = f"{i:012x}"
+        nonce = "v2-" + selector + f"{i:048x}"
+        url = browser.post("/api/apps/open", json={"host": PREVIEW_HOST, "path": f"/{i}", "nonce": nonce}).json()["url"]
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        assert query["attempt"] == selector and nonce not in url
+        tickets.append(query)
+        browser.cookies.set(f"{NONCE_COOKIE}-{selector}", nonce)
+
+    def redeem(query):
+        return browser.get("/api/apps/gate/enter", params=query, follow_redirects=False)
+
+    # A mismatched tab may not spend either ticket.
+    assert redeem({**tickets[0], "attempt": tickets[1]["attempt"]}).status_code == 403
+    for query in reversed(tickets):
+        response = redeem(query)
+        assert response.status_code == 302 and response.headers["location"] == query["path"]
+        names = [c.split("=")[0] for c in response.headers.get_list("set-cookie") if c.startswith(NONCE_COOKIE)]
+        assert names == [f"{NONCE_COOKIE}-{query['attempt']}"]
+        assert redeem(query).status_code == 403

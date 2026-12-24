@@ -3,7 +3,6 @@ Streaming service for thread execution
 """
 import json
 import asyncio
-import uuid
 import functools
 import logging
 import time
@@ -402,12 +401,13 @@ class _ApprovalWatch:
     answer.
     """
 
-    def __init__(self, service: Any, session_id: str, harness_arn: str, owner_sub: str,
+    def __init__(self, service: Any, session_id: str, harness_arn: str, owner_sub: str, run_id: str,
                  turn_deadline: Optional[int] = None):
         self._service = service
         self._session_id = session_id
         # The session's rows are bound to this harness (see ToolApprovalService.listen).
         self._harness_arn = harness_arn
+        self._run_id = run_id
         self._owner_sub = owner_sub
         # Epoch second at which the harness's own turn limit runs out, when it
         # has one. A hook may wait past it, but the harness then refuses the
@@ -426,7 +426,7 @@ class _ApprovalWatch:
         self._stopped = False
 
     def _listen(self) -> None:
-        self._service.listen(self._session_id, self._harness_arn, owner_sub=self._owner_sub)
+        self._service.listen(self._session_id, self._harness_arn, owner_sub=self._owner_sub, run_id=self._run_id)
         self._listened_at = time.monotonic()
 
     def start(self) -> None:
@@ -446,10 +446,10 @@ class _ApprovalWatch:
             self._listen()
         events: List[Dict[str, Any]] = []
         open_ids = set()
-        cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False)
+        cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False, run_id=self._run_id)
         if cards and self._turn_deadline is not None and time.time() >= self._turn_deadline:
-            self._service.expire_pending(self._session_id)
-            cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False)
+            self._service.expire_pending(self._session_id, run_id=self._run_id)
+            cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False, run_id=self._run_id)
         for card in cards:
             call_id = card.get("toolCallId")
             if not call_id or call_id not in self._seen:
@@ -459,7 +459,7 @@ class _ApprovalWatch:
             if call_id not in self._verified:
                 # Recorded on the row, because the answer may arrive on another
                 # server task than the one reading this stream.
-                if not self._service.verify(self._session_id, call_id, self._owner_sub):
+                if not self._service.verify(self._session_id, call_id, self._owner_sub, run_id=self._run_id):
                     continue
                 self._verified.add(call_id)
             open_ids.add(call_id)
@@ -491,7 +491,7 @@ class _ApprovalWatch:
         """The turn was stopped: answer every open question with a refusal, so
         the hook stops waiting. Synchronous: a closing generator cannot await."""
         try:
-            self._service.deny_all_pending(self._session_id)
+            self._service.deny_all_pending(self._session_id, run_id=self._run_id)
         except Exception:
             logger.warning("Could not release tool confirmations for session %s", self._session_id, exc_info=True)
 
@@ -501,7 +501,7 @@ class _ApprovalWatch:
             return
         self._stopped = True
         try:
-            self._service.stop_listening(self._session_id)
+            self._service.stop_listening(self._session_id, run_id=self._run_id)
         except Exception:
             logger.warning("Could not clear the listening mark of session %s", self._session_id, exc_info=True)
 
@@ -1216,7 +1216,7 @@ class StreamingService:
         usage["pending"] = 0
         tool_names.clear()
 
-    async def _approval_watch_for(self, agent_client: Any, thread_id: str, owner_sub: str) -> Optional[_ApprovalWatch]:
+    async def _approval_watch_for(self, agent_client: Any, thread_id: str, owner_sub: str, run_id: str) -> Optional[_ApprovalWatch]:
         """The watch for this turn, when its harness has tools marked for
         confirmation; None otherwise (then the turn does no extra work at all).
 
@@ -1243,14 +1243,14 @@ class StreamingService:
             service,
             AgentCoreClient._session_id(thread_id),
             agent_client.harness_arn,
-            owner_sub,
+            owner_sub, run_id,
             turn_deadline=int(time.time()) + limit if limit is not None else None,
         )
         await _off_loop(watch.start)
         return watch
 
     def _pass_watch_for(self, agent_client: Any, config: Dict[str, Any], thread_id: str,
-                        turn_id: str, caller: Optional[AuthUser]) -> Optional[_PassWatch]:
+                        turn_id: str, caller: Optional[AuthUser], run_id: str) -> Optional[_PassWatch]:
         """The pass for this turn, when the identity gate is deployed; None
         otherwise (then the turn is exactly what it was). Nothing is written
         here: `start()` does that, just before the agent is called."""
@@ -1271,7 +1271,7 @@ class StreamingService:
                                  attached_gateway_ids=attached, thread_id=thread_id, turn_id=turn_id)
 
         return _PassWatch(service, session_id=session_id, turn_id=turn_id, issue=issue,
-                          on_blocked=lambda: self.run_broker.cancel(thread_id))
+                          on_blocked=lambda: self.run_broker.cancel(thread_id, run_id=run_id))
 
     def _set_status_quietly(self, thread_id: str, status: ThreadStatusEnum) -> None:
         """Record a terminal status without letting the write mask what caused it.
@@ -1589,7 +1589,7 @@ class StreamingService:
             # Every flush of this execution shares a ledger row. A new model
             # invocation spends again even if the client reuses its message ID.
             turn_started_at = datetime.utcnow().isoformat() + "Z"
-            turn_id = f"{thread_id}:{reservation.run_id or uuid.uuid4().hex}"
+            turn_id = f"{thread_id}:{reservation.run_id}"
             turn_model_id: Optional[str] = None
             long_threshold: Optional[int] = None
 
@@ -1721,7 +1721,7 @@ class StreamingService:
                 # Who is in the chat, for the gate on every gateway: written now,
                 # just before the agent can make its first tool call.
                 invoke_kwargs: Dict[str, Any] = {}
-                pass_watch = self._pass_watch_for(agent_client, config_dict, thread_id, turn_id, caller)
+                pass_watch = self._pass_watch_for(agent_client, config_dict, thread_id, turn_id, caller, reservation.run_id)
                 if pass_watch is not None:
                     try:
                         invoke_kwargs["pass_key"] = await _off_loop(pass_watch.start)
@@ -1744,7 +1744,7 @@ class StreamingService:
                     # existed is called exactly as before.
                     **invoke_kwargs,
                 )
-                approval_watch = await self._approval_watch_for(agent_client, thread_id, owner_sub)
+                approval_watch = await self._approval_watch_for(agent_client, thread_id, owner_sub, reservation.run_id)
                 if approval_watch is not None:
                     raw_stream = _with_approvals(raw_stream, approval_watch)
                 # Flips false once the runtime puts the first real (non-heartbeat)

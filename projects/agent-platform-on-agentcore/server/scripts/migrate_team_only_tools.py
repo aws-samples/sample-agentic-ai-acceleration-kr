@@ -46,8 +46,7 @@ def migrate(tools: Iterable[str], *, attrs: Any, provisioner: Any, known: Set[st
         return 1
 
     current = attrs.all(fresh=True)
-    # Stale marks stay out of the policy: Cedar rejects actions the gateway does not have.
-    already = {t for t, a in current.items() if a.team_only and t in known}
+    already = {t for t, a in current.items() if a.team_only}
     to_mark = [t for t in requested if t not in already]
     forbidden = sorted(already | set(requested))
     out(f"Mark team-only: {to_mark or 'none (all already marked)'}")
@@ -56,17 +55,11 @@ def migrate(tools: Iterable[str], *, attrs: Any, provisioner: Any, known: Set[st
         out("Dry run: nothing was written.")
         return 0
 
-    # Policy first, then the rows — the same order as PUT /api/org/tools — so a
-    # failed policy write never leaves a mark that nothing enforces.
     try:
-        provisioner.sync_platform_forbid(forbidden)
-    except ProvisionError as exc:
-        out(f"The policy engine refused the forbid ({exc.message}). Nothing was marked; "
-            "do not remove the Terraform forbid.")
+        attrs.apply(provisioner, {tool: (None, True) for tool in requested}, AUTHOR)
+    except (ProvisionError, RuntimeError) as exc:
+        out(f"Policy synchronization incomplete ({exc}); do not remove the Terraform forbid.")
         return 1
-    for tool in to_mark:
-        prior = current.get(tool)
-        attrs.put(tool, write=bool(prior and prior.write), team_only=True, by=AUTHOR)
 
     live: List[str] = provisioner.platform_forbid_actions() or []
     out(f"Live platform forbid: {live}")

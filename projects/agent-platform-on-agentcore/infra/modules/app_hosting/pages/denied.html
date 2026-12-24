@@ -31,10 +31,14 @@
   // A value only this browser holds, on this host. The platform ties the ticket
   // to it, so a ticket link handed to someone else opens nothing for them.
   // `__Host-` keeps other apps from setting or overwriting it.
-  var bytes = new Uint8Array(24), nonce = "";
+  var bytes = new Uint8Array(30), nonce = "";
   crypto.getRandomValues(bytes);
   for (var i = 0; i < bytes.length; i++) nonce += ("0" + bytes[i].toString(16)).slice(-2);
-  document.cookie = "__Host-gate=" + nonce + "; Secure; Path=/; SameSite=Lax; Max-Age=300";
+  // Only the selector travels back in the gate URL. The remaining 24 bytes
+  // prove possession of this launch cookie when the ticket is redeemed.
+  var attempt = nonce.slice(0, 12);
+  nonce = "v2-" + nonce;
+  document.cookie = "__Host-gate-" + attempt + "=" + nonce + "; Secure; Path=/; SameSite=Lax; Max-Age=300";
   location.replace(platform + "/apps/open?host=" + encodeURIComponent(location.host) +
     "&path=" + encodeURIComponent(location.pathname + location.search + location.hash) +
     "&n=" + nonce);

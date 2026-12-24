@@ -124,3 +124,11 @@ def test_an_expired_cached_answer_cannot_refresh_a_privileged_pass_during_an_out
     table.fail = True
     with pytest.raises(RevocationUnavailable):
         store.revoked("u1", 500, fail_closed=True)
+
+
+def test_privileged_request_sees_other_tasks_revocation_immediately():
+    table = _Table()
+    store, _ = _store(table)
+    assert not store.revoked("u1", 500, fail_closed=True)
+    table.put_item({"pk": "revoked#u1", "not_before": 900})
+    assert store.revoked("u1", 500, fail_closed=True)

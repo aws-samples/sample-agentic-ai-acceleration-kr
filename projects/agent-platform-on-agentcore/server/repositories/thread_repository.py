@@ -10,7 +10,7 @@ from functools import cached_property
 from typing import Dict, List, Optional, Any
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Attr, Key
 
 from core.config import ARTIFACTS_BUCKET
@@ -244,13 +244,12 @@ class ThreadRepository(DynamoDBRepository):
         item = self._item(thread)
         try:
             self.table.put_item(Item=item, ConditionExpression="attribute_not_exists(thread_id)")
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-                raise
+        except (ClientError, BotoCoreError) as exc:
             current = self._current_write(thread.thread_id)
             if not current or current.get("write_id") != item["write_id"]:
-                self._discard(item.get("snapshot"))
-                raise ThreadAlreadyExists(thread.thread_id) from exc
+                if isinstance(exc, ClientError) and exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                    raise ThreadAlreadyExists(thread.thread_id) from exc
+                raise
         thread._revision = item["revision"]
         thread._snapshot = item.get("snapshot")
         return thread
@@ -332,35 +331,34 @@ class ThreadRepository(DynamoDBRepository):
         except RunLeaseUnavailable:
             self._discard(item.get("snapshot"))
             raise
-        except ClientError as exc:
-            code = exc.response["Error"]["Code"]
-            if code == "TransactionConflictException":
-                self._discard(item.get("snapshot"))
-                raise ThreadConflict(f"Thread {thread_id} is being saved by another writer") from exc
-            if code == "TransactionCanceledException":
-                self._discard(item.get("snapshot"))
-                reasons = [reason.get("Code") for reason in exc.response.get("CancellationReasons", [])]
-                if reasons and reasons[0] == "ConditionalCheckFailed":
-                    fence.revoked.set()
-                    raise RunLeaseUnavailable("The run lease is no longer held") from exc
-                if reasons[1:] == ["ConditionalCheckFailed"] or "TransactionConflict" in reasons:
-                    raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
-            if code != "ConditionalCheckFailedException":
-                raise
+        except (ClientError, BotoCoreError) as exc:
+            # A retry can conflict with our own successful write. A later edit
+            # can also supersede it before this read. Either way the candidate
+            # may belong to the table's PITR history and must survive.
             current = self._current_write(thread_id)
             if not current or current.get("write_id") != item["write_id"]:
-                self._discard(item.get("snapshot"))
-                if not current:
-                    raise ThreadNotFound(f"Thread {thread_id} not found") from exc
-                raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
-        self._discard(thread._snapshot)
+                code = exc.response["Error"]["Code"] if isinstance(exc, ClientError) else None
+                if code == "TransactionCanceledException" and fence is not None:
+                    reasons = [r.get("Code") for r in exc.response.get("CancellationReasons", [])]
+                    if reasons and reasons[0] == "ConditionalCheckFailed":
+                        fence.revoked.set()
+                        raise RunLeaseUnavailable("The run lease is no longer held") from exc
+                    if reasons[1:] == ["ConditionalCheckFailed"] or "TransactionConflict" in reasons:
+                        raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
+                if code == "TransactionConflictException":
+                    raise ThreadConflict(f"Thread {thread_id} is being saved by another writer") from exc
+                if code == "ConditionalCheckFailedException":
+                    if not current:
+                        raise ThreadNotFound(f"Thread {thread_id} not found") from exc
+                    raise ThreadConflict(f"Thread {thread_id} changed during the save") from exc
+                raise
         thread._revision = item["revision"]
         thread._snapshot = item.get("snapshot")
         return thread
 
     def delete(self, thread_id: str) -> None:
-        response = self.table.delete_item(Key={"thread_id": thread_id}, ReturnValues="ALL_OLD")
-        self._discard(response.get("Attributes", {}).get("snapshot"))
+        # Historical rows still point to the snapshot after a thread is deleted.
+        self.table.delete_item(Key={"thread_id": thread_id})
 
     def search(
         self,

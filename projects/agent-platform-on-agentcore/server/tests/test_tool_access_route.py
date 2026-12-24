@@ -191,7 +191,7 @@ def test_pending_request_shows_on_the_tool():
                         requested_at="2026-12-19T00:00:00Z")
     other = ToolGrant(sub="u2", tool=HR_ONLY, status="requested", reason="needed for the close", requested_at="x")
     tools = Env(grants=[pending, other]).tools()
-    assert tools[WRITE]["request"] == {"status": "requested", "requested_at": "2026-12-19T00:00:00Z"}
+    assert tools[WRITE]["request"] == {"status": "requested", "request_id": "", "version": 0, "requested_at": "2026-12-19T00:00:00Z"}
     assert tools[HR_ONLY]["request"] is None
 
 
@@ -240,3 +240,11 @@ def test_the_agent_is_resolved_once_a_minute_but_decisions_are_not_cached():
     assert env.access.lookups == 2
     env.tools(record="r2")
     assert env.access.lookups == 3  # per record
+
+
+def test_conditioned_team_role_shows_its_separate_cedar_permission():
+    env = Env(policy_engine=True)
+    env.teams[0].execution_role_arn = "arn:aws:iam::1:role/bap-harness-dx"
+    env.passes.conditioned_teams = {HR_ONLY: ["dx"]}
+    row = env.tools()[HR_ONLY]
+    assert row["allowed"] and row["basis"] == "conditioned" and row["team"] == "dx"

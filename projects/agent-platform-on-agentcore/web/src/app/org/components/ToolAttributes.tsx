@@ -15,7 +15,7 @@ import { ToneBadge } from "./ToneBadge";
  * team only with a written reason and a person only with a grant; "팀 전용"
  * tools are forbidden to everyone outside the teams that list them. Shared
  * and condition-policy tools take no marks. A mark on a tool the gateway no
- * longer has stays listed ("게이트웨이에 없음") until 정리 clears it.
+ * longer has stays listed ("목록에서 확인되지 않음") until 정리 clears it.
  */
 export function ToolAttributes({ teams, onChanged }: { teams: OrgTeam[]; onChanged: () => void }) {
   const [view, setView] = useState<GatewayTools | null>(null);
@@ -89,10 +89,10 @@ export function ToolAttributes({ teams, onChanged }: { teams: OrgTeam[]; onChang
           })}
           {view.stale.map((t) => (
             <tr key={t} className="border-t">
-              <td className="py-1.5">{label(t)} <ToneBadge label="게이트웨이에 없음" tone="warn" /></td>
-              <td colSpan={2} className="text-muted-foreground">지정만 남아 있음</td>
+              <td className="py-1.5">{label(t)} <ToneBadge label="목록에서 확인되지 않음" tone="warn" /></td>
+              <td colSpan={2} className="text-muted-foreground">저장된 제한 있음</td>
               <td>
-                <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy !== null} onClick={() => void save(t, false, false)}>정리</Button>
+                <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={busy !== null} onClick={() => void save(t, false, false)}>제한 해제</Button>
               </td>
             </tr>
           ))}

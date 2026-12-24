@@ -60,9 +60,9 @@ class FakeRunRepository:
     def get(self, thread_id):
         return self.rows.get(thread_id)
 
-    def request_cancel(self, thread_id, owner_sub, now_ms):
+    def request_cancel(self, thread_id, run_id, owner_sub, now_ms):
         row = self.rows.get(thread_id)
-        if row is None or row["lease_until"] < now_ms:
+        if row is None or row["run_id"] != run_id or row["lease_until"] < now_ms:
             return False
         if owner_sub and row.get("owner_sub") not in (None, owner_sub):
             return False
@@ -172,7 +172,7 @@ def test_a_flagged_stop_reaches_the_holder_on_its_next_renewal():
         run = await a.claim("t-1", owner_sub="user-1")
         a.launch(run, hang())
         await asyncio.sleep(0.01)
-        assert b.leases.request_cancel("t-1", "user-1") is True
+        assert b.leases.request_cancel("t-1", run.run_id, "user-1") is True
         await a.renew_leases()
         await asyncio.sleep(0.05)
         return a.get("t-1")
@@ -184,8 +184,8 @@ def test_only_the_runs_owner_can_flag_it():
     repo, _, a, b = two_tasks()
 
     async def scenario():
-        await a.claim("t-1", owner_sub="user-1")
-        return b.leases.request_cancel("t-1", "someone-else")
+        run = await a.claim("t-1", owner_sub="user-1")
+        return b.leases.request_cancel("t-1", run.run_id, "someone-else")
 
     assert asyncio.run(scenario()) is False
     assert "cancel_requested" not in repo.rows["t-1"]
@@ -327,7 +327,7 @@ def test_a_forwarded_reattach_is_never_forwarded_again(routes_on_b, monkeypatch)
 def test_a_stop_on_the_other_task_is_handed_to_the_holder(routes_on_b, monkeypatch):
     a, _ = routes_on_b
     sent = []
-    monkeypatch.setattr(thread_routes, "forward_cancel", lambda h, p, auth: sent.append((h, p)) or True)
+    monkeypatch.setattr(thread_routes, "forward_cancel", lambda h, p, auth, run_id: sent.append((h, p, run_id)) or True)
 
     async def scenario():
         await a.claim("t-1", owner_sub=ALICE.sub)
@@ -335,7 +335,7 @@ def test_a_stop_on_the_other_task_is_handed_to_the_holder(routes_on_b, monkeypat
     asyncio.run(scenario())
     out = thread_routes.cancel_thread_run("t-1", FakeRequest("/threads/t-1/runs/cancel"), ALICE)
     assert out == {"cancelled": True}
-    assert sent == [("10.0.0.1:8000", "/threads/t-1/runs/cancel")]
+    assert sent == [("10.0.0.1:8000", "/threads/t-1/runs/cancel", a.get("t-1").run_id)]
 
 
 def test_an_unreachable_holder_gets_the_stop_on_its_lease(routes_on_b, monkeypatch):
@@ -404,3 +404,90 @@ def test_retried_claim_recognizes_its_own_committed_lease():
     repo.table = Table()
     assert repo.acquire("t", "first", "holder", "user", 1_000, 60_000)
     assert not repo.acquire("t", "second", "other", "user", 1_000, 60_000)
+
+
+def test_stalled_renewal_cannot_stop_other_leases_renewing_repeatedly():
+    import threading
+    repo, _, broker, _ = two_tasks()
+    broker.heartbeat_seconds = 0.01
+    stalled = threading.Event()
+    release = threading.Event()
+    healthy = threading.Event()
+    counts = {"stalled": 0, "healthy": 0}
+    renew = repo.renew
+
+    def slow(thread_id, *args):
+        counts[thread_id] += 1
+        if thread_id == "stalled":
+            stalled.set()
+            assert release.wait(3)
+        elif counts["healthy"] >= 3:
+            healthy.set()
+        return renew(thread_id, *args)
+
+    repo.renew = slow
+    async def scenario():
+        await broker.claim("stalled")
+        await broker.claim("healthy")
+        heartbeat = asyncio.create_task(broker.heartbeat_forever())
+        try:
+            assert await asyncio.to_thread(stalled.wait, 2)
+            assert await asyncio.to_thread(healthy.wait, 2)
+            assert counts["stalled"] == 1
+        finally:
+            release.set()
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+            await broker.shutdown()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("peer_replies", [False, None])
+def test_delayed_peer_stop_and_fallback_never_cancel_the_successor(monkeypatch, peer_replies):
+    from services.run_leases import RUN_ID_HEADER
+    repo, clock, first, receiver = two_tasks()
+    monkeypatch.setattr(thread_routes, "thread_service", StubThreadService())
+    monkeypatch.setattr(thread_routes, "streaming_service", Streaming(receiver))
+    path = "/threads/t/runs/cancel"
+
+    async def scenario():
+        old = await first.claim("t", ALICE.sub)
+        def handoff(holder, path, auth, run_id):
+            assert old.run_id == run_id
+            first.release(old)
+            successor = first.reserve("t", ALICE.sub)
+            repo.rows["t"]["run_id"] = successor.run_id
+            request = FakeRequest(path, {FORWARDED_HEADER: "1", RUN_ID_HEADER: old.run_id})
+            monkeypatch.setattr(thread_routes, "streaming_service", Streaming(first))
+            assert thread_routes.cancel_thread_run("t", request, ALICE) == {"cancelled": False}
+            assert not successor.cancel_requested
+            return peer_replies
+        monkeypatch.setattr(thread_routes, "forward_cancel", handoff)
+        assert thread_routes.cancel_thread_run("t", FakeRequest(path), ALICE) == {"cancelled": False}
+        assert not repo.rows["t"].get("cancel_requested")
+    asyncio.run(scenario())
+
+
+def test_lease_loss_releases_and_repairs_orphan_without_a_successor():
+    repo, _, broker, _ = two_tasks()
+    broker.leases.threads_table = "threads"
+    repaired = []
+
+    def repair(thread_id, table, now):
+        assert thread_id not in repo.rows
+        repaired.append((thread_id, table))
+        return True
+    repo.interrupt_orphan = repair
+    repo.renew = lambda *args: None
+
+    async def scenario():
+        run = await broker.claim("t")
+        broker.launch(run, hang())
+        await broker.renew_leases()
+        await run.task
+        for _ in range(100):
+            if repaired:
+                break
+            await asyncio.sleep(0.01)
+    asyncio.run(scenario())
+    assert repaired == [("t", "threads")]

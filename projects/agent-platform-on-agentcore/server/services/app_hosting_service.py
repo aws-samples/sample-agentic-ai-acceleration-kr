@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import io
 import logging
+import re
 import threading
 import time
 import uuid
@@ -427,7 +428,11 @@ class AppHostingService:
         logger.info("app.open app=%s env=%s sub=%s", app_id, environment, user.sub)
         self._record(user, "app.open", app_id, after={"environment": environment})
         from urllib.parse import urlencode
-        query = urlencode({"ticket": self.store.ticket(host, user.sub, nonce), "path": safe_path(path)})
+        params = {"ticket": self.store.ticket(host, user.sub, nonce), "path": safe_path(path)}
+        launch = re.fullmatch(r"v2-([0-9a-f]{12})[0-9a-f]{48}", nonce)
+        if launch:
+            params["attempt"] = launch.group(1)
+        query = urlencode(params)
         return f"https://{host}/__gate/enter?{query}"
 
     def enter(self, ticket: str, path: str = "/", nonce: str = "") -> Tuple[str, Dict[str, str], int, str]:

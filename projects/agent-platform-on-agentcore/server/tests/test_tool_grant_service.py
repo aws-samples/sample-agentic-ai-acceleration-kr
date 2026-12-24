@@ -308,3 +308,30 @@ def test_delete_for_removes_every_row_of_that_person_only():
     s.grant(ADMIN, "u2", "t___w", REASON, 5)
     s.delete_for("u1")
     assert set(table.items) == {("GRANT", "u2#t___w")}
+
+
+def test_approve_losing_the_write_race_to_cancel_and_rerequest_conflicts(monkeypatch):
+    s, table, _ = make()
+    original = s.request(USER, TOOL, REASON, 7)
+    compare = table.compare_item
+
+    def race(pk, sk, expected, item):
+        monkeypatch.setattr(table, "compare_item", compare)
+        s.cancel(USER, TOOL)
+        s.request(USER, TOOL, REASON, 7)
+        return compare(pk, sk, expected, item)
+
+    monkeypatch.setattr(table, "compare_item", race)
+    with pytest.raises(GrantConflict):
+        s.approve(ADMIN, USER.sub, TOOL, 7, expected=(original.request_id, original.version))
+    [latest] = s.list_for(USER.sub)
+    assert latest.status == "requested" and latest.request_id != original.request_id
+    assert table.list_reads[-1] is True
+
+
+def test_existing_unversioned_request_upgrades_on_first_decision(svc):
+    svc._repo.put_item("GRANT", "u1#t___w", {"sub": "u1", "tool": TOOL, "status": "requested", "reason": REASON})
+    approved = svc.approve(ADMIN, USER.sub, TOOL, 3, expected=("", 0))
+    assert approved.request_id and approved.version == 1
+    with pytest.raises(GrantConflict):
+        svc.revoke(ADMIN, USER.sub, TOOL, expected=("", 0))

@@ -195,3 +195,28 @@ test("a version says what it was made from: the artifact when there is one, else
   assert.equal(artifactBundleName("분기/보고서"), "분기 보고서.html");
   assert.equal(artifactBundleName("  "), "artifact.html");
 });
+
+test("opening the same app in two tabs leaves two independent short-lived host cookies", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const template = await readFile(new URL("../../../../infra/modules/app_hosting/pages/denied.html", import.meta.url), "utf8");
+  const script = template.match(/<script>([\s\S]+)<\/script>/)[1].replaceAll("${platform_url}", "https://platform.example");
+  const cookies = new Map();
+  for (const path of ["/first", "/second"]) {
+    let redirect;
+    let cookie;
+    const storage = new Map();
+    runInNewContext(script, {
+      crypto: globalThis.crypto,
+      location: { host: "demo.apps.example", pathname: path, search: "", hash: "", replace: (url) => { redirect = url; } },
+      document: { set cookie(value) { cookie = value; } },
+      sessionStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
+    });
+    const target = openTarget(new URL(redirect).search);
+    const [, selector, proof] = /^v2-([a-f0-9]{12})([a-f0-9]{48})$/.exec(target.nonce);
+    assert.equal(target.path, path);
+    assert.equal(cookie, `__Host-gate-${selector}=v2-${selector}${proof}; Secure; Path=/; SameSite=Lax; Max-Age=300`);
+    cookies.set(selector, proof);
+  }
+  assert.equal(cookies.size, 2);
+});

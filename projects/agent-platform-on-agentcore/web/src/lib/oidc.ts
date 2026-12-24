@@ -194,7 +194,7 @@ export function consumeReturnTo(): string {
 
 /**
  * Refresh against the provider's token endpoint. `null` when the IdP rejected
- * the refresh token (4xx → session over); throws on 5xx/network (transient).
+ * the refresh token with invalid_grant. Other failures preserve the credential.
  */
 export async function refreshTokens(
   refreshToken: string,
@@ -217,5 +217,7 @@ export async function refreshTokens(
     if (error.error === "invalid_grant") return null;
   }
   if (!res.ok) throw new Error(`refresh 실패: ${res.status}`);
-  return tokensFrom(await res.json(), provider.id, refreshToken);
+  const data = await res.json();
+  if (!data.id_token || !data.access_token) throw new Error("Incomplete OIDC refresh response");
+  return tokensFrom(data, provider.id, refreshToken);
 }

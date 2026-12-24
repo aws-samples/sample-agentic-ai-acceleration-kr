@@ -169,3 +169,5 @@ agent-runtime/
 ├── scripts/                 # deploy.sh, keepwarm.sh, enable_longterm_memory.py, logs.sh, test_main.py (invoke a deployed runtime once)
 └── tests/
 ```
+
+The runtime image recipe is `Dockerfile.runtime`. The deployment script writes the selected AWS region into the generated `Dockerfile` before launch. To build the release image locally, use `docker build --pull --platform linux/arm64 -f Dockerfile.runtime .` from this directory.

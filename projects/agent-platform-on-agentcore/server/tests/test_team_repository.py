@@ -107,3 +107,25 @@ def test_list_items_reads_consistently_only_when_asked():
     r.list_items("TOOL")
     r.list_items("TOOL", consistent=True)
     assert "ConsistentRead" not in t.queries[0] and t.queries[1]["ConsistentRead"] is True
+
+
+def test_policy_generation_and_marks_share_one_conditional_dynamodb_transaction(monkeypatch):
+    from botocore.stub import Stubber
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    r = TeamRepository("teams", region_name="us-east-1")
+    client = r.dynamodb.meta.client
+    sent = []
+    client.meta.events.register("provide-client-params.dynamodb.TransactWriteItems",
+                                lambda params, **_: sent.append(params))
+    with Stubber(client) as stubber:
+        stubber.add_response("transact_write_items", {})
+        gen = r.commit_tool_policy([("a", {"team_only": True}), ("b", None)], Decimal("6"))
+    state, mark, clear = sent[0]["TransactItems"]
+    assert gen == 7 and state["Put"]["Item"]["generation"] == 7
+    assert state["Put"]["ExpressionAttributeValues"] == {":previous": 6}
+    assert "ConditionExpression" in state["Put"]
+    assert mark["Put"]["Item"] == {"pk": "TOOL", "sk": "a", "team_only": True}
+    assert clear["Delete"]["Key"] == {"pk": "TOOL", "sk": "b"}
+    assert sent[0]["ClientRequestToken"]

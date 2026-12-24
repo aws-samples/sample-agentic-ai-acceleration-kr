@@ -313,3 +313,118 @@ def test_a_lookalike_path_on_a_foreign_host_is_never_signed():
         assert not _is_agentcore_gateway_url(url), url
         assert not _is_agentcore_runtime_url(url), url
         assert _sigv4_client_factory(url) is None, url
+
+
+@pytest.mark.parametrize("repeating, expected_requests", [(True, 2), (False, 3)])
+def test_pagination_refuses_partial_catalogs(monkeypatch, repeating, expected_requests):
+    from types import SimpleNamespace
+
+    import anyio
+    from mcp_core import app_session
+
+    requests = []
+
+    async def next_page(*, params):
+        requests.append(params)
+        cursor = "again" if repeating else str(len(requests))
+        return SimpleNamespace(tools=[StubContent("uri", "mime", "content")], next_cursor=cursor)
+
+    monkeypatch.setattr(app_session, "MAX_TOOL_PAGES", 3)
+    with pytest.raises(RuntimeError, match="cursor|pages"):
+        anyio.run(app_session.list_session_tools, SimpleNamespace(list_tools=next_page))
+    assert len(requests) == expected_requests
+
+
+@pytest.mark.parametrize("blocked_method", ["resources/read", "tools/call", "tools/list", "DELETE"])
+def test_slow_mcp_peer_releases_the_worker_and_closes_session(monkeypatch, blocked_method):
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import asynccontextmanager
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from mcp_core import app_session
+    from services.mcp_apps_service import McpAppsRelay
+
+    started, release, closed = threading.Event(), threading.Event(), threading.Event()
+    reads = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method = message["method"]
+            reads.append(method)
+            if method == blocked_method:
+                started.set()
+                release.wait(5)
+            if "id" not in message:
+                self.send_response(202)
+                self.end_headers()
+                return
+            results = {
+                "initialize": {"protocolVersion": message.get("params", {}).get("protocolVersion"),
+                               "capabilities": {}, "serverInfo": {"name": "loopback", "version": "1"}},
+                "tools/list": {"tools": [{"name": "refresh", "inputSchema": {"type": "object"}}]},
+                "tools/call": {"content": []},
+                "resources/read": {"contents": [{"uri": "ui://test/view", "text": "ok"}]},
+            }
+            body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": results[method]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if method == "initialize":
+                self.send_header("Mcp-Session-Id", "loopback-session")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the timed-out client closed its socket
+
+        def do_GET(self):
+            self.send_response(405)
+            self.end_headers()
+
+        def do_DELETE(self):
+            if blocked_method == "DELETE":
+                started.set()
+                release.wait(5)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    real_session = app_session._async_session
+
+    @asynccontextmanager
+    async def tracked(*args, **kwargs):
+        try:
+            async with real_session(*args, **kwargs) as session:
+                yield session
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(app_session, "_async_session", tracked)
+    monkeypatch.setattr(app_session, "SESSION_TIMEOUT_SECONDS", 0.8)
+    relay = McpAppsRelay(registry=object())
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as peer, ThreadPoolExecutor(max_workers=1) as workers:
+        server_thread = threading.Thread(target=peer.serve_forever, args=(0.01,), daemon=True)
+        server_thread.start()
+        url = f"http://127.0.0.1:{peer.server_port}/mcp"
+        try:
+            if blocked_method == "resources/read":
+                first = workers.submit(relay._session_read, url, "ui://test/view")
+            else:
+                first = workers.submit(relay._session_list_and_call, url, "refresh", {})
+            assert started.wait(2), reads
+            # The single worker becomes available before the peer is released.
+            assert workers.submit(closed.is_set).result(timeout=2)
+            assert isinstance(first.exception(), TimeoutError)
+            if blocked_method == "tools/list":
+                assert "tools/call" not in reads
+            release.set()
+            assert workers.submit(relay._session_read, url, "ui://test/view").result(timeout=2).contents[0].text == "ok"
+        finally:
+            release.set()
+            peer.shutdown()
+            server_thread.join(2)

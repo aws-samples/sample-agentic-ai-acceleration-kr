@@ -196,7 +196,8 @@ run_repository = (
 )
 run_broker = RunBroker(
     leases=(
-        RunLeases(run_repository, port=SERVER_PORT, lease_seconds=RUN_LEASE_SECONDS)
+        RunLeases(run_repository, port=SERVER_PORT, lease_seconds=RUN_LEASE_SECONDS,
+                  threads_table=thread_repository.table_name)
         if run_repository is not None
         else None
     ),

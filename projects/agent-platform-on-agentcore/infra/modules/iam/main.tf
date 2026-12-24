@@ -680,6 +680,12 @@ data "aws_iam_policy_document" "task" {
 # and PutRolePolicy fails with LimitExceeded when these are appended to it
 # (observed 2026-10-10 on the live apply).
 data "aws_iam_policy_document" "task_org" {
+  statement {
+    sid       = "InspectStoppedOrgWriter"
+    actions   = ["ecs:DescribeTasks"]
+    resources = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:task/${var.project}-cluster/*"]
+  }
+
   # Roles the Organization page creates for teams at runtime. Three fences, all
   # required: the path (only roles under /<project>/teams/), the permissions
   # boundary (only with the harness boundary attached, so the role can never

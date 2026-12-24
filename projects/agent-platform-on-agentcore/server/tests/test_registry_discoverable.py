@@ -89,8 +89,8 @@ def test_batch_get_chunks_by_25_and_indexes_by_id():
     ids = [f"rec-{i}" for i in range(60)]
     service, _, data = _service([], discoverable={i: _full(i) for i in ids})
     result = service.batch_get_discoverable(ids)
-    assert [len(c["entries"][0]["recordIds"]) for c in data.batch_calls] == [25, 25, 10]
-    assert data.batch_calls[0]["entries"][0]["registryId"] == "reg-1"
+    assert sorted(len(c["entries"][0]["recordIds"]) for c in data.batch_calls) == [10, 25, 25]
+    assert all(call["entries"][0]["registryId"] == "reg-1" for call in data.batch_calls)
     assert set(result) == set(ids)
 
 

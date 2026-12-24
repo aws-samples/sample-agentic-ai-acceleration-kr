@@ -19,7 +19,7 @@ already parses but differ in two ways that must be reconciled:
 import json
 import time
 
-from models.harness import ENDPOINT_SAFE_BUILTINS
+from models.harness import ENDPOINT_SAFE_BUILTINS, TOOL_CODE_INTERPRETER
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -175,9 +175,11 @@ class HarnessEventAdapter:
             return self._qualified_remote_source(tool_use.get("name") or "")
         if not server and tool_use.get("type") != "mcp_tool_use":
             return {}
-        tools = [t for t in self._app_tools if t.get("type") in ("remote_mcp", "agentcore_gateway")
-                 and (not server or t.get("name") == server)]
-        if len(tools) != 1:
+        if server:
+            tools = [t for t in self._app_tools if t.get("name") == server]
+        else:
+            tools = [t for t in self._app_tools if t.get("type") in ("remote_mcp", "agentcore_gateway")]
+        if len(tools) != 1 or tools[0].get("type") not in ("remote_mcp", "agentcore_gateway"):
             return {}
         tool = tools[0]
         config = tool.get("config") or {}
@@ -197,6 +199,16 @@ class HarnessEventAdapter:
         endpoints = {}
         for tool in self._app_tools:
             alias = tool.get("name")
+            # A default managed Code Interpreter exposes a single named tool.
+            # Reserve both its managed name and its configured namespace; only
+            # the platform-composed descriptor has this known surface.
+            if (tool.get("type") == TOOL_CODE_INTERPRETER and alias == TOOL_CODE_INTERPRETER
+                    and not (set(tool) - {"type", "name", "config"})
+                    and (tool.get("config") or {}) in ({}, {"agentCoreCodeInterpreter": {}})):
+                if any(name == label or name.startswith(label + "_")
+                       for label in ("code_interpreter", TOOL_CODE_INTERPRETER)):
+                    return {}
+                continue
             config = (tool.get("config") or {}).get("remoteMcp") or {}
             if (tool.get("type") != "remote_mcp" or not alias or alias == "builtin"
                     or alias in endpoints or set(config) != {"url"} or not config["url"]):

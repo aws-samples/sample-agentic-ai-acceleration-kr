@@ -15,7 +15,7 @@ export interface ToolAccessRow {
   team: string;
   expires_at: number | null;
   requestable: boolean;
-  request: { status: string; requested_at: string } | null;
+  request: { status: string; requested_at: string; request_id: string; version: number } | null;
 }
 
 export type ToolAccess =
@@ -50,5 +50,5 @@ export const fetchToolAccess = (recordId: string) =>
 export const requestToolGrant = (body: ToolGrantRequestBody) =>
   request<unknown>("/api/tool-grants/requests", { method: "POST", body: JSON.stringify(body) });
 
-export const cancelToolGrantRequest = (tool: string) =>
-  request<void>(`/api/tool-grants/requests/${encodeURIComponent(tool)}`, { method: "DELETE" });
+export const cancelToolGrantRequest = (tool: string, row: NonNullable<ToolAccessRow["request"]>) =>
+  request<void>(`/api/tool-grants/requests/${encodeURIComponent(tool)}?request_id=${encodeURIComponent(row.request_id)}&version=${row.version}`, { method: "DELETE" });

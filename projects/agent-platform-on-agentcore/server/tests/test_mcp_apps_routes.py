@@ -196,13 +196,14 @@ def test_routes_never_accept_server_config(client):
 @pytest.mark.parametrize("name, verdict", [("missing", "not_found"), ("internal", "forbidden")])
 def test_session_verdict_is_returned_not_raised(monkeypatch, name, verdict):
     from contextlib import nullcontext
+    from unittest.mock import AsyncMock
     from types import SimpleNamespace
     from mcp_core import app_session
     from services.mcp_apps_service import McpAppsRelay
 
     tool = SimpleNamespace(name="internal", meta={"ui": {"visibility": ["model"]}})
-    session = SimpleNamespace(list_tools=lambda: [tool])
-    monkeypatch.setattr(app_session, "open_session", lambda url: nullcontext(session))
+    session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=[tool], next_cursor=None)))
+    monkeypatch.setattr(app_session, "_async_session", lambda *a, **kw: nullcontext(session))
     assert McpAppsRelay(registry=object())._session_list_and_call("https://example.test", name, {}) == (verdict, None)
 
 
@@ -418,7 +419,8 @@ def test_revision_change_prevents_every_relay_operation(client, path, body):
 @pytest.fixture
 def gateway_app(client, monkeypatch):
     """A verified gateway target, an owned thread and both sides of the relay."""
-    from contextlib import contextmanager
+    from contextlib import asynccontextmanager, contextmanager
+    from unittest.mock import AsyncMock
     import core.dependencies as deps
     from mcp_core import app_session
     from services.mcp_apps_service import McpAppsRelay
@@ -447,24 +449,24 @@ def gateway_app(client, monkeypatch):
 
     relay.turn_pass_service = SimpleNamespace(server_call=server_call)
 
-    @contextmanager
-    def session(url, headers=None):
+    @asynccontextmanager
+    async def session(url, *args, headers=None):
         state.opens.append((url, headers))
 
-        def invoke(name, arguments):
+        async def invoke(name, arguments):
             if not state.gateway_allows:
                 raise PermissionError("Denied by gateway policy")
             state.calls.append((url, name, arguments))
             return {"content": []}
 
         yield SimpleNamespace(
-            list_tools=lambda: [StubTool("reports___save", APP_URI), StubTool("reports___model_only"),
-                                StubTool("bare_only", APP_URI)],
+            list_tools=AsyncMock(return_value=SimpleNamespace(next_cursor=None, tools=[StubTool("reports___save", APP_URI), StubTool("reports___model_only"),
+                                StubTool("bare_only", APP_URI)])),
             call_tool=invoke,
-            read_resource=lambda uri: SimpleNamespace(contents=[
-                SimpleNamespace(uri=uri, mime_type=APP_MIME_TYPE, text="<html></html>")]),
+            read_resource=AsyncMock(return_value=SimpleNamespace(contents=[
+                SimpleNamespace(uri=APP_URI, mime_type=APP_MIME_TYPE, text="<html></html>")])),
         )
-    monkeypatch.setattr(app_session, "open_session", session)
+    monkeypatch.setattr(app_session, "_async_session", session)
     return state
 
 
@@ -516,3 +518,17 @@ def test_gateway_app_refuses_unverified_execution(gateway_app, condition, status
     assert state.client.post("/api/mcp-apps/tools/call", json=body).status_code == status
     assert not state.calls
     assert all(url == state.gateway for url, _ in state.opens)
+
+
+@pytest.mark.parametrize("path,method,fields", [
+    ("resources/read", "read_ui_resource", {"uri": "ui://view/test"}),
+    ("tools/call", "call_app_tool_checked", {"tool_name": "get_status", "arguments": {}}),
+    ("tools/describe", "describe_tool", {"tool_name": "get_status"}),
+])
+def test_session_deadline_reports_upstream_timeout(client, monkeypatch, path, method, fields):
+    def expired(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(client.relay, method, expired)
+    response = client.post(f"/api/mcp-apps/{path}", json={**REF, **fields})
+    assert response.status_code == 504

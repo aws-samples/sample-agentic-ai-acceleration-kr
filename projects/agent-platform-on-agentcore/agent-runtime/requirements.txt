@@ -1,13 +1,9 @@
-# The generated container includes pip from its base image. Update it during
-# the uv install, including the package URL handling fix shipped in pip 26.2.
-pip>=26.2
 strands-agents>=1.69.0  # 1.52 fixed a thinking signature leaking into the next block, which the API rejects
 strands-agents-tools>=0.9.0
 # Security floor for Beautiful Soup's selector dependency.
 soupsieve>=4.0
 boto3>=1.44.23
 bedrock-agentcore>=1.30.0
-bedrock-agentcore-starter-toolkit>=0.3.15
 # Targets the mcp 2.x API (auth/mcp_transport.py wraps streamable_http_client). Capped
 # below 3: an unpinned build pulled a new mcp major on 2026-09-13 and every runtime died
 # at import. Strands 1.69 accepts mcp<2.4, so the cap is ours to move deliberately.

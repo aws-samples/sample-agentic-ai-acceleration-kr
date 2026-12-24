@@ -35,9 +35,12 @@ class FakeApprovalRepository:
         self.calls += 1
         self.rows[(item["pk"], item["sk"])] = dict(item)
 
-    def delete(self, pk, sk):
+    put_listener = put
+
+    def delete(self, pk, sk, *, run_id=None):
         self.calls += 1
-        self.rows.pop((pk, sk), None)
+        if run_id is None or self.rows.get((pk, sk), {}).get("run_id") == run_id:
+            self.rows.pop((pk, sk), None)
 
     def query(self, pk, sk_prefix, status=None):
         self.calls += 1
@@ -46,10 +49,12 @@ class FakeApprovalRepository:
         self.fetched = getattr(self, "fetched", 0) + len(found)
         return found
 
-    def set_status_if(self, pk, sk, expected, new, extra=None):
+    def set_status_if(self, pk, sk, expected, new, extra=None, *, run_id=None, legacy=False):
         self.calls += 1
         row = self.rows.get((pk, sk))
         if not row or row.get("status") != expected:
+            return False
+        if run_id and row.get("run_id") != run_id and not (legacy and "run_id" not in row):
             return False
         row["status"] = new
         row.update(extra or {})
@@ -76,7 +81,7 @@ def ask(repo, call="tooluse_1", tool="shell", status="PENDING", **extra):
         "tool_type": "builtin", "tool_input": '{"command": "rm -rf build"}', "input_truncated": False,
         "created_at": 1_000, "deadline": 1_870, "expires_at": 90_000, "harness_arn": ARN,
         # What the turn's stream sets once it has seen this tool call (verify()).
-        "verified": True, "owner_sub": "user-1", **extra,
+        "verified": True, "owner_sub": "user-1", "run_id": "run", **extra,
     }
 
 
@@ -90,9 +95,9 @@ def test_an_unconfigured_service_has_no_patterns_and_no_questions():
     off = ToolApprovalService(repository=None, lambda_arn="")
     assert off.patterns(ARN) == []
     assert off.pending(SID, ARN) == []
-    off.listen(SID, ARN, owner_sub="user-1")
-    off.stop_listening(SID)
-    off.deny_all_pending(SID)
+    off.listen(SID, ARN, owner_sub="user-1", run_id="run")
+    off.stop_listening(SID, run_id="run")
+    off.deny_all_pending(SID, run_id="run")
 
 
 def test_patterns_round_trip_per_harness():
@@ -108,10 +113,10 @@ def test_patterns_round_trip_per_harness():
 def test_listening_is_a_marker_that_lapses():
     repo, clock = FakeApprovalRepository(), Clock()
     svc = service(repo, clock=clock)
-    svc.listen(SID, ARN, owner_sub="user-1", ttl_seconds=60)
+    svc.listen(SID, ARN, owner_sub="user-1", run_id="run", ttl_seconds=60)
     assert repo.rows[(f"SESSION#{SID}", "LISTENING")]["expires_at"] == 1_060
     assert repo.rows[(f"SESSION#{SID}", "LISTENING")]["harness_arn"] == ARN
-    svc.stop_listening(SID)
+    svc.stop_listening(SID, run_id="run")
     assert (f"SESSION#{SID}", "LISTENING") not in repo.rows
 
 
@@ -209,7 +214,7 @@ def test_stop_refuses_every_open_question_and_leaves_answers_alone():
     ask(repo, call="a")
     ask(repo, call="b", status="ALLOWED", scope="once")
     svc = service(repo)
-    svc.deny_all_pending(SID)
+    svc.deny_all_pending(SID, run_id="run")
     assert svc.outcome(SID, "a") == "denied"
     assert svc.outcome(SID, "b") == "allowed"
 
@@ -219,10 +224,10 @@ def test_open_questions_can_be_lapsed_when_the_turn_runs_out_of_time():
     ask(repo, call="a")
     ask(repo, call="b", status="ALLOWED", scope="once")
     svc = service(repo)
-    svc.expire_pending(SID)
+    svc.expire_pending(SID, run_id="run")
     assert svc.outcome(SID, "a") == "expired"
     assert svc.outcome(SID, "b") == "allowed"
-    ToolApprovalService(repository=None, lambda_arn="").expire_pending(SID)
+    ToolApprovalService(repository=None, lambda_arn="").expire_pending(SID, run_id="run")
 
 
 def test_the_table_client_gives_up_quickly():
@@ -346,7 +351,7 @@ def test_verifying_marks_the_open_question():
     repo = FakeApprovalRepository()
     ask(repo, verified=False)
     svc = service(repo)
-    assert svc.verify(SID, "tooluse_1", "user-1") is True
+    assert svc.verify(SID, "tooluse_1", "user-1", run_id="run") is True
     assert repo.rows[(f"SESSION#{SID}", "CALL#tooluse_1")]["verified"] is True
     assert [c["toolCallId"] for c in svc.pending(SID, ARN)] == ["tooluse_1"]
 
@@ -355,8 +360,8 @@ def test_verifying_never_creates_or_reopens_a_question():
     repo = FakeApprovalRepository()
     ask(repo, call="done", status="DENIED", verified=False)
     svc = service(repo)
-    assert svc.verify(SID, "never_asked", "user-1") is False
-    assert svc.verify(SID, "done", "user-1") is False
+    assert svc.verify(SID, "never_asked", "user-1", run_id="run") is False
+    assert svc.verify(SID, "done", "user-1", run_id="run") is False
     assert (f"SESSION#{SID}", "CALL#never_asked") not in repo.rows
     assert repo.rows[(f"SESSION#{SID}", "CALL#done")]["status"] == "DENIED"
 
@@ -372,7 +377,7 @@ def test_an_answer_to_an_unannounced_question_is_refused_as_unknown():
 def test_stopping_the_turn_still_closes_an_unverified_question():
     repo = FakeApprovalRepository()
     ask(repo, call="forged", verified=False)
-    service(repo).deny_all_pending(SID)
+    service(repo).deny_all_pending(SID, run_id="run")
     assert repo.rows[(f"SESSION#{SID}", "CALL#forged")]["status"] == "DENIED"
 
 
@@ -382,3 +387,15 @@ def test_a_verified_question_accepts_only_the_owner_whose_turn_verified_it():
     with pytest.raises(NoSuchCall):
         service(repo).decide(SID, "tooluse_1", "allow_for_thread", "new-owner")
     assert (f"SESSION#{SID}", "GRANT#shell") not in repo.rows
+
+
+def test_delayed_listener_cleanup_and_old_stream_verification_spare_next_run():
+    repo = FakeApprovalRepository()
+    svc = service(repo)
+    svc.listen(SID, ARN, owner_sub="owner", run_id="next")
+    svc.stop_listening(SID, run_id="old")
+    assert repo.get(f"SESSION#{SID}", "LISTENING")["run_id"] == "next"
+    ask(repo, run_id="next", verified=False)
+    assert not svc.verify(SID, "tooluse_1", "owner", run_id="old")
+    assert svc.pending(SID, ARN, verified_only=False, run_id="old") == []
+    assert svc.verify(SID, "tooluse_1", "owner", run_id="next")

@@ -495,24 +495,6 @@ class TeamProvisioner:
             if _code(exc) not in _MISSING:
                 raise ProvisionError(STEP_GROUP, f"{_code(exc)}: {exc}") from exc
 
-    def _policy_status(self, policy_id: str) -> Tuple[str, List[str]]:
-        """(status, reasons). A response without a status counts as ACTIVE."""
-        got = self._agentcore.get_policy(policyEngineId=self._engine, policyId=policy_id)
-        return str(got.get("status") or "ACTIVE"), [str(r) for r in got.get("statusReasons") or []]
-
-    def _await_active(self, policy_id: str) -> None:
-        """CreatePolicy and UpdatePolicy return before the engine has validated
-        the statement; a rejected one ends in *_FAILED and enforces nothing. Wait
-        for the verdict so a failed policy is never reported as written."""
-        for _ in range(_POLICY_POLLS):
-            status, reasons = self._policy_status(policy_id)
-            if status == "ACTIVE":
-                return
-            if status.endswith("_FAILED"):
-                raise ProvisionError(STEP_POLICY, f"{status}: {'; '.join(reasons) or 'no reason given'}")
-            self._sleep(_POLICY_POLL_SECONDS)
-        raise ProvisionError(STEP_POLICY, "the policy did not become ACTIVE in time")
-
     def _await_gone(self, policy_id: str) -> None:
         for _ in range(_POLICY_POLLS):
             if not self._policy_exists(policy_id):
@@ -520,67 +502,75 @@ class TeamProvisioner:
             self._sleep(_POLICY_POLL_SECONDS)
         raise ProvisionError(STEP_POLICY, "the failed policy could not be removed in time")
 
-    def sync_platform_forbid(self, actions: List[str]) -> Optional[str]:
-        """Make the platform forbid policy forbid exactly `actions`. Empty
-        deletes it (returns None); otherwise creates or updates it by name,
-        waits until the engine reports it ACTIVE, and returns its policyId.
-        No policy engine: nothing to do.
+    def _write_forbid(self, name, statement, existing, got):
+        definition = {"cedar": {"statement": statement}}
+        if existing and got.get("status") == "CREATE_FAILED":
+            self._delete_policy(existing)
+            self._await_gone(existing)
+            existing = None
+        if existing:
+            self._agentcore.update_policy(policyEngineId=self._engine, policyId=existing, definition=definition,
+                                          validationMode=_FORBID_VALIDATION)
+        else:
+            created = self._agentcore.create_policy(
+                policyEngineId=self._engine, name=name, description="Platform roles: team-only tools forbidden",
+                definition=definition, validationMode=_FORBID_VALIDATION, enforcementMode="ACTIVE")
+            existing = str(created["policyId"])
+        # An ACTIVE response must be for the desired statement before the
+        # other policy can be retired. UpdatePolicy validates asynchronously.
+        for _ in range(_POLICY_POLLS):
+            result = self._agentcore.get_policy(policyEngineId=self._engine, policyId=existing)
+            status = result.get("status", "ACTIVE")
+            if status == "ACTIVE" and result["definition"] == definition:
+                return existing
+            if status.endswith("_FAILED"):
+                if status == "CREATE_FAILED":
+                    self._delete_policy(existing)
+                raise ProvisionError(STEP_POLICY, f"{status}: {result.get('statusReasons', [])}")
+            self._sleep(_POLICY_POLL_SECONDS)
+        raise ProvisionError(STEP_POLICY, "the desired policy did not become ACTIVE in time")
 
-        Written with IGNORE_ALL_FINDINGS: while no team holds a tool, the
-        analyzer reports any forbid on it as "Overly Restrictive" and
-        FAIL_ON_ANY_FINDINGS rejects the policy. Schema checks (an action the
-        gateway does not have) run in either mode."""
+    def _named_forbid(self, name):
+        pid = self._find_policy_id(name)
+        if not pid:
+            return None, {}
+        return pid, self._agentcore.get_policy(policyEngineId=self._engine, policyId=pid)
+
+    def sync_platform_forbid(self, actions: List[str]) -> Optional[str]:
+        """Keep an active guard while replacing the canonical policy.
+
+        The two names are private to this writer. After a crash or rejected
+        update, the surviving guard is retained until the canonical policy
+        enforces the desired statement.
+        """
         if not self.policies_enabled:
             return None
         name = platform_forbid_name(self._project)
+        guard_name = name + "_guard"
         try:
-            existing = self._find_policy_id(name)
-            if not actions:
-                if existing:
-                    self._delete_policy(existing)
-                return None
-            statement = platform_forbid_statement(self._gateway, self._account, self._platform_roles, actions)
-            definition = {"cedar": {"statement": statement}}
-            if existing and self._policy_status(existing)[0] == "CREATE_FAILED":
-                # A rejected create leaves a dead policy holding the name.
-                self._delete_policy(existing)
-                self._await_gone(existing)
-                existing = None
-            if existing:
-                got = self._agentcore.get_policy(policyEngineId=self._engine, policyId=existing)
-                live = str(((got.get("definition") or {}).get("cedar") or {}).get("statement", ""))
-                if live == statement and str(got.get("status") or "ACTIVE") == "ACTIVE":
-                    return existing  # already what was asked: no rewrite, no wait
-                self._agentcore.update_policy(policyEngineId=self._engine, policyId=existing, definition=definition,
-                                              validationMode=_FORBID_VALIDATION)
-                self._await_active(existing)
-                return existing
-            try:
-                resp = self._agentcore.create_policy(
-                    policyEngineId=self._engine, name=name, description="Platform roles: team-only tools forbidden",
-                    definition=definition, validationMode=_FORBID_VALIDATION, enforcementMode="ACTIVE")
-            except ClientError as exc:
-                if _code(exc) not in _EXISTS:
-                    raise
-            else:
-                created = str(resp["policyId"])
-                try:
-                    self._await_active(created)
-                except ProvisionError:
-                    self._delete_policy(created)
-                    raise
-                return created
-            # Another server task created it between our lookup and create: adopt it by name.
-            found = self._find_policy_id(name)
-            if not found:
-                raise ProvisionError(STEP_POLICY, f"policy {name} already exists but could not be found in the engine")
-            self._agentcore.update_policy(policyEngineId=self._engine, policyId=found, definition=definition,
-                                          validationMode=_FORBID_VALIDATION)
-            self._await_active(found)
-            return found
+            current, policy = self._named_forbid(name)
+            guard, backup = self._named_forbid(guard_name)
+            if actions:
+                statement = platform_forbid_statement(self._gateway, self._account, self._platform_roles, actions)
+                definition = {"cedar": {"statement": statement}}
+                if policy.get("definition") != definition or policy.get("status", "ACTIVE") != "ACTIVE":
+                    if current and policy.get("status", "ACTIVE") == "ACTIVE":
+                        if backup.get("definition") != definition or backup.get("status", "ACTIVE") != "ACTIVE":
+                            guard = self._write_forbid(guard_name, statement, guard, backup)
+                    current = self._write_forbid(name, statement, current, policy)
+            elif current:
+                self._delete_policy(current)
+                self._await_gone(current)
+                current = None
+            if guard:
+                self._delete_policy(guard)
+                self._await_gone(guard)
+            return current
         except ValueError as exc:
             raise ProvisionError(STEP_POLICY, str(exc)) from exc
         except ClientError as exc:
+            # Includes a create conflict if ListPolicies has not caught up yet.
+            # The durable generation stays pending for a fresh reconciliation.
             raise ProvisionError(STEP_POLICY, f"{_code(exc)}: {exc}") from exc
 
     def platform_forbid_actions(self) -> Optional[List[str]]:

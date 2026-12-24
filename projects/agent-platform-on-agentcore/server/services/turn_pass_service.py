@@ -136,7 +136,7 @@ class TurnPassService:
 
     def access_inputs(self, user: AuthUser) -> AccessInputs:
         """Everything `tool_access.decide` needs for this person. Raises
-        `ToolAttributesUnavailable` when the tool marks were never read: without
+        `ToolAttributesUnavailable` when the current tool marks cannot be read: without
         them a write tool would look like a read tool."""
         teams = self.teams.list_for_authorization() if self.teams is not None else []
         marks = self.tool_attributes.all() if self.tool_attributes is not None else {}
@@ -174,7 +174,11 @@ class TurnPassService:
         gateways = sorted(attached)
 
         if user.is_admin:
-            return Rights(gateways, [], {}, [])
+            denied = []
+            if (self.policy_engine and self.managed_gateway in attached and principal_role in self.platform_roles
+                    and self.tool_attributes is not None):
+                denied = sorted(t for t, a in self.tool_attributes.all().items() if a.team_only)
+            return Rights(gateways, denied, {}, [])
 
         inputs = self.access_inputs(user)
         owners = team_only_tools(inputs.teams)
@@ -188,7 +192,8 @@ class TurnPassService:
             candidates = (inputs.shared | set(owners) | set(inputs.conditioned)
                           | set(inputs.personal) | inputs.write_tools)
             decisions = decide(user, principal_role, candidates, inputs).values()
-            grants[self.managed_gateway] = sorted(d.tool for d in decisions if d.allowed)
+            forbidden = inputs.team_only_tools if inputs.policy_engine and principal_role in inputs.platform_roles else set()
+            grants[self.managed_gateway] = sorted(d.tool for d in decisions if d.allowed and d.tool not in forbidden)
             # Only where a grant could open it for this role; otherwise a plain denial.
             grant_required = sorted(d.tool for d in decisions
                                     if d.reason == "grant_required" and role_may(inputs, principal_role, d.tool))

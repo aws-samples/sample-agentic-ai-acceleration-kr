@@ -70,18 +70,7 @@ class Provisioner:
         return {k: True for k in team.policy_ids}
 
 
-class AttrRepo:
-    def __init__(self):
-        self.rows = {}
-
-    def list_items(self, pk, prefix="", consistent=False):
-        return {k: dict(v) for k, v in self.rows.items()}
-
-    def put_item(self, pk, sk, item):
-        self.rows[sk] = dict(item)
-
-    def delete_item(self, pk, sk):
-        self.rows.pop(sk, None)
+from team_table_stub import Table as AttrRepo
 
 
 class Directory:
@@ -227,15 +216,17 @@ def test_write_only_marks_do_not_add_to_the_policy():
     assert org._provisioner_override.forbid_synced == [[]]
 
 
-def test_policy_failure_leaves_the_row_unchanged_and_is_502():
+def test_failed_policy_write_leaves_a_durable_restriction_for_retry():
     org._provisioner_override.fail_forbid = True
     try:
         put_tool(FETCH, team_only=True)
         raise AssertionError("expected 502")
     except HTTPException as exc:
         assert exc.status_code == 502
-    assert org.tools(user=ADMIN)["team_only"] == []
-    assert org._attr_repo.rows == {}
+    assert org.tools(user=ADMIN)["team_only"] == [FETCH]
+    org._provisioner_override.fail_forbid = False
+    ToolAttributeService(org._attr_repo).reconcile(org._provisioner_override)
+    assert org._provisioner_override.forbid_live == [FETCH]
     assert org._table.audit == []
 
 
@@ -257,17 +248,17 @@ def test_unknown_tool_is_refused_but_can_be_cleared():
             raise AssertionError("expected 400")
         except HTTPException as exc:
             assert exc.status_code == 400 and "게이트웨이에 없는 툴" in exc.detail
-    org._attr_repo.rows["t___gone"] = {"write": True, "team_only": False}
+    org._attr_repo.items[("TOOL", "t___gone")] = {"write": True, "team_only": False}
     org._tool_attributes_override.all(fresh=True)
     out = put_tool("t___gone")
-    assert out["stale"] == [] and "t___gone" not in org._attr_repo.rows
+    assert out["stale"] == [] and ("TOOL", "t___gone") not in org._attr_repo.items
 
 
-def test_stale_attribute_row_is_listed_and_kept_out_of_the_policy():
-    org._attr_repo.rows["t___gone"] = {"write": False, "team_only": True}
+def test_hidden_attribute_row_is_kept_in_the_policy():
+    org._attr_repo.items[("TOOL", "t___gone")] = {"write": False, "team_only": True}
     assert org.tools(user=ADMIN)["stale"] == ["t___gone"]
     out = put_tool(FETCH, team_only=True)
-    assert org._provisioner_override.forbid_synced == [[FETCH]]
+    assert org._provisioner_override.forbid_synced == [[FETCH, "t___gone"]]
     assert out["stale"] == ["t___gone"] and out["team_only"] == [FETCH]
 
 
@@ -300,7 +291,7 @@ def test_non_admin_gets_403():
 
 
 def test_drift_reports_a_forbid_policy_that_differs():
-    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}
+    org._attr_repo.items[("TOOL", FETCH)] = {"write": False, "team_only": True}
     org._provisioner_override.forbid_live = None
     items = [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
     assert len(items) == 1 and items[0]["actions"] == ["reapply"]
@@ -311,24 +302,24 @@ def test_drift_reports_a_forbid_policy_that_differs():
 def test_drift_reads_the_marks_fresh_not_from_the_cache():
     org._provisioner_override.forbid_live = [FETCH]
     org._tool_attributes_override.all()  # this task cached "nothing is team-only"
-    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}  # another task saved the mark
+    org._attr_repo.items[("TOOL", FETCH)] = {"write": False, "team_only": True}  # another task saved the mark
     assert not [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
 
 
-def test_drift_ignores_stale_rows_when_comparing_the_policy():
-    org._attr_repo.rows["t___gone"] = {"write": False, "team_only": True}
+def test_drift_counts_hidden_rows_when_comparing_the_policy():
+    org._attr_repo.items[("TOOL", "t___gone")] = {"write": False, "team_only": True}
     org._provisioner_override.forbid_live = None
-    assert not [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
+    assert [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
 
 
 def test_drift_has_no_forbid_item_without_a_policy_engine():
-    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}
+    org._attr_repo.items[("TOOL", FETCH)] = {"write": False, "team_only": True}
     org._provisioner_override.policies_enabled = False
     assert not [i for i in org.drift(user=ADMIN)["items"] if i["kind"] == "platform_forbid"]
 
 
 def test_drift_survives_a_failed_policy_read():
-    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}
+    org._attr_repo.items[("TOOL", FETCH)] = {"write": False, "team_only": True}
     org._provisioner_override.forbid_read_fails = True
     out = org.drift(user=ADMIN)
     assert not [i for i in out["items"] if i["kind"] == "platform_forbid"] and out["checked_at"]
@@ -341,7 +332,7 @@ def test_team_only_is_refused_without_a_policy_engine():
         raise AssertionError("expected 400")
     except HTTPException as exc:
         assert exc.status_code == 400 and exc.detail == "정책 엔진이 없어 팀 전용을 적용할 수 없습니다."
-    assert org._attr_repo.rows == {} and org._table.audit == []
+    assert org._attr_repo.list_items("TOOL") == {} and org._table.audit == []
     assert org._provisioner_override.forbid_synced == []
 
 
@@ -351,7 +342,47 @@ def test_write_only_still_works_without_a_policy_engine():
 
 
 def test_team_only_can_be_cleared_without_a_policy_engine():
-    org._attr_repo.rows[FETCH] = {"write": False, "team_only": True}
+    org._attr_repo.items[("TOOL", FETCH)] = {"write": False, "team_only": True}
     org._provisioner_override.policies_enabled = False
     assert put_tool(FETCH)["team_only"] == []
-    assert FETCH not in org._attr_repo.rows
+    assert ("TOOL", FETCH) not in org._attr_repo.items
+
+
+def test_global_writes_serialize_and_keep_both_restrictions_on_retry(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import pytest
+    from services.governance_lock import GovernanceBusy
+
+    first, resume = Event(), Event()
+    provisioner = org._provisioner_override
+    sync = provisioner.sync_platform_forbid
+
+    def pause(actions):
+        first.set()
+        assert resume.wait(2)
+        sync(actions)
+
+    monkeypatch.setattr(provisioner, "sync_platform_forbid", pause)
+    a, b = (ToolAttributeService(org._attr_repo) for _ in range(2))
+    with ThreadPoolExecutor() as pool:
+        write = pool.submit(a.apply, provisioner, {"a": (False, True)}, "admin")
+        assert first.wait(2)
+        try:
+            with pytest.raises(GovernanceBusy):
+                b.apply(provisioner, {"b": (False, True)}, "admin")
+        finally:
+            resume.set()
+        write.result()
+    b.apply(provisioner, {"b": (False, True)}, "admin")
+    assert provisioner.forbid_live == ["a", "b"]
+    assert org._attr_repo.get_item("GOVERNANCE", "platform-forbid") == {"generation": 2, "applied": 2}
+
+
+def test_reapply_never_changes_a_hidden_tools_stored_marks():
+    org._attr_repo.put_item("TOOL", "remote___hidden", {"write": True, "team_only": True})
+    org._known_tools_override = lambda: []
+    org.reconcile_tools(user=ADMIN)
+    assert org._provisioner_override.forbid_live == ["remote___hidden"]
+    assert org._attr_repo.get_item("TOOL", "remote___hidden") == {"write": True, "team_only": True}

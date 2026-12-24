@@ -27,6 +27,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from botocore.exceptions import ClientError
 from pydantic import BaseModel
 
+from services.governance_lock import exclusive
+
 from core import config
 from core.identity import cognito_issuer, principal_id
 
@@ -188,6 +190,42 @@ class OrgDirectoryService:
 
     def get_user(self, sub: str) -> Optional[OrgUser]:
         return next((u for u in self.list_users() if u.sub == sub), None)
+
+    def account_write(self):
+        return exclusive(self._version, "accounts")
+
+    def current_account(self, person: OrgUser) -> OrgUser:
+        """Verify both identity and status against Cognito's per-user APIs."""
+        self._cognito_only(person)
+        with self._user_gone():
+            raw = self._cognito.admin_get_user(UserPoolId=self._pool, Username=person.username)
+        sub = principal_id(self._issuer, _attrs({"Attributes": raw["UserAttributes"]})["sub"])
+        if sub != person.sub:
+            raise UserGone("The username now belongs to another account")
+        return self._fresh(person.model_copy(update={"enabled": raw["Enabled"]}))
+
+    def another_active_admin(self, sub: str) -> bool:
+        # The group listing supplies candidates. Check each potential survivor
+        # directly: a just-demoted, deleted or disabled admin can still appear
+        # in a list response. Entra login snapshots cannot establish liveness.
+        admins = set(self._members_of(ADMIN_GROUP)) - {sub}
+        if not admins:
+            return False
+        for candidate in self._read_people().values():
+            if candidate.sub not in admins:
+                continue
+            try:
+                candidate = self.current_account(candidate)
+            except UserGone:
+                continue
+            if candidate.role == "admin" and candidate.enabled:
+                # A prior request may still be taking effect after losing its
+                # response. Do not use that target to justify another removal.
+                if self._version is None or not self._version.list_items(
+                    f"ADMIN_REMOVAL#{candidate.sub}", consistent=True
+                ):
+                    return True
+        return False
 
     def team_groups(self) -> List[str]:
         """Team names the pool has groups for (console-made ones included)."""
@@ -415,14 +453,29 @@ class OrgDirectoryService:
         except Exception as exc:  # noqa: BLE001 — gone already, or the role lacks the action
             logger.warning("GlobalSignOut for %s did not run: %s", user.sub, exc)
 
+    @contextmanager
+    def _admin_removal(self, user, action):
+        if self._version is None or user.role != "admin" or not user.enabled:
+            yield
+            return
+        key = f"ADMIN_REMOVAL#{user.sub}"
+        self._version.put_item(key, action, {"action": action})
+        yield
+        # A timeout or a stopped writer leaves the intent for subsequent
+        # last-admin checks. A successful retry clears it.
+        self._version.delete_item(key, action)
+
     def set_role(self, user: OrgUser, role: str) -> None:
         self._cognito_only(user)
         user = self._fresh(user)
         with self._user_gone():
             if role == "admin" and user.role != "admin":
                 self._cognito.admin_add_user_to_group(UserPoolId=self._pool, Username=user.username, GroupName=ADMIN_GROUP)
+                if self._version is not None:
+                    self._version.delete_item(f"ADMIN_REMOVAL#{user.sub}", "demote")
             elif role != "admin" and user.role == "admin":
-                self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=ADMIN_GROUP)
+                with self._admin_removal(user, "demote"):
+                    self._cognito.admin_remove_user_from_group(UserPoolId=self._pool, Username=user.username, GroupName=ADMIN_GROUP)
                 self._end_sessions(user)
         self.invalidate()
 
@@ -473,8 +526,11 @@ class OrgDirectoryService:
         with self._user_gone():
             if enabled:
                 self._cognito.admin_enable_user(UserPoolId=self._pool, Username=user.username)
+                if self._version is not None and user.role == "admin":
+                    self._version.delete_item(f"ADMIN_REMOVAL#{user.sub}", "disable")
             else:
-                self._cognito.admin_disable_user(UserPoolId=self._pool, Username=user.username)
+                with self._admin_removal(user, "disable"):
+                    self._cognito.admin_disable_user(UserPoolId=self._pool, Username=user.username)
                 self._end_sessions(user)
         self.invalidate()
 
@@ -508,7 +564,7 @@ class OrgDirectoryService:
         try:
             # Before the delete: sign-out needs the user to still exist.
             self._end_sessions(user)
-            with self._user_gone():
+            with self._user_gone(), self._admin_removal(user, "delete"):
                 self._cognito.admin_delete_user(UserPoolId=self._pool, Username=user.username)
         finally:
             self.invalidate()

@@ -28,9 +28,10 @@ web_search_backend = "agentcore"
 # picker order). Empty list hides the model override.
 # allowed_models = ["global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-opus-5-5", "global.anthropic.claude-haiku-5-5"]
 
-# Email subscribed to the CloudWatch alarms SNS topic (ALB 5xx, web healthy hosts,
-# usage-table throttles). Empty leaves the topic without a subscription.
+# Default email for CloudWatch alarms and registry approval notifications.
 # alert_email = "ops@example.com"
+# Override just the CloudWatch alarm address (ALB 5xx, web health, usage-table throttles).
+# alarm_notification_email = "oncall@example.com"
 
 # Route each harness's model call through a per-agent inference profile so Bedrock
 # spend carries the AgentName cost-allocation tag. Off by default (live-verification

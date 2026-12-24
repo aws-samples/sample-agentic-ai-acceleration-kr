@@ -94,6 +94,8 @@ export type ToolGrantStatus = "requested" | "active" | "rejected" | "revoked";
 
 /** One person's right to one write / team-only tool (server models/tool_grant.py). */
 export interface ToolGrant {
+  request_id: string;
+  version: number;
   sub: string;
   tool: string;
   status: ToolGrantStatus;
@@ -256,17 +258,21 @@ export function fetchAudit(params: { from?: string; to?: string; actor?: string;
   return request<{ entries: AuditEntry[]; from: string; to: string }>(`/api/org/audit${suffix}`);
 }
 export const fetchGatewayTools = () => request<GatewayTools>("/api/org/tools");
+export const reconcileToolPolicy = () => request<void>("/api/org/tools/reconcile", { method: "POST" });
 export const updateToolAttributes = (tool: string, body: { write: boolean; team_only: boolean }) =>
   request<GatewayTools>(`/api/org/tools/${enc(tool)}`, { method: "PUT", body: JSON.stringify(body) });
 
 export const fetchGrants = (status = "") =>
   request<{ grants: OrgGrant[]; pending: number }>(`/api/org/grants${status ? `?status=${enc(status)}` : ""}`);
 const grantPath = (sub: string, tool: string) => `/api/org/grants/${enc(sub)}/${enc(tool)}`;
-export const approveGrant = (sub: string, tool: string, body: { days: number; note?: string }) =>
-  request<ToolGrant>(`${grantPath(sub, tool)}/approve`, { method: "POST", body: JSON.stringify(body) });
-export const rejectGrant = (sub: string, tool: string, note = "") =>
-  request<ToolGrant>(`${grantPath(sub, tool)}/reject`, { method: "POST", body: JSON.stringify({ note }) });
-export const revokeGrant = (sub: string, tool: string, note = "") =>
-  request<ToolGrant>(`${grantPath(sub, tool)}/revoke`, { method: "POST", body: JSON.stringify({ note }) });
+type GrantRow = Pick<ToolGrant, "sub" | "tool" | "request_id" | "version">;
+function decideGrant(row: GrantRow, action: string, fields: { days?: number; note?: string }) {
+  return request<ToolGrant>(`${grantPath(row.sub, row.tool)}/${action}`, {
+    method: "POST", body: JSON.stringify({ ...fields, request_id: row.request_id, version: row.version }),
+  });
+}
+export const approveGrant = (row: GrantRow, body: { days: number; note?: string }) => decideGrant(row, "approve", body);
+export const rejectGrant = (row: GrantRow, note = "") => decideGrant(row, "reject", { note });
+export const revokeGrant = (row: GrantRow, note = "") => decideGrant(row, "revoke", { note });
 export const grantTool = (sub: string, tool: string, body: { reason: string; days: number }) =>
   request<ToolGrant>(grantPath(sub, tool), { method: "PUT", body: JSON.stringify(body) });

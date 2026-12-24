@@ -6,7 +6,9 @@ what the agent's role may do; Cedar on the gateway still decides the role.
 """
 from typing import Dict, Iterable, List, NamedTuple, Optional, Set
 
+from core import config
 from core.auth import AuthUser
+from services.team_provisioner import role_name
 from models.team import TeamConfig, cedar_actions, reasoned_tools
 
 
@@ -46,6 +48,9 @@ def role_may(inputs: AccessInputs, principal_role: str, tool: str) -> bool:
         return True
     own = [team for team in inputs.teams if team.execution_role_arn and _role_name(team.execution_role_arn) == principal_role]
     if own:
+        if tool in inputs.conditioned:
+            return any(t.status == "ready" and t.name in inputs.conditioned[tool]
+                       and principal_role == role_name(config.PLATFORM, t.name) for t in own)
         return any(tool in cedar_actions(list(team.allowed_tools or [])) for team in own) or tool in inputs.shared
     if principal_role and principal_role in inputs.platform_roles:
         # Terraform's platform_registry forbid and the server's team-only forbid.

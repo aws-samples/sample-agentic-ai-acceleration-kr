@@ -150,8 +150,7 @@ module "agent_registry" {
   # Empty map = the module's default schema (owner/team/tier).
   custom_metadata_schema = length(var.registry_custom_metadata_schema) > 0 ? var.registry_custom_metadata_schema : null
   kms_key_arn            = var.registry_kms_key_arn
-  # Approval-workflow events go to the same inbox as the insights alarms.
-  approval_email = var.alert_email
+  approval_email         = var.alert_email
 }
 
 locals {
@@ -557,7 +556,7 @@ module "waf" {
 module "alarms" {
   source                  = "../../modules/alarms"
   project                 = var.project
-  alert_email             = var.alert_email
+  alert_email             = var.alarm_notification_email == "" ? var.alert_email : var.alarm_notification_email
   alb_arn_suffix          = module.ecs.alb_arn_suffix
   target_group_arn_suffix = module.ecs.target_group_arn_suffix
   usage_table_name        = module.dynamodb.usage_table_name

@@ -60,7 +60,7 @@ def env(monkeypatch):
         "pk": f"SESSION#{SID}", "sk": "CALL#tooluse_1", "status": "PENDING", "tool_name": "shell",
         "tool_type": "builtin", "tool_input": '{"command": "rm -rf build --token=s3cret"}',
         "input_truncated": False, "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
-        "verified": True, "owner_sub": OWNER.sub,
+        "verified": True, "owner_sub": OWNER.sub, "run_id": "first",
     }
     ledger = Ledger()
     monkeypatch.setattr(thread_routes, "thread_service", Threads())
@@ -159,14 +159,21 @@ def test_it_needs_no_run_on_this_server_task(env):
         thread_routes.streaming_service = thread_routes_streaming
 
 
-def test_stop_refuses_the_open_question_even_from_another_server_task(env, monkeypatch):
-    """A Stop may land on a task that does not hold the run. The hook must not
-    keep waiting on a card nobody will answer."""
+def test_stop_after_a_run_ended_leaves_later_questions_alone(env, monkeypatch):
     client, repo, _, _ = env
-    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: False)
-    res = client.post(f"/threads/{THREAD}/runs/cancel")
-    assert res.status_code == 200
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda *args: None)
+    assert client.post(f"/threads/{THREAD}/runs/cancel").json() == {"cancelled": False}
+    assert status_of(repo) == "PENDING"
+
+
+def test_stop_from_another_task_only_refuses_questions_from_the_target_run(env, monkeypatch):
+    client, repo, _, _ = env
+    pk = f"SESSION#{SID}"
+    repo.rows[(pk, "CALL#later")] = {**repo.rows[(pk, "CALL#tooluse_1")], "sk": "CALL#later", "run_id": "next"}
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda *args: "first")
+    assert client.post(f"/threads/{THREAD}/runs/cancel").json() == {"cancelled": True}
     assert status_of(repo) == "DENIED"
+    assert repo.rows[(pk, "CALL#later")]["status"] == "PENDING"
 
 
 def test_stop_by_an_admin_leaves_another_persons_question_open(env, monkeypatch):
@@ -188,7 +195,7 @@ def test_stop_on_a_thread_with_no_row_answers_nobodys_question(env, monkeypatch)
     unborn = "fedcba9876543210fedcba9876543210-thread"
     unborn_sid = AgentCoreClient._session_id(unborn)
     repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")] = {
-        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING",
+        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING", "run_id": "first",
         "tool_name": "shell", "tool_type": "builtin", "tool_input": "{}", "input_truncated": False,
         "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
     }
@@ -203,11 +210,11 @@ def test_stop_that_cancelled_the_callers_own_first_turn_releases_its_question(en
     unborn = "fedcba9876543210fedcba9876543210-thread"
     unborn_sid = AgentCoreClient._session_id(unborn)
     repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")] = {
-        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING",
+        "pk": f"SESSION#{unborn_sid}", "sk": "CALL#tooluse_9", "status": "PENDING", "run_id": "first",
         "tool_name": "shell", "tool_type": "builtin", "tool_input": "{}", "input_truncated": False,
         "created_at": 1, "deadline": 10**12, "expires_at": 10**12,
     }
-    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: True)
+    monkeypatch.setattr(thread_routes, "_cancel_run", lambda thread_id, user, request: "first")
     assert client.post(f"/threads/{unborn}/runs/cancel").status_code == 200
     assert repo.rows[(f"SESSION#{unborn_sid}", "CALL#tooluse_9")]["status"] == "DENIED"
 

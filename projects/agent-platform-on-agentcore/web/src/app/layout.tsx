@@ -8,6 +8,7 @@ import { Suspense } from "react";
 import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "./globals.css";
 import { AppShell } from "@/app/components/AppShell";
+import { BOOTSTRAP_RECOVERY_SCRIPT } from "@/lib/bootstrap-recovery";
 import {
   THEME_INIT_SCRIPT,
   ThemeProvider,
@@ -31,6 +32,7 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
+        <script dangerouslySetInnerHTML={{ __html: BOOTSTRAP_RECOVERY_SCRIPT }} />
         {/*
           Must be inline, synchronous, and in <head>: applying the theme from an
           effect would let a dark-mode user see a white page for a frame first.

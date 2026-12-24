@@ -442,7 +442,7 @@ def test_sync_aws_failure_is_a_provision_error():
     assert exc.value.step == "cedar_policy"
 
 
-def test_sync_adopts_a_policy_another_task_created_after_our_lookup():
+def test_sync_retries_with_a_fresh_read_after_create_conflict():
     # Two server tasks race: ours listed nothing, then the create hit "already exists".
     class Racing(AgentCore):
         def __init__(self):
@@ -457,7 +457,10 @@ def test_sync_adopts_a_policy_another_task_created_after_our_lookup():
 
     ac = Racing()
     ac.policies["pol-x"] = {"name": "bap_platform_restricted", "definition": {"cedar": {"statement": "old"}}}
-    pid = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"]).sync_platform_forbid(["t___a"])
+    prov = provisioner(agentcore=ac, platform_roles=["bap-agent-runtime"])
+    with pytest.raises(ProvisionError):
+        prov.sync_platform_forbid(["t___a"])
+    pid = prov.sync_platform_forbid(["t___a"])
     assert pid == "pol-x"
     assert ("update_policy", "pol-x") in ac.calls
     assert "t___a" in ac.policies["pol-x"]["definition"]["cedar"]["statement"]
@@ -564,3 +567,23 @@ def test_sync_rewrites_an_unchanged_policy_that_is_not_active():
     ac.policies["p"] = {"name": "bap_platform_restricted", "definition": {"cedar": {"statement": "old"}}}
     assert prov.sync_platform_forbid(["t___a"]) == "p"
     assert ("update_policy", "p") in ac.calls
+
+
+def test_failed_canonical_update_keeps_new_guard_active_until_reconciliation():
+    ac = AgentCore()
+    prov = provisioner(agentcore=ac, platform_roles=["r"])
+    pid = prov.sync_platform_forbid(["t___a"])
+    update = ac.update_policy
+
+    def interrupted(**kwargs):
+        raise err("ServiceUnavailableException")
+
+    ac.update_policy = interrupted
+    with pytest.raises(ProvisionError):
+        prov.sync_platform_forbid(["t___a", "t___b"])
+    assert 't___a' in ac.policies[pid]["definition"]["cedar"]["statement"]
+    guard = next(p for p in ac.policies.values() if p["name"].endswith("_guard"))
+    assert 't___a' in guard["definition"]["cedar"]["statement"] and 't___b' in guard["definition"]["cedar"]["statement"]
+    ac.update_policy = update
+    prov.sync_platform_forbid(["t___a", "t___b"])
+    assert list(ac.policies) == [pid] and prov.platform_forbid_actions() == ["t___a", "t___b"]

@@ -29,7 +29,22 @@ PEOPLE = [
 
 
 class Directory:
+    def account_write(self):
+        from services.governance_lock import exclusive
+        return exclusive(self.accounts, "accounts")
+
+    def current_account(self, person):
+        if person.provider != "cognito":
+            raise NotCognitoUser("Entra 사용자는 Entra ID 에서 바꾸세요.")
+        return self.users[person.sub]
+
+    def another_active_admin(self, sub):
+        return any(u.sub != sub and u.role == "admin" and u.enabled for u in self.users.values())
+
+
     def __init__(self, users):
+        from team_table_stub import Table as Accounts
+        self.accounts = Accounts()
         self.users = {u.sub: u for u in users}
 
     def list_users(self, refresh=False):

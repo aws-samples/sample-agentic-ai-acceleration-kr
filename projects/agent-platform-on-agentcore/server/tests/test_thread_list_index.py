@@ -289,8 +289,7 @@ class RevisionTable(FakeIndexTable):
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         self.items[:] = [Item]
 
-    def delete_item(self, Key, ReturnValues):
-        assert ReturnValues == "ALL_OLD"
+    def delete_item(self, Key):
         return {"Attributes": self.items.pop()}
 
 
@@ -339,9 +338,10 @@ def test_oversized_answer_metadata_and_files_round_trip_and_list():
     service = ThreadService(repo)
     service.update_thread_state("t", ThreadStateUpdate(metadata={"new": True}))
     assert repo.get("t").values == values
-    assert len(repo.blobs.objects) == 1
+    assert len(repo.blobs.objects) == 2
     repo.delete("t")
-    assert not repo.blobs.objects
+    assert repo.get("t") is None
+    assert repo._read_thread(stored).values == values
 
 
 def test_legacy_revision_conflict_replays_file_and_message_edits_without_clobbering():
@@ -358,7 +358,7 @@ def test_legacy_revision_conflict_replays_file_and_message_edits_without_clobber
     assert saved.values["files"] == ["one"] and saved.metadata["tab"] == 2
 
     # Reverse the winner. Both large candidate objects must remain private to
-    # their writer until CAS succeeds; the failed attempt discards only its own.
+    # their writer until CAS succeeds; only the winning candidate can be read through the row.
     msg = {**msg, "content": "long" * 125_000}
     repo.table.before_put = lambda: service.update_thread_state(
         "t01", ThreadStateUpdate(values={"files": ["two"]}))
@@ -366,7 +366,7 @@ def test_legacy_revision_conflict_replays_file_and_message_edits_without_clobber
     saved = repo.get("t01")
     assert saved.values["files"] == ["two"]
     assert saved.values["messages"] == _values(1)["messages"] + [msg]
-    assert list(repo.blobs.objects) == [saved._snapshot["Key"]]
+    assert saved._snapshot["Key"] in repo.blobs.objects
 
 
 def test_local_storage_bounds_the_final_pair_and_refuses_irreducible_metadata():
@@ -386,7 +386,7 @@ def test_local_storage_bounds_the_final_pair_and_refuses_irreducible_metadata():
     assert not repo.get("t").metadata
 
 
-def test_takeover_rejects_pending_thread_commit_and_discards_only_its_candidate():
+def test_takeover_rejects_pending_thread_commit_and_preserves_history():
     from types import SimpleNamespace
     from services.run_leases import RunFence, RunLeases, RunLeaseUnavailable, current_fence
     repo = _writable_repo()
@@ -419,7 +419,7 @@ def test_takeover_rejects_pending_thread_commit_and_discards_only_its_candidate(
     finally:
         current_fence.reset(token)
     assert fence.revoked.is_set()
-    assert list(repo.blobs.objects) == [initial_key]
+    assert initial_key in repo.blobs.objects
     assert not repo.get("t").metadata
 
 
@@ -451,4 +451,44 @@ def test_sdk_retry_after_committed_put_keeps_its_snapshot(monkeypatch):
     thread.metadata = {"updated": True}
     repo.update("t", thread)
     assert repo.get("t").metadata == thread.metadata
-    assert list(repo.blobs.objects) == [thread._snapshot["Key"]]
+    assert thread._snapshot["Key"] in repo.blobs.objects
+
+
+@pytest.mark.parametrize("code", ["TransactionConflictException", "TransactionCanceledException", "InternalServerError"])
+def test_response_loss_and_sdk_conflict_reopens_the_committed_transcript(monkeypatch, code):
+    repo = _writable_repo()
+    thread = Thread(thread_id="t", created_at="c", updated_at="u", values=_huge(1, 500_000))
+    repo.create(thread)
+    original = repo.table.items[0]
+    put = repo.table.put_item
+
+    def commit_then_fail(**kwargs):
+        put(**kwargs)
+        raise ClientError({"Error": {"Code": code}}, "PutItem")
+
+    monkeypatch.setattr(repo.table, "put_item", commit_then_fail)
+    thread.values = {"messages": [{"type": "ai", "content": "새" * 200_000}]}
+    repo.update("t", thread)
+    assert repo.get("t").values == thread.values
+    assert repo._read_thread(original).values == _huge(1, 500_000)
+
+
+def test_write_history_survives_an_ambiguous_recovery_read(monkeypatch):
+    repo = _writable_repo()
+    thread = Thread(thread_id="t", created_at="c", updated_at="u", values=_huge(1, 500_000))
+    repo.create(thread)
+    put = repo.table.put_item
+
+    def put_then_fail(**kwargs):
+        put(**kwargs)
+        raise ClientError({"Error": {"Code": "TransactionConflictException"}}, "PutItem")
+
+    def unavailable(_):
+        raise RuntimeError("read unavailable")
+
+    monkeypatch.setattr(repo.table, "put_item", put_then_fail)
+    monkeypatch.setattr(repo, "_current_write", unavailable)
+    thread.metadata = {"saved": True}
+    with pytest.raises(RuntimeError, match="read unavailable"):
+        repo.update("t", thread)
+    assert repo.get("t").metadata == thread.metadata

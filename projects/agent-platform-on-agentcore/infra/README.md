@@ -328,12 +328,13 @@ destroy 전 백업과 복원은 `scripts/backup.sh` / `scripts/restore.sh`:
 
 ```bash
 ./scripts/backup.sh [output-dir]                          # 기본 ~/ap-backup-<timestamp>
-./scripts/restore.sh <backup-dir> rehearsal               # 임시 이름(-rt<HHMMSS>)에 복원해 비교만 하고 정리 (KEEP=1 로 남김)
+./scripts/restore.sh <backup-dir> rehearsal               # 임시 이름(-rt<임의 ID>)에 복원해 비교만 하고 정리 (KEEP=1 로 남김)
 ./scripts/restore.sh <backup-dir> live [ddb,s3,cognito]   # 실제 리소스에 복원 (대상이 비어 있지 않으면 FORCE=1)
 ```
 
 - 백업: 테이블 6개(온디맨드 백업 + scan JSON), S3 `artifacts`·`knowledge`·`skills`, tfstate
   버킷, Cognito 사용자 목록, AgentCore 런타임·Memory·게이트웨이 목록(JSON).
+- Python 3와 boto3가 필요합니다. 백업은 테이블 정의와 각 대화 행이 가리키는 S3 버전의 원문 및 SHA-256을 보관합니다. `rehearsal ddb,s3`는 새 버킷에서 원문을 다시 열어 해시를 검증하고 새 키·버전으로 바꾼 행을 기록·대조합니다. 원문 매니페스트가 없는 이전 백업에서 외부 본문 참조가 발견되면 복원이 실패합니다. 라이브 복원은 쓰기를 멈춘 상태에서 진행하세요.
 - 복원되는 것은 DynamoDB 와 S3 다. Cognito 는 비밀번호를 내보낼 수 없어 사용자를 수동으로
   다시 만들고(`cognito/users.json` 참고), AgentCore Memory 이벤트는 공식 import 가 없고
   레지스트리 레코드는 레지스트리를 다시 만들면 새 ID 로 생기므로 둘 다 복원 대상이 아니다.

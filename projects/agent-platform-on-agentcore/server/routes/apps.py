@@ -206,11 +206,13 @@ _PASS_COOKIES = ("CloudFront-Policy", "CloudFront-Signature", "CloudFront-Key-Pa
 
 
 @router.get("/gate/enter")
-def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/")):
+def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/"),
+               attempt: Optional[str] = Query(None, pattern=r"^[0-9a-f]{12}$")):
     """Reached as `https://<app host>/__gate/enter`. Sets the cookies CloudFront
     checks, on the host the browser asked for, and sends it to the page."""
+    nonce_cookie = f"{NONCE_COOKIE}-{attempt}" if attempt else NONCE_COOKIE
     try:
-        location, cookies, max_age, host = _service().enter(ticket, path, request.cookies.get(NONCE_COOKIE, ""))
+        location, cookies, max_age, host = _service().enter(ticket, path, request.cookies.get(nonce_cookie, ""))
     except Exception as exc:
         _fail(exc)
     response = RedirectResponse(location, status_code=302)
@@ -222,7 +224,7 @@ def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/")
     for name, value in cookies.items():
         # Host-only (no Domain), so they are sent to this app and no other.
         response.set_cookie(name, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
-    response.set_cookie(NONCE_COOKIE, "", max_age=0, path="/", secure=True, samesite="lax")
+    response.set_cookie(nonce_cookie, "", max_age=0, path="/", secure=True, samesite="lax")
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response

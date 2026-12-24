@@ -106,7 +106,7 @@ class ToolApprovalService:
             self._repo.delete(_harness(harness_arn), "CONFIG")
 
     # ── a turn in progress ───────────────────────────────────────────────
-    def listen(self, session_id: str, harness_arn: str, *, owner_sub: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
+    def listen(self, session_id: str, harness_arn: str, *, owner_sub: str, run_id: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
         """Say that a chat turn is running on this session, so the hook waits
         for an answer instead of refusing at once. Renewed while the turn runs;
         whether a browser is attached does not matter — the person may return.
@@ -115,15 +115,16 @@ class ToolApprovalService:
         that names the same one, so a hook invoked with someone else's session
         id from another harness cannot put a card on this conversation."""
         if self.configured:
-            self._repo.put({"pk": _session(session_id), "sk": "LISTENING",
+            self._repo.put_listener({"pk": _session(session_id), "sk": "LISTENING", "run_id": run_id,
                             "harness_arn": harness_arn or "", "owner_sub": owner_sub,
                             "expires_at": self._now() + ttl_seconds})
 
-    def stop_listening(self, session_id: str) -> None:
+    def stop_listening(self, session_id: str, *, run_id: str) -> None:
         if self.configured:
-            self._repo.delete(_session(session_id), "LISTENING")
+            self._repo.delete(_session(session_id), "LISTENING", run_id=run_id)
 
-    def pending(self, session_id: str, harness_arn: str, verified_only: bool = True) -> List[Dict[str, Any]]:
+    def pending(self, session_id: str, harness_arn: str, verified_only: bool = True, *,
+                run_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """Open questions on the session from this harness, as the chat card
         needs them. A row naming another harness (or none) is not shown.
 
@@ -141,6 +142,8 @@ class ToolApprovalService:
                 continue
             if not harness_arn or row.get("harness_arn") != harness_arn:
                 continue
+            if run_id and row.get("run_id") not in (None, run_id):
+                continue
             if verified_only and row.get("verified") is not True:
                 continue
             out.append({
@@ -153,14 +156,15 @@ class ToolApprovalService:
             })
         return out
 
-    def verify(self, session_id: str, tool_call_id: str, owner_sub: str) -> bool:
+    def verify(self, session_id: str, tool_call_id: str, owner_sub: str, *, run_id: str) -> bool:
         """The turn's stream carried a tool call with this id: mark its open
         question as the harness's own. False when there is no open question
         (never asked, or answered meanwhile); never creates one."""
         if not self.configured:
             return False
         return self._repo.set_status_if(_session(session_id), f"CALL#{tool_call_id}",
-                                        "PENDING", "PENDING", {"verified": True, "owner_sub": owner_sub})
+                                        "PENDING", "PENDING", {"verified": True, "owner_sub": owner_sub, "run_id": run_id},
+                                        run_id=run_id, legacy=True)
 
     def outcome(self, session_id: str, tool_call_id: str) -> Optional[str]:
         """`allowed` | `allowed_for_thread` | `denied` | `expired`, or None
@@ -209,20 +213,20 @@ class ToolApprovalService:
                             "expires_at": self._now() + GRANT_TTL_SECONDS})
         return _outcome({"status": new, **extra}) or "denied"
 
-    def _close_pending(self, session_id: str, status: str, by: str) -> None:
+    def _close_pending(self, session_id: str, status: str, by: str, run_id: str) -> None:
         if not self.configured:
             return
         pk = _session(session_id)
         for row in self._repo.query(pk, "CALL#", status="PENDING"):
-            if row.get("status") == "PENDING":
+            if row.get("status") == "PENDING" and row.get("run_id") == run_id:
                 self._repo.set_status_if(pk, row["sk"], "PENDING", status,
-                                         {"decided_by": by, "decided_at": self._now()})
+                                         {"decided_by": by, "decided_at": self._now()}, run_id=run_id)
 
-    def deny_all_pending(self, session_id: str) -> None:
+    def deny_all_pending(self, session_id: str, *, run_id: str) -> None:
         """Stop pressed: release a hook that is still waiting, as a refusal."""
-        self._close_pending(session_id, "DENIED", "stop")
+        self._close_pending(session_id, "DENIED", "stop", run_id)
 
-    def expire_pending(self, session_id: str) -> None:
+    def expire_pending(self, session_id: str, *, run_id: str) -> None:
         """The turn's own time limit has passed: an answer now would run
         nothing, so the open questions lapse instead of staying answerable."""
-        self._close_pending(session_id, "EXPIRED", "turn_limit")
+        self._close_pending(session_id, "EXPIRED", "turn_limit", run_id)

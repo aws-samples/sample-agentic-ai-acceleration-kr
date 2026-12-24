@@ -100,8 +100,8 @@ def request_grant(body: GrantRequest, user: AuthUser = Depends(current_user)) ->
 
 
 @router.delete("/requests/{tool}", status_code=204)
-def cancel_request(tool: str, user: AuthUser = Depends(current_user)) -> None:
-    run(lambda: service().cancel(user, tool))
+def cancel_request(tool: str, request_id: str, version: int, user: AuthUser = Depends(current_user)) -> None:
+    run(lambda: service().cancel(user, tool, expected=(request_id, version)))
 
 
 class _LiveAccess:
@@ -167,9 +167,9 @@ def access(record_id: str = Query(..., min_length=1), user: AuthUser = Depends(c
         logger.warning("Could not work out the tool access on %s: %s", record_id, exc)
         return unavailable
 
-    pending: Dict[str, str] = {}
+    pending: Dict[str, ToolGrant] = {}
     try:
-        pending = {g.tool: g.requested_at for g in service().list_for(user.sub) if g.status == "requested"}
+        pending = {g.tool: g for g in service().list_for(user.sub) if g.status == "requested"}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not read the tool requests of %s: %s", user.sub, exc)
 
@@ -184,7 +184,8 @@ def access(record_id: str = Query(..., min_length=1), user: AuthUser = Depends(c
             "tool": tool, "write": d.write, "allowed": allowed, "basis": basis, "reason": reason,
             "team": d.team if allowed else "", "expires_at": d.expires_at if allowed else None,
             "requestable": requestable,
-            "request": {"status": "requested", "requested_at": pending[tool]} if tool in pending else None,
+            "request": {"status": "requested", "requested_at": pending[tool].requested_at,
+                        "request_id": pending[tool].request_id, "version": pending[tool].version} if tool in pending else None,
         })
     return {"available": True, "mode": passes.mode, "allowed": sum(1 for t in out if t["allowed"]),
             "total": len(out), "tools": out}
