@@ -27,7 +27,7 @@ from starlette.background import BackgroundTasks
 
 from core.auth import AuthUser, current_user, require_admin
 from core.aws_errors import client_error_http
-from core.dependencies import app_hosting_service, artifact_service, thread_service
+from core.dependencies import app_builder_service, app_hosting_service, artifact_service, thread_service
 from models.hosted_app import BundleReport, PublishBody, ReasonBody, VersionSource
 from services.app_bundle_service import MAX_BUNDLE_BYTES
 from services.app_hosting_service import (
@@ -39,7 +39,9 @@ from services.app_hosting_service import (
     RevocationPending,
 )
 from services.app_site_store import NONCE_COOKIE, HostingNotConfigured
+from services.app_builder_service import AppBuilderError
 from services.artifact_service import ArtifactNotFound, ArtifactsNotConfigured
+from services.audit_service import audit
 from services.thread_service import ThreadForbidden, ThreadNotFound
 
 logger = logging.getLogger(__name__)
@@ -161,6 +163,34 @@ def create_app(
         return service.view(app, user)
     except Exception as exc:
         _fail(exc)
+
+
+def _builder_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, (AppBuilderError, ValueError)):
+        return HTTPException(status_code=409, detail=str(exc))
+    logger.error("App builder: %s", exc, exc_info=True)
+    return HTTPException(status_code=502, detail="앱 빌더의 상태를 확인하지 못했습니다.")
+
+
+@router.get("/builder")
+def builder_status(_: AuthUser = Depends(current_user)):
+    """Whether this deployment has an app builder, and the agent to chat with."""
+    try:
+        return app_builder_service.status()
+    except Exception as exc:
+        raise _builder_error(exc) from exc
+
+
+@router.post("/builder")
+def ensure_builder(user: AuthUser = Depends(require_admin)):
+    """Create the app builder, or move it to the deployment's current image."""
+    try:
+        created = app_builder_service.ensure(user)
+    except Exception as exc:
+        raise _builder_error(exc) from exc
+    audit(user, "agent.compose" if created else "agent.update", app_builder_service.name,
+          after={"image": app_builder_service.image_uri})
+    return builder_status(user)
 
 
 @router.get("/admin/overview")

@@ -854,8 +854,11 @@ class HarnessService:
         return mine[0] if mine else None
 
     def create_harness(
-        self, req: ComposeHarnessRequest, read_record: Optional[Callable[[str], Any]] = None
+        self, req: ComposeHarnessRequest, read_record: Optional[Callable[[str], Any]] = None,
+        overrides: Optional[Dict[str, Any]] = None,
     ) -> HarnessSummary:
+        """`overrides`: CreateHarness members the server sets for an agent of its
+        own (the app builder's role, image and storage). Never from a request."""
         self._require_configured()
 
         harness_name = sanitize_harness_name(req.name)
@@ -960,6 +963,7 @@ class HarnessService:
         if confirm_tools:
             params["hooks"] = [hook_block(self.tool_approval.lambda_arn)]
 
+        params.update(overrides or {})
         resp = self.control.create_harness(**params)
         summary = _to_harness_summary(resp.get("harness", {}))
         if not summary.harness_id:
@@ -1379,7 +1383,8 @@ class HarnessService:
         return self.registry.deprecate_records_for_arns(*arns)
 
     def compose_and_register(
-        self, req: ComposeHarnessRequest, caller: Optional[AuthUser] = None
+        self, req: ComposeHarnessRequest, caller: Optional[AuthUser] = None,
+        overrides: Optional[Dict[str, Any]] = None,
     ) -> ComposeHarnessResponse:
         """
         Create the harness and answer immediately; registration follows READY.
@@ -1403,7 +1408,8 @@ class HarnessService:
             ]})
         records = self._enforce_compose_limits(req, audience)
         req = self._enforce_team_limits(req, caller)
-        created = self.create_harness(req, read_record=records.__getitem__ if records is not None else None)
+        created = self.create_harness(req, read_record=records.__getitem__ if records is not None else None,
+                                      **({"overrides": overrides} if overrides else {}))
         # No registry, nothing to publish to: the harness is still chattable
         # through the deployed-resource fallback (`deployed_agent_records`).
         if registry_enabled():

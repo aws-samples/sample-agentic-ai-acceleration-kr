@@ -232,6 +232,24 @@ export function listApps(): Promise<AppsListing> {
   return request<AppsListing>("/api/apps");
 }
 
+/** The agent that writes apps in the chat, if this deployment has one. */
+export interface BuilderStatus {
+  configured: boolean;
+  harness_arn: string | null;
+  status: string | null;
+  /** It runs an older image than the deployment names. */
+  outdated: boolean;
+}
+
+export function getBuilder(): Promise<BuilderStatus> {
+  return request<BuilderStatus>("/api/apps/builder");
+}
+
+/** Admin: create the builder, or move it to the deployment's current image. */
+export function ensureBuilder(): Promise<BuilderStatus> {
+  return request<BuilderStatus>("/api/apps/builder", { method: "POST" });
+}
+
 export function getApp(appId: string): Promise<AppView> {
   return request<AppView>(`/api/apps/${encodeURIComponent(appId)}`);
 }

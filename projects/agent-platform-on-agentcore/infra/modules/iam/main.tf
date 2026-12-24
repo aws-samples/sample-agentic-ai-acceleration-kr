@@ -463,7 +463,8 @@ data "aws_iam_policy_document" "task" {
       # Deliberately NOT granted to the harness execution role: an agent able to
       # run commands in its own container makes `allowedTools` meaningless. No
       # route exposes command execution either — the only command strings are
-      # constants in services/harness_sandbox_scripts.py.
+      # constants in services/harness_sandbox_scripts.py and the app builder's
+      # two programs (services/app_builder_service.py).
       "bedrock-agentcore:InvokeAgentRuntimeCommand",
     ]
     resources = [
@@ -475,7 +476,7 @@ data "aws_iam_policy_document" "task" {
     sid       = "PassHarnessExecutionRole"
     effect    = "Allow"
     actions   = ["iam:PassRole"]
-    resources = [var.harness_execution_role_arn]
+    resources = compact([var.harness_execution_role_arn, var.app_builder_role_arn])
 
     condition {
       test     = "StringEquals"

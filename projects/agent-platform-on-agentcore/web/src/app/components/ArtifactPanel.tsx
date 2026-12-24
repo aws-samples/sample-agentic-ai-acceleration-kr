@@ -17,6 +17,9 @@ import {
 import { cn, copyText } from "@/lib/utils";
 import { fileFillsPanel } from "@/app/components/filePreviewRenderer.mjs";
 import { CreateAppDialog, type AppPreset } from "@/app/apps/components/CreateAppDialog";
+import { NewVersionDialog } from "@/app/apps/components/NewVersionDialog";
+import { appOfArtifact } from "@/app/apps/appsLogic.mjs";
+import { listApps, type AppView } from "@/lib/apps";
 import { artifactBundleName } from "@/app/apps/appsLogic.mjs";
 
 interface ArtifactPanelProps {
@@ -125,14 +128,21 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
     // Publishing an HTML artifact as a hosted app. The file is built when the
     // dialog opens and kept, so the dialog sees one file for as long as it is open.
     const [appPreset, setAppPreset] = useState<AppPreset | null>(null);
-    const handlePublish = useCallback(() => {
+    const [newVersion, setNewVersion] = useState<{ app: AppView; preset: AppPreset } | null>(null);
+    const handlePublish = useCallback(async () => {
       if (!artifact?.content) return;
-      setAppPreset({
+      const preset: AppPreset = {
         file: new File([artifact.content], artifactBundleName(artifact.title), {
           type: "text/html",
         }),
         source: { artifactId: artifact.artifactId, version: artifact.version },
-      });
+      };
+      // Published before: most likely the next version of the same app.
+      const app = await listApps()
+        .then((listing) => appOfArtifact(listing.apps, artifact.artifactId))
+        .catch(() => null);
+      if (app) setNewVersion({ app, preset });
+      else setAppPreset(preset);
     }, [artifact]);
 
     const [isSharing, setIsSharing] = useState(false);
@@ -283,6 +293,20 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
             </Button>
           </div>
         </div>
+
+        <NewVersionDialog
+          target={newVersion}
+          onClose={() => setNewVersion(null)}
+          onCreateInstead={setAppPreset}
+          onAdded={(app) =>
+            toast.success(`"${app.title}" 새 버전을 올렸습니다.`, {
+              action: {
+                label: "앱 보기",
+                onClick: () => window.location.assign("/apps"),
+              },
+            })
+          }
+        />
 
         <CreateAppDialog
           open={appPreset !== null}

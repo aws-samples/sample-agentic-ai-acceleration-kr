@@ -41,6 +41,7 @@ Terraform으로 코드화되어 있고 인스톨러 TUI로 한 번에 배포합�
 | 어떤 에이전트·툴·스킬이 있는지 어떻게 아나 | AgentCore Registry 를 카탈로그로 쓰고 하이브리드 검색과 승인 상태로 관리 |
 | 툴을 에이전트마다 붙여야 하나 | AgentCore Gateway 하나에 Lambda 툴·내장 툴·Knowledge Base 를 MCP 로 노출하고 IAM(SigV4)으로 호출 |
 | 사내 문서는 어떻게 붙이나 | 사용자가 만든 Amazon Bedrock Knowledge Base 를 게이트웨이 툴로 감싸 Harness 에 부착 |
+| 개발자가 아닌 구성원은 업무용 앱을 어떻게 만드나 | 앱 빌더(AgentCore Harness)에게 말로 설명하면 만들고, 채팅 옆에서 미리 보고 고쳐 호스팅에 게시 (선택 기능, [docs/app-builder.md](docs/app-builder.md)) |
 | 밖에서 만든 웹 앱은 어디에 올리나 | 정적 번들을 올리면 앱별 주소(CloudFront + S3)로 띄우고, 플랫폼 로그인과 공개 범위(본인·팀·전사 승인)로 여는 사람을 통제 (선택 기능, [docs/app-hosting.md](docs/app-hosting.md)) |
 | 안전한가, 잘 동작하나, 얼마 드나 | Guardrails 개입 집계, AgentCore Evaluations 점수·실패 분석, 턴 단위 사용량 원장과 AgentCore 기능별 청구 비용 |
 | 누가 무엇을 할 수 있나 | Amazon Cognito 또는 Microsoft Entra ID 로 로그인, 서버에서 역할(admin/user)과 리소스 소유권 강제 |
@@ -490,6 +491,12 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   <sub>/apps — 앱 카드의 첫 화면 썸네일, 상태, 공개 범위(조직 전체·본인)</sub>
 </p>
 
+### 11. 앱 빌더 — AgentCore Harness (선택)
+
+`enable_app_builder = true` 로 켜면 `/apps` 의 **대화로 만들기** 로 웹 앱을 만드는 에이전트와
+대화합니다. 결과는 채팅 옆에 버전별로 나타나고, 그대로 호스팅에 게시하거나 이미 올린 앱의
+새 버전으로 올립니다. 켜는 방법과 한계는 [docs/app-builder.md](docs/app-builder.md)에 있습니다.
+
 ## 채팅 한 턴의 흐름
 
 <p align="center">
@@ -568,6 +575,7 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
 | `web/` | 채팅 UI, Registry·Harness·Knowledge·Apps·운영·Settings 화면, 로그인 | Next.js 16, React 19, TypeScript, Radix UI, Tailwind |
 | `server/` | 인증·권한, 스트리밍 정규화, Registry·Harness·Knowledge Base·MCP·Insights·조직(팀 프로비저닝) API | FastAPI, boto3 |
 | `agent-runtime/` | AgentCore Runtime 기본 에이전트와 배포 스크립트 | Strands Agents SDK |
+| `app-builder/` | 앱 빌더의 작업 환경 이미지와 앱 기본 코드 | Node, React 19, Vite |
 | `infra/` | 전체 AWS 인프라와 내장 툴 게이트웨이 배포 스크립트 | Terraform, boto3 |
 | `installer/` | 배포 자동화 TUI (`./install.sh`) | Python 3.13, Textual |
 
@@ -645,6 +653,7 @@ terraform destroy                          # 2단계
 - 인프라 배포: [`infra/README.md`](infra/README.md)
 - 백엔드 아키텍처: [`server/ARCHITECTURE.md`](server/ARCHITECTURE.md)
 - 에이전트 런타임: [`agent-runtime/README.md`](agent-runtime/README.md)
+- 앱 빌더: [`docs/app-builder.md`](docs/app-builder.md)
 - Lambda 툴 게이트웨이: [`infra/modules/mcp_gateway/README.md`](infra/modules/mcp_gateway/README.md)
 - 내장 툴 게이트웨이: [`infra/builtin_tools_gateway/README.md`](infra/builtin_tools_gateway/README.md)
 - 게이트웨이 정책(AgentCore Policy): [`infra/modules/gateway_policies/README.md`](infra/modules/gateway_policies/README.md)

@@ -22,6 +22,12 @@ variable "artifacts_bucket_arn" {
   type = string
 }
 
+variable "app_builder_role_arn" {
+  type        = string
+  description = "Role of the app builder's harness, which the ECS task passes too. Empty = no app builder."
+  default     = ""
+}
+
 variable "harness_execution_role_arn" {
   type        = string
   description = "Role the ECS task may pass to AgentCore when creating a harness."

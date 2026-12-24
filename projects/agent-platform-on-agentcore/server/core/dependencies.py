@@ -488,6 +488,27 @@ app_site_store = AppSiteStore(
 )
 if APP_HOSTING_ENABLED and not app_site_store.configured:
     logger.error("APP_HOSTING_ENABLED but the site store is not fully configured; app hosting stays off")
+# The app builder: an agent that writes web apps (terraform: enable_app_builder).
+# Unconfigured, no harness is ever its harness and the Apps page offers nothing.
+from agents.harness_command_client import HarnessCommandClient
+from services.app_builder_service import AppBuilderService
+from services.harness_service import HarnessService
+
+_app_builder_harness = HarnessService()
+_app_builder_harness.teams = team_service
+app_builder_service = AppBuilderService(
+    harness=_app_builder_harness,
+    commands=HarnessCommandClient(),
+    artifacts=artifact_service,
+    image_uri=_config.APP_BUILDER_IMAGE_URI,
+    role_arn=_config.APP_BUILDER_ROLE_ARN,
+    name=_config.APP_BUILDER_HARNESS_NAME,
+    subnets=_config.APP_BUILDER_SUBNETS,
+    security_groups=_config.APP_BUILDER_SECURITY_GROUPS,
+)
+harness_output_service.builder = app_builder_service
+streaming_service.app_builder_service = app_builder_service
+
 app_hosting_service = AppHostingService(
     repository=app_repository,
     store=app_site_store,

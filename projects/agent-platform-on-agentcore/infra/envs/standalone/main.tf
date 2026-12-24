@@ -290,6 +290,31 @@ module "harness_role" {
   tool_approval_lambda_arn = module.tool_approval.lambda_arn
 }
 
+# The app builder's image repository and its own narrow role (docs/app-builder.md).
+module "app_builder" {
+  source        = "../../modules/app_builder"
+  count         = var.enable_app_builder ? 1 : 0
+  project       = var.project
+  region        = var.region
+  image_tag     = var.app_builder_image_tag
+  guardrail_arn = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
+}
+
+resource "terraform_data" "app_builder_settings" {
+  count = var.enable_app_builder ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_app_hosting
+      error_message = "enable_app_builder needs enable_app_hosting = true: that is where what it builds is published."
+    }
+    precondition {
+      condition     = (length(var.app_builder_subnet_ids) == 0) == (length(var.app_builder_security_group_ids) == 0)
+      error_message = "Set app_builder_subnet_ids and app_builder_security_group_ids together."
+    }
+  }
+}
+
 module "gateway_policies" {
   source = "../../modules/gateway_policies"
   count  = var.enable_gateway_policy ? 1 : 0
@@ -332,6 +357,7 @@ module "iam" {
   artifacts_table_arn         = module.dynamodb.artifacts_table_arn
   artifacts_bucket_arn        = module.s3_artifacts.bucket_arn
   harness_execution_role_arn  = module.harness_role.role_arn
+  app_builder_role_arn        = var.enable_app_builder ? module.app_builder[0].role_arn : ""
   knowledge_bucket_arn        = module.s3_knowledge.bucket_arn
   knowledge_table_arn         = module.dynamodb.knowledge_table_arn
   kb_service_role_arn         = module.knowledge_roles.kb_service_role_arn
@@ -388,6 +414,14 @@ locals {
     APP_HOSTING_MAX_APPS           = tostring(var.app_hosting_max_apps)
     APP_HOSTING_MAX_APPS_PER_USER  = tostring(var.app_hosting_max_apps_per_user)
     APP_HOSTING_SELF_APPROVAL      = tostring(var.app_hosting_self_approval)
+  } : {}
+
+  app_builder_env = var.enable_app_builder ? {
+    APP_BUILDER_IMAGE_URI       = module.app_builder[0].image_uri
+    APP_BUILDER_ROLE_ARN        = module.app_builder[0].role_arn
+    APP_BUILDER_HARNESS_NAME    = module.app_builder[0].harness_name
+    APP_BUILDER_SUBNETS         = join(",", var.app_builder_subnet_ids)
+    APP_BUILDER_SECURITY_GROUPS = join(",", var.app_builder_security_group_ids)
   } : {}
 }
 
@@ -485,7 +519,7 @@ locals {
     KNOWLEDGE_SOURCE_BUCKETS = join(",", local.knowledge_source_buckets)
     # The stack's own source bucket, which managed S3 knowledge bases write to.
     KNOWLEDGE_PLATFORM_SOURCE_BUCKET = module.s3_knowledge.source_bucket_name
-  }, local.app_hosting_env)
+  }, local.app_hosting_env, local.app_builder_env)
 }
 
 module "ecs" {

@@ -27,6 +27,7 @@ from services.turn_pass_service import PASS_RENEW_SECONDS, PassUnavailable
 from agents.agentcore_client import AgentCoreClient
 from agents.harness_client import HarnessClient
 from agents.base import AgentClient
+from agents.formatters.event_formatter import EventFormatter
 from models.common import StreamRequest, StreamEvent, ThreadStatus as ThreadStatusEnum
 from models.artifact import normalize_kind
 
@@ -673,6 +674,17 @@ class _PassWatch:
 
 # Queued turns being started, so none is garbage-collected half way.
 _background: Set[asyncio.Future] = set()
+
+
+def latest_question(messages: Any) -> str:
+    """The text of the last thing the person asked, on one line."""
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if isinstance(message, dict) and message.get("type") == "human":
+            content = message.get("content")
+            blocks = content if isinstance(content, list) else [content]
+            text = " ".join(b.get("text") or "" if isinstance(b, dict) else str(b or "") for b in blocks)
+            return " ".join(text.split())
+    return ""
 
 
 class _TurnCheckpoint:
@@ -1786,6 +1798,16 @@ class StreamingService:
                     # sweeping as well would register each file twice.
                     sweep_harness_arn = config_dict.get("harness_arn")
 
+                # The app builder works in a project folder that has to be there
+                # before the agent looks. A failure ends the turn (as an `error`
+                # event): see WorkspaceUnavailable.
+                builder = getattr(self, "app_builder_service", None)
+                builds_app = bool(builder and sweep_harness_arn) and await _off_loop(
+                    builder.is_builder, sweep_harness_arn)
+                if builds_app:
+                    yield f"data: {json.dumps(EventFormatter.agent_status('작업 공간을 준비하는 중'))}\n\n"
+                    await _off_loop(builder.prepare, thread_id, sweep_harness_arn)
+
                 # Get raw stream from client (uses stream_values, not thread_messages)
                 t_invoke = time.perf_counter()
                 logger.info(
@@ -2505,6 +2527,11 @@ class StreamingService:
                         collected = []
                     for record in collected:
                         yield f"data: {json.dumps({'event': {'artifact': _artifact_event(record)}}, default=str)}\n\n"
+                # After the build is collected: that is what the person waits for.
+                if builds_app:
+                    await _off_loop(builder.save, thread_id, sweep_harness_arn,
+                                    latest_question(stream_values.get("messages")))
+
                 await _off_loop(self.thread_service.update_thread_status, thread_id, ThreadStatusEnum.IDLE)
                 outcome["finished"] = True
                 if approval_watch is not None:

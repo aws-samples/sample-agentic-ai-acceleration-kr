@@ -269,6 +269,8 @@ class ArtifactService:
         source_path: str,
         source_mtime: int,
         message_id: Optional[str] = None,
+        kind: str = "file",
+        title: str = "",
     ) -> ArtifactVersion:
         """Record a version whose object is already in S3.
 
@@ -280,8 +282,8 @@ class ArtifactService:
             artifact_id=artifact_id,
             version=version,
             thread_id=thread_id,
-            title=filename,
-            kind="file",
+            title=title or filename,
+            kind=kind,
             s3_key=s3_key,
             size_bytes=size_bytes,
             created_at=datetime.utcnow().isoformat(),
