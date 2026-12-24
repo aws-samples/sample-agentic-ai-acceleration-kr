@@ -142,9 +142,12 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
       try {
         const share = await shareArtifact(metadata.artifactId, metadata.version);
         await copyText(share.url);
-        const days = Math.round(share.expires_in / 86400);
+        const minutes = Math.max(1, Math.floor(share.expires_in / 60));
+        // The server shares these as plain text: outside the panel's sandbox
+        // their script would run unrestricted.
+        const asSource = metadata.kind === "html" || metadata.kind === "svg";
         toast.success(
-          `공유 링크를 복사했습니다 (${days}일간 유효)`
+          `공유 링크를 복사했습니다 (${minutes}분간 유효${asSource ? ", 소스로 열림" : ""})`
         );
       } catch (error) {
         toast.error(`공유 링크 생성 실패: ${(error as Error).message}`);
