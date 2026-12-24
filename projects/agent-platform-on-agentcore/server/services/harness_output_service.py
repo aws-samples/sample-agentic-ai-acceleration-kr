@@ -280,19 +280,17 @@ class HarnessOutputService:
             return BUILD_ROOTS, BUILD_EXTENSIONS
         return self.roots, self.extensions
 
-    def _read_build(self, s3_key: str) -> Optional[Tuple[int, str]]:
-        """A built page's real size and what it calls itself, or None to leave it
-        out. The size is S3's: the sandbox's own figure is whatever the agent's
-        container said, and a page is later read whole into this process. Every
-        build is index.html, so the title is what tells two apps apart; it
-        stands before the inlined script, near the top."""
-        where = {"Bucket": self.artifact_service.bucket, "Key": s3_key}
-        size = int(self.artifact_service.s3.head_object(**where)["ContentLength"])
-        if not 0 < size <= MAX_FILE_BYTES:
-            logger.warning("Built page %s not collected: %d bytes", s3_key, size)
-            return None
-        head = self.artifact_service.s3.get_object(**where, Range=f"bytes=0-{TITLE_BYTES - 1}")["Body"].read(TITLE_BYTES)
-        return size, page_meta(head)[0][:200] or "앱"
+    def _page_title(self, s3_key: str) -> str:
+        """What the built page calls itself. Every build is index.html, so the
+        file name would tell two apps apart by nothing. The title stands before
+        the inlined script, near the top."""
+        try:
+            body = self.artifact_service.s3.get_object(
+                Bucket=self.artifact_service.bucket, Key=s3_key, Range=f"bytes=0-{TITLE_BYTES - 1}")["Body"]
+            return page_meta(body.read(TITLE_BYTES))[0][:200] or "앱"
+        except Exception:
+            logger.warning("Could not read the title of %s", s3_key, exc_info=True)
+            return "앱"
 
     def _list(self, thread_id: str, harness_arn: str) -> List[SweptFile]:
         result = self.command_client.run_sync(
@@ -335,10 +333,18 @@ class HarnessOutputService:
         planned: List[PlannedUpload],
         message_id: Optional[str],
     ) -> List[ArtifactVersion]:
+        # A built app is stored as `html`, the kind the panel runs and can
+        # publish as a hosted app; a swept file is only previewed. A page is later
+        # read whole into this process, and its size so far is only what the
+        # agent's container said: over the limit it is left out, and the upload is
+        # signed for exactly the size it was let in with.
+        builds = self._builds_apps(harness_arn)
+        if builds:
+            planned = [item for item in planned if 0 < item.size <= MAX_FILE_BYTES]
         uploads = [
             {
                 "p": base64.b64encode(item.path.encode("utf-8")).decode("ascii"),
-                "url": self.artifact_service.presign_put(item.s3_key),
+                "url": self.artifact_service.presign_put(item.s3_key, **({"size": item.size} if builds else {})),
             }
             for item in planned
         ]
@@ -373,17 +379,11 @@ class HarnessOutputService:
                         entry.get("error") or entry.get("status"),
                     )
 
-        # A built app is stored as `html`, the kind the panel runs and can
-        # publish as a hosted app; a swept file is only previewed.
-        builds = self._builds_apps(harness_arn)
         registered: List[ArtifactVersion] = []
         for item in planned:
             # Only what actually landed: a row for a missing object would show the
             # user a download that 404s.
             if item.path not in delivered:
-                continue
-            build = self._read_build(item.s3_key) if builds else None
-            if builds and build is None:
                 continue
             record = self.artifact_service.register_stored(
                 thread_id,
@@ -391,13 +391,11 @@ class HarnessOutputService:
                 version=item.version,
                 filename=item.filename,
                 s3_key=item.s3_key,
-                # Compared with the next listing, so a build that lied about its
-                # size is simply collected again.
-                size_bytes=build[0] if build else item.size,
+                size_bytes=item.size,
                 source_path=item.path,
                 source_mtime=item.mtime,
                 message_id=message_id,
-                **({"kind": "html", "title": build[1]} if build else {}),
+                **({"kind": "html", "title": self._page_title(item.s3_key)} if builds else {}),
             )
             registered.append(record)
             if self.preview_service and not builds:
