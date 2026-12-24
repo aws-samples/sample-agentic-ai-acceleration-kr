@@ -297,6 +297,8 @@ module "app_builder" {
   project       = var.project
   region        = var.region
   image_tag     = var.app_builder_image_tag
+  model_ids     = concat([var.bedrock_model_id], var.allowed_models)
+  cost_profiles = var.enable_model_cost_aip
   guardrail_arn = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
 }
 

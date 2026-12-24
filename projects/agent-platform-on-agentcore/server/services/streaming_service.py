@@ -1807,6 +1807,9 @@ class StreamingService:
                 if builds_app:
                     yield f"data: {json.dumps(EventFormatter.agent_status('작업 공간을 준비하는 중'))}\n\n"
                     await _off_loop(builder.prepare, thread_id, sweep_harness_arn)
+                    # It has no Memory (see AppBuilderService.MEMORY), so the turn
+                    # carries the conversation: the stored one, not the browser's.
+                    config_dict["history"] = list((thread.values or {}).get("messages") or [])
 
                 # Get raw stream from client (uses stream_values, not thread_messages)
                 t_invoke = time.perf_counter()

@@ -39,16 +39,19 @@ class S3:
         self.code = code
         self.bodies = {}
 
-    def head_object(self, **_):
+    def head_object(self, Bucket, Key):
+        if Key in self.bodies:
+            return {"ContentLength": len(self.bodies[Key])}
         if self.code:
             raise ClientError({"Error": {"Code": self.code}}, "HeadObject")
 
     def generate_presigned_url(self, op, Params, ExpiresIn):
         return f"https://s3.example/{op}/{Params['Key']}"
 
-    def get_object(self, Bucket, Key):
+    def get_object(self, Bucket, Key, Range):
         import io
-        return {"Body": io.BytesIO(self.bodies[Key])}
+        last = int(Range.rsplit("-", 1)[1])
+        return {"Body": io.BytesIO(self.bodies[Key][:last + 1])}
 
 
 class Artifacts:
@@ -206,6 +209,7 @@ def test_the_create_request_is_one_the_api_takes(monkeypatch, network):
     assert sent["environmentArtifact"]["containerConfiguration"]["containerUri"] == IMAGE
     assert set(sent["allowedTools"]) == set(module.ALLOWED_TOOLS)
     assert "tools" not in sent
+    assert sent["memory"] == {"disabled": {}}, "a shared Memory would open everyone's conversations to the shell"
     runtime = sent["environment"]["agentCoreRuntimeEnvironment"]
     assert runtime["filesystemConfigurations"] == [{"sessionStorage": {"mountPath": "/mnt/workspace"}}]
     assert ("networkConfiguration" in runtime) is bool(network)
@@ -219,6 +223,7 @@ def test_an_update_moves_the_existing_one_to_the_current_image():
     assert service.ensure(None) is False
     validate_parameters(control.updates[0], request_shape("UpdateHarness"))
     assert control.updates[0]["environmentArtifact"]["optionalValue"]["containerConfiguration"]["containerUri"] == IMAGE
+    assert control.updates[0]["memory"] == {"optionalValue": {"disabled": {}}}
     assert harness.composed == []
 
 
@@ -254,6 +259,15 @@ def test_a_build_is_collected_as_a_page_that_can_be_published():
     assert (artifacts.registered[0]["kind"], artifacts.registered[0]["title"]) == ("html", "매출 대시보드")
 
 
+def test_a_page_is_judged_by_its_real_size_not_the_reported_one(monkeypatch):
+    monkeypatch.setattr("services.harness_output_service.MAX_FILE_BYTES", 100)
+    artifacts = Artifacts()
+    artifacts.s3.bodies["artifacts/t-1/v1.html"] = b"x" * 101   # the sandbox said 10
+    HarnessOutputService(SweepCommands(), artifacts, sweep_enabled=True, roots=["/home"], extensions=["pdf"],
+                         builder=build()).sweep_sync("t-1", ARN, "m-1")
+    assert artifacts.registered == []
+
+
 def test_every_other_harness_is_collected_as_before():
     artifacts, commands = Artifacts(), SweepCommands()
     HarnessOutputService(commands, artifacts, sweep_enabled=True, roots=["/home"], extensions=["html"],
@@ -273,6 +287,7 @@ class Turn(HarnessClient):
 
     async def execute_stream(self, thread_id, values, config=None, actor_id=None, **_):
         self.ran = True
+        self.sent = self._history(config["history"])
         yield {"event": {"messageStart": {"id": "m-1"}}}
         yield {"event": {"contentBlockDelta": {"delta": {"text": "done"}}}}
         yield {"event": {"messageStop": {"stopReason": "end_turn"}}}
@@ -312,6 +327,7 @@ def test_the_workspace_is_ready_before_the_agent_and_saved_after_it(monkeypatch)
     workspace = Workspace()
     client, _, frames = play(workspace, monkeypatch)
     assert client.ran
+    assert client.sent == [{"role": "user", "content": [{"text": "write me a docx"}]}]
     assert workspace.log == ["prepare", "save:write me a docx"]
     assert "작업 공간을 준비하는 중" in json.loads(frames[1][6:])["event"]["agentStatus"]["label"]
 
@@ -328,3 +344,26 @@ def test_the_commit_message_is_the_question_on_one_line():
     assert latest_question([{"type": "human", "content": [{"type": "text", "text": "표를\n추가해줘"}]},
                             {"type": "ai", "content": "x"}]) == "표를 추가해줘"
     assert latest_question(None) == ""
+
+
+def test_the_history_sent_is_one_the_model_takes():
+    ask = lambda t: {"type": "human", "content": t}
+    say = lambda t, **k: {"type": "ai", "content": t, **k}
+    sent = HarnessClient._history([
+        say("인사"), ask("표 추가"), say("", tool_calls=[{"id": "1"}]), ask("색 변경"), say("바꿨습니다"),
+        ask([{"type": "text", "text": "이제 게시"}, {"type": "attachment", "id": "a"}])])
+    assert [(m["role"], m["content"][0]["text"]) for m in sent] == [
+        ("user", "표 추가\n\n색 변경"), ("assistant", "바꿨습니다"), ("user", "이제 게시")]
+
+
+def test_a_long_history_keeps_its_newest_part(monkeypatch):
+    monkeypatch.setattr("agents.harness_client.HISTORY_MAX_CHARS", 10)
+    sent = HarnessClient._history([{"type": "human", "content": "a" * 8}, {"type": "ai", "content": "b" * 4},
+                                   {"type": "human", "content": "c" * 50}])
+    assert [m["content"][0]["text"] for m in sent] == ["c" * 50], "the question itself always goes"
+
+
+def test_every_other_harness_still_gets_only_the_new_message():
+    values = {"messages": [{"type": "human", "content": "1"}, {"type": "ai", "content": "2"},
+                           {"type": "human", "content": "3"}]}
+    assert HarnessClient._latest_user_message(values) == [{"role": "user", "content": [{"text": "3"}]}]

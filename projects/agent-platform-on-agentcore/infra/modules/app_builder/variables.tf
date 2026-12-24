@@ -16,3 +16,14 @@ variable "guardrail_arn" {
   type        = string
   default     = ""
 }
+
+variable "model_ids" {
+  description = "Models the builder may run on: the deployment's default and the ones a thread may pick."
+  type        = list(string)
+}
+
+variable "cost_profiles" {
+  description = "The server routes agents through application inference profiles (enable_model_cost_aip)."
+  type        = bool
+  default     = false
+}
