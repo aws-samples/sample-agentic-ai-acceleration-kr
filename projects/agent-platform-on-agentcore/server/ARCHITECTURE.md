@@ -339,7 +339,11 @@ MCP 서버의 `resources/read`를 호출하고, 리소스 `_meta.ui`(`csp`, `per
 **요청**:
 ```json
 {
+  "thread_id": "스레드 ID",
+  "tool_call_id": "원래 도구 호출 ID",
+  "message_id": "mcpApp.messageId 값",
   "record_id": "레지스트리 record_id",
+  "record_revision": "mcpApp.recordRevision 값",
   "uri": "ui://app/index.html"
 }
 ```
@@ -360,22 +364,24 @@ MCP 서버의 `resources/read`를 호출하고, 리소스 `_meta.ui`(`csp`, `per
 ```
 
 **과정**:
-1. `record_id`로 레지스트리에서 MCP 서버 엔드포인트 조회 (`server.remotes[].url`)
+1. `record_id`의 현재 승인 리비전에 대한 접근 권한을 확인하고, 호출 때 저장한 `record_revision`과 일치하는지 검사합니다. 리비전이 바뀌면 409를 반환합니다.
 2. 해당 서버에 `resources/read` 호출 (AgentCore 엔드포인트면 SigV4 자동 서명)
 3. MIME이 정확히 `text/html;profile=mcp-app`인지 검증하고 `_meta.ui` 추출
 
 ### `/api/mcp-apps/tools/call` (POST)
 
-iframe 내 앱이 MCP 도구를 호출합니다. 게이트웨이 접두사(`<target>___<tool>`)는 벗겨서
-찾되, `visibility` 판정은 벗긴 뒤의 원본 툴로 합니다. `visibility`에 `"app"`이 없으면
-403, 없는 툴이면 400.
+앱이 새 실행을 요청하면 호스트에서 사용자가 확인합니다. 서버는 스레드 소유권, 저장된 호출의 레코드와 현재 리비전을 확인합니다. 게이트웨이를 거친 원래 호출의 후속 도구는 같은 게이트웨이와 타깃으로 보냅니다. 게이트웨이에 등록된 전체 도구 이름과 명시적 앱 가시성을 검사하며, 사용자 통행증을 발급할 수 없으면 503을 반환합니다. HTML 리소스는 확인한 원본 MCP 서버에서 읽습니다.
 
 **인증**: `current_user` (login 필수)
 
 **요청**:
 ```json
 {
+  "thread_id": "스레드 ID",
+  "tool_call_id": "원래 도구 호출 ID",
+  "message_id": "mcpApp.messageId 값",
   "record_id": "레지스트리 record_id",
+  "record_revision": "mcpApp.recordRevision 값",
   "tool_name": "도구 이름",
   "arguments": { "...도구 인자..." }
 }
@@ -399,7 +405,7 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 여전히 `/tools/call`의 검사를 거칩니다. 게이트웨이 접두사 이름은 벗겨서 찾되 `name`은
 호스트가 부른 이름 그대로 돌려줍니다(앱이 그 이름으로 다시 호출하기 때문).
 
-**요청**: `{ "record_id": "...", "tool_name": "..." }` → **응답**: `{ "success": true, "tool": { "name", "description", "inputSchema", "_meta" } }`
+**요청**: `{ "thread_id": "...", "tool_call_id": "...", "message_id": "...", "record_id": "...", "record_revision": "...", "tool_name": "..." }` → **응답**: `{ "success": true, "tool": { "name", "description", "inputSchema", "_meta" } }`
 
 ### 앱 → 대화·모델 (`ui/message`, `ui/update-model-context`)
 
@@ -417,6 +423,8 @@ View에 넘깁니다. visibility는 보지 않습니다 — 정의를 읽는 것
 런타임(`agent-runtime/main.py`)과 harness 경로(`_app_signal_for`) 모두. 규격의
 "UI preloading": 호스트가 인자가 다 모이기 전에 앱을 띄우고
 `ui/notifications/tool-input-partial`로 인자를 스트리밍할 수 있어야 합니다.
+
+서버는 실행한 MCP 연결의 엔드포인트와 도구 이름을 승인된 레코드 하나에 연결합니다. Harness에서는 호출에 적용한 도구 구성과 스트림의 MCP 서버 이름을 사용합니다. 게이트웨이 호출은 해당 타깃의 MCP 서버 엔드포인트를 확인합니다. 스레드에 호출 ID와 레코드 ID·리비전을 함께 저장합니다. 출처를 확인할 수 없는 과거 호출에서는 앱을 열지 않습니다. 앱에 보내는 결과는 해당 호출 ID로 대화에 저장된 값입니다. 원래 결과가 없거나 외부 저장 안내문만 있으면 화면에 표시하고, 앱이 새 실행을 요청하면 사용자가 확인합니다.
 
 **설계 이유**: MCP Apps 앱 사용자는 일반 사용자이므로, 엔드포인트를 레지스트리
 `record_id`로만 정하는 저권한 엔드포인트를 둡니다. 요청 본문의 서버 설정으로 접속하던

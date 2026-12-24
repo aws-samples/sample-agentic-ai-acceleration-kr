@@ -69,12 +69,13 @@ def pin(table, thread_id, record_id, agent_name):
         table.update_item(
             Key={"thread_id": thread_id},
             UpdateExpression=(
-                "SET agent_record_id = :record, agent_name = :name"
+                "SET agent_record_id = :record, agent_name = :name ADD revision :one"
             ),
             ConditionExpression=(
                 "attribute_exists(thread_id) AND (attribute_not_exists(agent_record_id) OR agent_record_id = :empty)"
             ),
             ExpressionAttributeValues={
+                ":one": 1,
                 ":record": record_id,
                 ":name": agent_name,
                 ":empty": "",

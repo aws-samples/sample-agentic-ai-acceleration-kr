@@ -1,7 +1,7 @@
 /** Session transitions across asynchronous refresh and HTTP responses (run with tsx). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearTokens, loadTokens, refreshSession, saveTokens } from "./auth";
+import { clearTokens, loadTokens, refreshSession, saveTokens, userFromIdToken } from "./auth";
 import { authedFetch } from "./http";
 import { refreshTokens } from "./oidc";
 
@@ -75,4 +75,11 @@ test("a removed OIDC provider never falls back to another provider", async () =>
   await assert.rejects(refreshTokens("test-refresh", "removed"));
   assert.equal(requests.length, 1);
   assert.ok(requests[0].includes("/api/auth/config"));
+});
+
+
+test("display ownership uses the server's issuer-qualified ID", () => {
+  const idToken = (iss: string) => "." + Buffer.from(JSON.stringify({ iss, sub: "test-한글#1" })).toString("base64url") + ".";
+  assert.equal(userFromIdToken(idToken("https://issuer/"))?.sub, "p1-afdb8582b4197b78f172c446508513f1319f9dfc9cda055ba8c74c488892ccd5");
+  assert.notEqual(userFromIdToken(idToken("https://other"))?.sub, userFromIdToken(idToken("https://issuer"))?.sub);
 });

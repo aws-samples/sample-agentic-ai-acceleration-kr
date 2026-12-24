@@ -13,6 +13,7 @@ docs/superpowers/
 # includes tfvars values (passwords among them).
 installer/.venv/
 installer/.logs/
+.installer-write-*
 
 # Python build artifacts. Without this a stray .pyc gets committed.
 __pycache__/

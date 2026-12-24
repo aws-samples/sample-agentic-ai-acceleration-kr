@@ -1214,7 +1214,7 @@ class HarnessService:
         self._target_cache[gateway_arn] = (time.monotonic(), names)
         return names
 
-    def gateway_target_endpoints(self, gateway_arn: str) -> Dict[str, str]:
+    def gateway_target_endpoints(self, gateway_arn: str, *, only_target: Optional[str] = None) -> Dict[str, str]:
         """Target name -> the MCP server URL that target proxies, for one gateway.
 
         Only `mcpServer` targets have an endpoint; Lambda, connector and OpenAPI
@@ -1225,7 +1225,8 @@ class HarnessService:
 
         One GetGatewayTarget per target, so cached like the names.
         """
-        cached = self._endpoint_cache.get(gateway_arn)
+        # A call binding verifies its particular target against current control-plane data.
+        cached = None if only_target else self._endpoint_cache.get(gateway_arn)
         if cached is not None and (
             time.monotonic() - cached[0] < self._target_cache_seconds
         ):
@@ -1242,7 +1243,7 @@ class HarnessService:
             for target in resp.get("items", []):
                 name = target.get("name")
                 target_id = target.get("targetId")
-                if not name or not target_id:
+                if not name or not target_id or (only_target and only_target != name):
                     continue
                 detail = self.control.get_gateway_target(
                     gatewayIdentifier=gateway_id, targetId=target_id
@@ -1253,11 +1254,14 @@ class HarnessService:
                 ).get("endpoint")
                 if isinstance(endpoint, str) and endpoint:
                     endpoints[name] = endpoint
+                if only_target:
+                    return endpoints
             token = resp.get("nextToken")
             if not token:
                 break
 
-        self._endpoint_cache[gateway_arn] = (time.monotonic(), endpoints)
+        if not only_target:
+            self._endpoint_cache[gateway_arn] = (time.monotonic(), endpoints)
         return endpoints
 
     def team_tag_of(self, harness_arn: str) -> Optional[str]:

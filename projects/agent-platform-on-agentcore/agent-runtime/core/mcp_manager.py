@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 import time
 from auth import access_token
 from typing import Optional, Tuple, Any
@@ -139,16 +140,23 @@ class MCPServerManager:
                     return None, None
                 self.logger.warning(f"Loading MCP tools failed (attempt {attempt}/{attempts}), retrying: {e}")
                 time.sleep(attempt)
-        if not tools or not mcp_client:
+        if mcp_client is None:
             return None, None
-        before = len(tools)
-        tools = filter_model_visible(tools)
-        if len(tools) != before:
-            self.logger.info(f"Excluded {before - len(tools)} app-only tools")
-        tools = drop_artifact_tools(tools)
-        self._log_available_tools(tools)
-        return tools, mcp_client
-    
+        try:
+            tools = tools or []
+            visible = filter_model_visible(tools)
+            if len(visible) != len(tools):
+                self.logger.info("Excluded %d app-only tools", len(tools) - len(visible))
+            visible = drop_artifact_tools(visible)
+            self._log_available_tools(visible)
+            if visible:
+                return visible, mcp_client
+        except BaseException:
+            mcp_client.__exit__(*sys.exc_info())
+            raise
+        mcp_client.__exit__(None, None, None)
+        return None, None
+
     def _log_available_tools(self, tools: list):
         """Log information about available tools"""
         if not tools:

@@ -69,7 +69,7 @@ class _CapturingTable:
     def __init__(self):
         self.item = None
 
-    def put_item(self, Item, ConditionExpression):  # noqa: N803 — boto3's parameter name
+    def put_item(self, Item, ConditionExpression, **kwargs):  # noqa: N803 — boto3's parameter name
         self.item = Item
 
 

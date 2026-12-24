@@ -18,7 +18,7 @@ import core.auth as auth  # noqa: E402
 import routes.threads as thread_routes  # noqa: E402
 from models.thread import Thread  # noqa: E402
 from services.run_broker import RunAlreadyActive, RunBroker  # noqa: E402
-from services.run_leases import FORWARDED_HEADER, RunLeases  # noqa: E402
+from services.run_leases import FORWARDED_HEADER, RunLeases, RunLeaseUnavailable  # noqa: E402
 
 ALICE = auth.AuthUser(sub="user-1", username="alice", groups=[])
 
@@ -47,7 +47,7 @@ class FakeRunRepository:
 
     def renew(self, thread_id, run_id, now_ms, lease_ms):
         row = self.rows.get(thread_id)
-        if row is None or row["run_id"] != run_id:
+        if row is None or row["run_id"] != run_id or row["lease_until"] < now_ms:
             return None
         row["lease_until"] = now_ms + lease_ms
         return dict(row)
@@ -191,7 +191,7 @@ def test_only_the_runs_owner_can_flag_it():
     assert "cancel_requested" not in repo.rows["t-1"]
 
 
-def test_a_lease_store_outage_lets_the_turn_run():
+def test_a_lease_store_outage_refuses_the_turn_and_frees_the_reservation():
     class Down(FakeRunRepository):
         def acquire(self, *args):
             raise RuntimeError("DynamoDB unavailable")
@@ -199,12 +199,57 @@ def test_a_lease_store_outage_lets_the_turn_run():
     broker = RunBroker(leases=RunLeases(Down(), 8000, address=lambda p: "10.0.0.1:8000"))
 
     async def scenario():
-        run = await broker.claim("t-1")
-        with pytest.raises(RunAlreadyActive):
-            await broker.claim("t-1")  # still refused on this task
-        return run.lease_held
+        with pytest.raises(RunLeaseUnavailable):
+            await broker.claim("t-1")
+        assert broker.get("t-1") is None
 
-    assert asyncio.run(scenario()) is False
+    asyncio.run(scenario())
+
+
+def test_takeover_cancels_the_generator_and_revokes_worker_context():
+    from services.run_leases import current_fence
+
+    repo, clock, a, b = two_tasks()
+    activated = asyncio.Event()
+    cleanup = []
+
+    async def work():
+        try:
+            activated.set()
+            yield "hello"
+            await asyncio.sleep(3600)
+        finally:
+            with pytest.raises(RunLeaseUnavailable):
+                current_fence.get().check("t")
+            cleanup.append(True)
+
+    async def scenario():
+        first = await a.claim("t")
+        a.launch(first, work())
+        await activated.wait()
+        clock.now += 61
+        second = await b.claim("t")
+        await a.renew_leases()
+        await first.task
+        await asyncio.sleep(0.01)
+        assert a.get("t") is None
+        assert repo.rows["t"]["run_id"] == second.run_id
+        assert cleanup == [True]
+
+    asyncio.run(scenario())
+
+
+def test_expired_setup_never_launches_even_when_renewal_is_stalled():
+    broker = RunBroker(leases=RunLeases(FakeRunRepository(), 8000, lease_seconds=0.05,
+                                         address=lambda p: f"127.0.0.1:{p}"))
+    async def scenario():
+        reservation = await broker.claim("t")
+        await asyncio.sleep(0.08)
+        with pytest.raises(RunLeaseUnavailable):
+            broker.launch(reservation, hang())
+        assert reservation.done and broker.get("t") is None
+
+    asyncio.run(scenario())
 
 
 # --- routes: what a task does with a request for another task's run -----------
@@ -304,3 +349,58 @@ def test_an_unreachable_holder_gets_the_stop_on_its_lease(routes_on_b, monkeypat
     out = thread_routes.cancel_thread_run("t-1", FakeRequest("/threads/t-1/runs/cancel"), ALICE)
     assert out == {"cancelled": True}
     assert b.leases.repository.rows["t-1"]["cancel_requested"] is True
+
+
+def test_lease_outage_is_retryable_at_both_stream_entry_points(monkeypatch):
+    from models.common import StreamRequest
+
+    class Down:
+        async def stream_thread_execution(self, *args, **kwargs):
+            raise RunLeaseUnavailable("Try again")
+
+    monkeypatch.setattr(thread_routes, "streaming_service", Down())
+    for route in (thread_routes.stream_thread_run, thread_routes.stream_thread_direct):
+        with pytest.raises(thread_routes.HTTPException) as failure:
+            asyncio.run(route("t", StreamRequest(values={}), ALICE))
+        assert failure.value.status_code == 503 and failure.value.headers["Retry-After"]
+
+
+def test_heartbeat_retries_a_concurrent_fenced_commit():
+    from botocore.exceptions import ClientError
+
+    repo = FakeRunRepository()
+    leases = RunLeases(repo, 8000, address=lambda _: "here")
+    assert leases.acquire("thread", "run", "alice")
+    renew = repo.renew
+    attempts = []
+
+    def conflict_once(*args):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise ClientError({"Error": {"Code": "TransactionConflictException"}}, "UpdateItem")
+        return renew(*args)
+
+    repo.renew = conflict_once
+    assert leases.renew("thread", "run")["run_id"] == "run"
+    assert len(attempts) == 2
+
+
+def test_retried_claim_recognizes_its_own_committed_lease():
+    from repositories.run_repository import RunRepository
+    from botocore.exceptions import ClientError
+
+    class Table:
+        row = None
+
+        def put_item(self, Item, **kwargs):
+            if self.row is None:
+                self.row = Item
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+
+        def get_item(self, Key, ConsistentRead):
+            return {"Item": self.row}
+
+    repo = RunRepository.__new__(RunRepository)
+    repo.table = Table()
+    assert repo.acquire("t", "first", "holder", "user", 1_000, 60_000)
+    assert not repo.acquire("t", "second", "other", "user", 1_000, 60_000)

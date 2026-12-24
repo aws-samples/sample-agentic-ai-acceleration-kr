@@ -36,6 +36,7 @@ from services.app_hosting_service import (
     AppHostingService,
     AppInvalid,
     AppNotFound,
+    RevocationPending,
 )
 from services.app_site_store import NONCE_COOKIE, HostingNotConfigured
 from services.artifact_service import ArtifactNotFound, ArtifactsNotConfigured
@@ -63,6 +64,8 @@ def _fail(exc: Exception) -> None:
         raise HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, AppBusy):
         raise HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, RevocationPending):
+        raise HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, AppInvalid):
         raise HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, (ArtifactNotFound, ArtifactsNotConfigured, ThreadNotFound)):

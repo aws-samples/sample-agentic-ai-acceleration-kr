@@ -38,8 +38,9 @@ interface AuthContextValue {
   /** Cognito password login. */
   login: (
     username: string,
-    password: string
-  ) => Promise<{ ok: boolean; error?: string }>;
+    password: string,
+    session?: string
+  ) => Promise<{ ok: boolean; error?: string; challenge?: { username: string; session: string } }>;
   /** Start an OIDC (Entra ID) login: redirects the browser to the provider. */
   loginWithProvider: (providerId: string, returnTo?: string) => Promise<void>;
   /** Adopt tokens from /auth/callback and resolve the profile from the server. */
@@ -166,9 +167,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (username: string, password: string) => {
+    async (username: string, password: string, session?: string) => {
       try {
-        const res = await client.login({ username, password });
+        const res = await client.login({ username, password, session });
+        if (res.new_password_required) return { ok: false, challenge: res.new_password_required };
         if (!res.success || !res.id_token || !res.access_token) {
           return { ok: false, error: res.error || "로그인에 실패했습니다." };
         }

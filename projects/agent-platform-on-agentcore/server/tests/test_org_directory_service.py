@@ -9,6 +9,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.org_directory_service import NotCognitoUser, OrgDirectoryService  # noqa: E402
 
+from core import config
+from core.identity import cognito_issuer, principal_id
+
+
+def pool_key(subject):
+    return principal_id(cognito_issuer(config.COGNITO_REGION, "pool-1"), subject)
+
+
 
 def err(code):
     return ClientError({"Error": {"Code": code, "Message": code}}, "op")
@@ -126,12 +134,12 @@ def service(cognito=None, users=None, now=None):
 def test_list_users_merges_pool_groups_and_entra_snapshot():
     svc, _ = service(users=Users(ENTRA))
     users = {u.sub: u for u in svc.list_users()}
-    assert users["sub-a"].role == "admin" and users["sub-a"].teams == []
-    assert users["sub-b"].teams == ["finance", "hr"] and users["sub-b"].status == "FORCE_CHANGE_PASSWORD"
-    assert users["sub-c"].enabled is False
+    assert users[pool_key("sub-a")].role == "admin" and users[pool_key("sub-a")].teams == []
+    assert users[pool_key("sub-b")].teams == ["finance", "hr"] and users[pool_key("sub-b")].status == "FORCE_CHANGE_PASSWORD"
+    assert users[pool_key("sub-c")].enabled is False
     assert users["e-1"].provider == "entra" and users["e-1"].teams == ["hr"] and users["e-1"].name == "Dan"
     assert users["e-1"].last_login.startswith("2026-10-09")
-    assert all(u.provider == "cognito" for s, u in users.items() if s.startswith("sub-"))
+    assert all(u.provider == "cognito" for s, u in users.items() if s.startswith("p1-"))
 
 
 def test_pool_is_read_once_per_cache_window_and_refresh_forces():
@@ -152,7 +160,7 @@ def test_team_groups_and_live_members():
     svc, _ = service(cognito)
     assert svc.team_groups() == ["finance", "hr", "ops"]
     members = svc.group_members("hr")
-    assert [m.sub for m in members] == ["sub-b", "sub-c"]
+    assert [m.sub for m in members] == [pool_key("sub-b"), pool_key("sub-c")]
     assert ("list_users_in_group", "team:hr") in cognito.calls
 
 
@@ -170,7 +178,7 @@ def test_team_sizes_follow_a_write_at_once():
     cognito = Cognito(POOL, GROUPS)
     svc, _ = service(cognito)
     assert svc.team_sizes()["hr"] == 2
-    svc.add_to_team(svc.get_user("sub-a"), "hr")
+    svc.add_to_team(svc.get_user(pool_key("sub-a")), "hr")
     assert svc.team_sizes()["hr"] == 3
 
 
@@ -203,7 +211,7 @@ def test_invite_duplicate_is_value_error():
 def test_set_teams_adds_and_removes_only_the_difference():
     cognito = Cognito(POOL, GROUPS)
     svc, _ = service(cognito)
-    bob = svc.get_user("sub-b")
+    bob = svc.get_user(pool_key("sub-b"))
     svc.set_teams(bob, ["hr", "ops"])
     assert ("remove", "sub-b", "team:finance") in cognito.calls
     assert ("add", "sub-b", "team:ops") in cognito.calls
@@ -213,17 +221,17 @@ def test_set_teams_adds_and_removes_only_the_difference():
 def test_role_enabled_reset_delete_go_to_cognito_and_invalidate_cache():
     cognito = Cognito(POOL, GROUPS)
     svc, _ = service(cognito)
-    bob = svc.get_user("sub-b")
+    bob = svc.get_user(pool_key("sub-b"))
     svc.set_role(bob, "admin")
     assert ("add", "sub-b", "admin") in cognito.calls
     svc.set_role(bob, "user")
     assert ("remove", "sub-b", "admin") in cognito.calls
     svc.set_enabled(bob, False)
-    assert svc.get_user("sub-b").enabled is False  # re-read, not stale
+    assert svc.get_user(pool_key("sub-b")).enabled is False  # re-read, not stale
     svc.reset_password(bob)
     assert ("reset", "sub-b") in cognito.calls
     svc.delete(bob)
-    assert svc.get_user("sub-b") is None
+    assert svc.get_user(pool_key("sub-b")) is None
 
 
 def test_entra_user_writes_are_refused_before_any_call():
@@ -285,13 +293,13 @@ def test_invite_group_add_failure_invalidates_cache_and_reports():
 def test_add_and_remove_team_use_fresh_teams_not_a_stale_object():
     cognito = Cognito(POOL, GROUPS)
     svc, _ = service(cognito)
-    stale = svc.get_user("sub-a")  # teams == []
+    stale = svc.get_user(pool_key("sub-a"))  # teams == []
     svc.add_to_team(stale, "hr")
     svc.add_to_team(stale, "ops")  # stale.teams is still []; must not drop hr
     assert not any(c[0] == "remove" for c in cognito.calls if isinstance(c, tuple))
-    assert svc.get_user("sub-a").teams == ["hr", "ops"]
+    assert svc.get_user(pool_key("sub-a")).teams == ["hr", "ops"]
     svc.remove_from_team(stale, "hr")
-    assert svc.get_user("sub-a").teams == ["ops"]
+    assert svc.get_user(pool_key("sub-a")).teams == ["ops"]
 
 
 def test_member_subs_sees_members_the_snapshot_does_not():
@@ -305,7 +313,7 @@ def test_member_subs_sees_members_the_snapshot_does_not():
     pool = {**POOL, "sub-new": {"email": "new@example.com"}}  # made in the console after the snapshot
     svc, _ = service(Failing(pool, groups))
     assert svc.group_members("hr") == []  # decorated view: nobody known
-    assert svc.member_subs("hr") == ["sub-b", "sub-new"]
+    assert svc.member_subs("hr") == [pool_key("sub-b"), pool_key("sub-new")]
 
 
 def test_member_subs_raises_when_cognito_does():
@@ -341,13 +349,13 @@ def test_membership_writes_do_not_trust_a_stale_snapshot():
     svc, _ = service(cognito)
     svc.list_users()  # snapshot: sub-a is in no team
     cognito.groups["team:ops"].add("sub-a")  # another task (or the console) adds her
-    svc.remove_from_team(svc.get_user("sub-a"), "ops")
+    svc.remove_from_team(svc.get_user(pool_key("sub-a")), "ops")
     assert ("remove", "sub-a", "team:ops") in cognito.calls
     assert "sub-a" not in cognito.groups["team:ops"]
 
     cognito.groups["team:finance"].add("sub-a")  # again behind the snapshot's back
     svc.list_users()
-    svc.set_teams(svc.get_user("sub-a"), [])
+    svc.set_teams(svc.get_user(pool_key("sub-a")), [])
     assert "sub-a" not in cognito.groups["team:finance"]
 
 
@@ -355,7 +363,31 @@ def test_membership_write_on_a_deleted_user_is_user_gone():
     from services.org_directory_service import UserGone
     cognito = Cognito(POOL, GROUPS)
     svc, _ = service(cognito)
-    bob = svc.get_user("sub-b")
+    bob = svc.get_user(pool_key("sub-b"))
     del cognito.users["sub-b"]
     with pytest.raises(UserGone):
         svc.set_teams(bob, ["hr"])
+
+
+def test_partial_team_change_revokes_and_retry_diffs_the_pool_again():
+    from unittest.mock import Mock
+
+    cognito = Cognito(POOL, GROUPS)
+    svc, _ = service(cognito)
+    svc._revocations = Mock()
+    cognito.admin_user_global_sign_out = Mock()
+    bob = svc.get_user(pool_key("sub-b"))
+    notify = Mock()
+    add = cognito.admin_add_user_to_group
+    cognito.admin_add_user_to_group = Mock(side_effect=err("InternalErrorException"))
+    with pytest.raises(ClientError):
+        svc.set_teams(bob, ["hr", "ops"], on_change=notify)
+    notify.assert_called_once_with(["finance", "hr"], ["hr"])
+    svc._revocations.revoke.assert_called_once_with(bob.sub)
+    cognito.admin_user_global_sign_out.assert_called_once_with(UserPoolId="pool-1", Username="sub-b")
+    assert svc.get_user(bob.sub).teams == ["hr"]
+
+    cognito.admin_add_user_to_group = add
+    svc.set_teams(bob, ["hr", "ops"])
+    assert svc.get_user(bob.sub).teams == ["hr", "ops"]
+    assert cognito.calls.count(("remove", "sub-b", "team:finance")) == 1

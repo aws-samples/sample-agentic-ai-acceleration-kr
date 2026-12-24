@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import json
 import logging
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -11,14 +12,25 @@ from utils.logger import LoggerSetup
 config = Config.from_env()
 LoggerSetup.setup_logging()
 logger = logging.getLogger(__name__)
-app = BedrockAgentCoreApp()
+
 
 # Initialize managers
 mcp_manager = MCPServerManager(config)
 agent_manager = AgentManager(config, mcp_manager)
 
 
-def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None):
+@asynccontextmanager
+async def _lifespan(_app):
+    try:
+        yield
+    finally:
+        agent_manager.close()
+
+
+app = BedrockAgentCoreApp(lifespan=_lifespan)
+
+
+def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None, source_endpoint=None):
     """_meta.ui.resourceUri를 가진 툴 호출이면 앱 마운트 신호를 만든다.
 
     HTML은 더 이상 스트림에 실리지 않는다. 웹 호스트가 ui:// 리소스를 직접 가져가고,
@@ -47,6 +59,7 @@ def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None
                     "toolName": tool_name,
                     "resourceUri": resource_uri,
                     "messageId": message_id,
+                    "sourceEndpoint": source_endpoint,
                 }
             }
         }
@@ -143,7 +156,12 @@ async def strands_agent_bedrock_streaming(payload, context):
         yield {"error": "Failed to initialize agent. Please check the configuration and logs."}
         return
 
-    runner = agent_manager.get_runner()
+    with agent_manager.borrow_runner() as runner:
+        async for event in _stream_runner(runner, user_message):
+            yield event
+
+
+async def _stream_runner(runner, user_message):
     if not runner:
         yield {"error": "Agent is not available"}
         return
@@ -188,9 +206,11 @@ async def strands_agent_bedrock_streaming(payload, context):
                     # streaming and feed them as `ui/notifications/tool-input-partial`
                     # (spec: "UI preloading"). Only the name and id are needed here,
                     # and both are in the start event.
+                    tool = tool_lookup.get(tool_name)
+                    source = getattr(runner, "source_for_tool", lambda _: None)(tool)
                     app_event = _mcp_app_event(
                         tool_name, "", tool_use_id, current_message_id,
-                        tool_obj=tool_lookup.get(tool_name),
+                        tool_obj=tool, source_endpoint=source,
                     )
                     if app_event:
                         yield app_event

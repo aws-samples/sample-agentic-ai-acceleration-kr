@@ -270,7 +270,8 @@ TOOL_APPROVAL_LAMBDA_ARN = os.getenv("TOOL_APPROVAL_LAMBDA_ARN", "").strip()
 # every gateway checks each tool call against it (infra/modules/identity_gate).
 # off = no passes are written. log_only = written, the gate only records what
 # it would refuse. enforce = a turn does not start without its pass.
-IDENTITY_GATE_MODE = (os.getenv("IDENTITY_GATE_MODE", "off").strip().lower() or "off")
+# An explicitly unauthenticated local server can run without the gateway.
+IDENTITY_GATE_MODE = (os.getenv("IDENTITY_GATE_MODE") or ("enforce" if AUTH_ENFORCED else "off")).strip().lower()
 TURN_PASS_TABLE = os.getenv("TURN_PASS_TABLE", "").strip()
 # The roles a tool call must arrive under: the runtime's for a runtime agent,
 # this server's task role for a call the server makes itself (an MCP app

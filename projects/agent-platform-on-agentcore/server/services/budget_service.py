@@ -84,11 +84,15 @@ class BudgetExceeded(Exception):
     """The turn would start past a daily limit. `str()` is what the person reads."""
 
     def __init__(self, scope: str, limit_usd: float, spent_micros: int, zone_name: str,
-                 team: Optional[str] = None, team_label: str = ""):
+                 team: Optional[str] = None, team_label: str = "", *, legacy: bool = False):
         self.scope = scope
         self.limit_usd = limit_usd
         self.spent_micros = spent_micros
         self.team = team
+        if legacy:
+            # Legacy totals might include another issuer's account.
+            super().__init__("이전 계정의 오늘 사용 한도에 도달했습니다. 관리자에게 문의하세요.")
+            return
         head = (
             f"팀 {team_label or team}의 오늘 한도(${limit_usd:.2f})를 넘었습니다."
             if scope == "team"
@@ -181,21 +185,30 @@ class BudgetService:
         return self._spent("TEAMS", "G", team)
 
     # ── the gate ───────────────────────────────────────────────────────────
-    def check_user(self, sub: str) -> None:
-        """Raise BudgetExceeded when this person is at or over their limit today."""
+    def check_user(self, sub: str, legacy_sub: str = "") -> None:
+        """Keep the existing cap effective while verified legacy rows are being migrated."""
         if not self.configured or not sub:
             return
         try:
             limit = self.user_limit(sub)["effective_usd"]
-            if limit is None:
-                return
-            spent = self.user_spent_today(sub)
+            spent = self.user_spent_today(sub) if limit is not None else None
+            if spent is not None and decide(spent, limit, 0, None):
+                raise BudgetExceeded("user", limit, spent, self._zone_name)
+
+            if legacy_sub and legacy_sub != sub:
+                previous = self._override(self._settings.get_item(BUDGET_PK, f"{USER_SK_PREFIX}{legacy_sub}"))
+                if previous and previous["mode"] == "custom":
+                    limit = min(limit, previous["usd"]) if limit is not None else previous["usd"]
+                if limit is not None:
+                    spent = spent if spent is not None else self.user_spent_today(sub)
+                    total = spent + self.user_spent_today(legacy_sub)
+                    if decide(total, limit, 0, None):
+                        raise BudgetExceeded("user", limit, total, self._zone_name, legacy=True)
+        except BudgetExceeded:
+            logger.info("Turn refused: user %s reached a daily budget", sub)
+            raise
         except Exception:
             logger.warning("Budget check skipped: could not read the limit or today's spend of user %s", sub, exc_info=True)
-            return
-        if decide(spent, limit, 0, None):
-            logger.info("Turn refused: user %s is at $%.4f of a $%.2f daily limit", sub, spent / 1_000_000, limit)
-            raise BudgetExceeded("user", limit, spent, self._zone_name)
 
     def check_team(self, team: Optional[str]) -> None:
         """Raise BudgetExceeded when the turn's team is at or over its limit today."""

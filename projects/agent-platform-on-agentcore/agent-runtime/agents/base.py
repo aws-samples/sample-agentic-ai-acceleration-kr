@@ -72,8 +72,20 @@ class AgentRunner(Protocol):
 class SingleAgentRunner:
     """Wraps a Strands ``Agent`` and forwards its native events unchanged."""
 
-    def __init__(self, agent: Agent):
+    def __init__(self, agent: Agent, mcp_client=None, mcp_endpoint=None):
         self.agent = agent
+        self._mcp_client = mcp_client
+        self._mcp_endpoint = mcp_endpoint
+
+    def source_for_tool(self, tool) -> Optional[str]:
+        if self._mcp_client is not None and getattr(tool, "mcp_client", None) is self._mcp_client:
+            return self._mcp_endpoint
+        return None
+
+    def close(self) -> None:
+        client, self._mcp_client = self._mcp_client, None
+        if client is not None:
+            client.__exit__(None, None, None)
 
     def get_agent(self) -> Agent:
         """Return the underlying Strands Agent for tool introspection."""

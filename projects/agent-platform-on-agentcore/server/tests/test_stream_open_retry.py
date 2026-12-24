@@ -61,3 +61,29 @@ def test_it_gives_up_after_the_attempts():
     with pytest.raises(ClientError):
         asyncio.run(ac.open_stream_with_retry(invoke))
     assert len(calls) == ac._OPEN_ATTEMPTS
+
+
+def test_cancelling_an_open_closes_the_late_response():
+    import threading
+
+    begun, headers, closed = threading.Event(), threading.Event(), threading.Event()
+
+    class Body:
+        def close(self):
+            closed.set()
+
+    def invoke():
+        begun.set()
+        assert headers.wait(2)
+        return {"response": Body()}
+
+    async def scenario():
+        opening = asyncio.create_task(ac.open_stream_with_retry(invoke))
+        assert await asyncio.to_thread(begun.wait, 2)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        headers.set()
+        assert await asyncio.to_thread(closed.wait, 2)
+
+    asyncio.run(scenario())

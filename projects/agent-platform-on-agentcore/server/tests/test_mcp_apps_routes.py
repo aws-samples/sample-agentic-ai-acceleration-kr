@@ -6,6 +6,7 @@ require_admin이다. 앱 발신 호출은 일반 채팅 사용자가 발생시�
 레지스트리에서만 해석한다 — 이 파일이 지키는 불변식이다.
 """
 import os
+from types import SimpleNamespace
 import sys
 
 import pytest
@@ -21,6 +22,12 @@ from mcp_core.ui_meta import APP_MIME_TYPE  # noqa: E402
 USER = auth.AuthUser(sub="u-plain", username="bob", groups=["user"])
 
 
+DETAIL = SimpleNamespace(status="APPROVED", version="1", name="apps", descriptor_content={"server": {"url": "https://mcp.example"}})
+REVISION = mcp_apps_routes.app_record_revision(DETAIL)
+CALL = {"thread_id": "t", "message_id": "msg", "tool_call_id": "tool"}
+REF = {**CALL, "record_revision": REVISION, "record_id": "r1"}
+
+
 class StubRelay:
     """서버 측 릴레이 스텁. 호출 인자를 기록한다."""
 
@@ -33,8 +40,11 @@ class StubRelay:
         self.authorized = getattr(self, "authorized", []) + [(record_id, caller.sub)]
         if record_id == "other-team":
             raise PermissionError("이 MCP 서버를 쓸 수 없습니다.")
+        if record_id == "missing":
+            raise ValueError("Unknown record")
+        return DETAIL
 
-    def resolve_endpoint(self, record_id):
+    def resolve_endpoint(self, record_id, detail=None):
         if record_id == "missing":
             raise ValueError(f"MCP record '{record_id}' has no endpoint URL")
         return f"https://mcp.example/{record_id}/mcp"
@@ -67,7 +77,7 @@ class StubRelay:
             "_meta": self.tool_meta,
         }
 
-    def call_app_tool_checked(self, record_id, tool_name, arguments, user=None, *, detail=None):
+    def call_app_tool_checked(self, record_id, tool_name, arguments, user=None, *, detail=None, require_pass=False):
         """검사와 호출이 한 세션에서 일어나는 실제 경로를 흉내 낸다.
 
         visibility 판정을 스텁에서 흉내 내지 않고 실제 is_app_callable을 쓴다 —
@@ -86,6 +96,13 @@ def client(monkeypatch):
     relay = StubRelay()
     monkeypatch.setattr(mcp_apps_routes, "_relay", lambda: relay)
 
+    import core.dependencies as deps
+    entries = [{
+        "toolCallId": call, "messageId": "msg", "recordId": rid, "recordRevision": REVISION,
+        "executionRecordId": rid, "executionRevision": REVISION, "serverToolName": "get_status", "toolName": "get_status",
+    } for rid, call in (("r1", "tool"), ("other-team", "other-tool"), ("missing", "missing-tool"))]
+    monkeypatch.setattr(deps, "thread_service", SimpleNamespace(
+        require_owned=lambda thread_id, sub, is_admin: SimpleNamespace(values={"mcpApps": entries})))
     app = FastAPI()
     app.include_router(mcp_apps_routes.router)
     app.dependency_overrides[auth.current_user] = lambda: USER
@@ -97,7 +114,7 @@ def client(monkeypatch):
 
 def test_read_resource_returns_html_and_ui_meta(client):
     resp = client.post("/api/mcp-apps/resources/read",
-                       json={"record_id": "r1", "uri": "ui://x/view"})
+                       json={**REF, "uri": "ui://x/view"})
 
     assert resp.status_code == 200
     body = resp.json()
@@ -111,7 +128,7 @@ def test_read_resource_returns_html_and_ui_meta(client):
 def test_read_resource_rejects_non_ui_scheme(client):
     """호스트가 임의 URL을 가져오게 만들 수 없어야 한다."""
     resp = client.post("/api/mcp-apps/resources/read",
-                       json={"record_id": "r1", "uri": "https://evil.example/x"})
+                       json={**REF, "uri": "https://evil.example/x"})
 
     assert resp.status_code == 400
     assert client.relay.read_calls == []
@@ -119,13 +136,13 @@ def test_read_resource_rejects_non_ui_scheme(client):
 
 def test_read_resource_unknown_record_is_400(client):
     resp = client.post("/api/mcp-apps/resources/read",
-                       json={"record_id": "missing", "uri": "ui://x/view"})
+                       json={**REF, "tool_call_id": "missing-tool", "record_id": "missing", "uri": "ui://x/view"})
     assert resp.status_code == 400
 
 
 def test_tool_call_relays_when_app_visible(client):
     resp = client.post("/api/mcp-apps/tools/call",
-                       json={"record_id": "r1", "tool_name": "refresh",
+                       json={**REF, "tool_name": "refresh",
                              "arguments": {"a": 1}})
 
     assert resp.status_code == 200
@@ -138,7 +155,7 @@ def test_tool_call_rejected_for_model_only_tool(client):
     client.relay.tool_meta = {"ui": {"visibility": ["model"]}}
 
     resp = client.post("/api/mcp-apps/tools/call",
-                       json={"record_id": "r1", "tool_name": "secret",
+                       json={**REF, "tool_name": "secret",
                              "arguments": {}})
 
     assert resp.status_code == 403
@@ -150,7 +167,7 @@ def test_tool_call_allowed_when_visibility_absent(client):
     client.relay.tool_meta = None
 
     resp = client.post("/api/mcp-apps/tools/call",
-                       json={"record_id": "r1", "tool_name": "legacy",
+                       json={**REF, "tool_name": "legacy",
                              "arguments": {}})
 
     assert resp.status_code == 200
@@ -169,7 +186,7 @@ def test_routes_never_accept_server_config(client):
 
     resp = client.post(
         "/api/mcp-apps/tools/call",
-        json={"record_id": "r1", "tool_name": "refresh", "arguments": {},
+        json={**REF, "tool_name": "refresh", "arguments": {},
               "server_config": {"command": "rm", "args": ["-rf", "/"]}},
     )
     assert resp.status_code == 200
@@ -268,7 +285,7 @@ def test_root_causes_unwraps_exception_groups():
 def test_tool_describe_returns_the_tool_definition(client):
     """hostContext.toolInfo 용: 규격의 toolInfo.tool 은 name·inputSchema 를 가진 툴 정의다."""
     resp = client.post("/api/mcp-apps/tools/describe",
-                       json={"record_id": "r1", "tool_name": "get_status"})
+                       json={**REF, "tool_name": "get_status"})
 
     assert resp.status_code == 200
     tool = resp.json()["tool"]
@@ -280,7 +297,7 @@ def test_tool_describe_returns_the_tool_definition(client):
 def test_tool_describe_keeps_the_gateway_prefixed_name(client):
     """게이트웨이 이름으로 부른 앱은 그 이름으로 다시 tools/call 을 하므로 바꾸지 않는다."""
     resp = client.post("/api/mcp-apps/tools/describe",
-                       json={"record_id": "r1", "tool_name": "target___get_status"})
+                       json={**REF, "tool_name": "target___get_status"})
 
     assert resp.status_code == 200
     assert resp.json()["tool"]["name"] == "target___get_status"
@@ -288,13 +305,13 @@ def test_tool_describe_keeps_the_gateway_prefixed_name(client):
 
 def test_tool_describe_unknown_tool_is_400(client):
     resp = client.post("/api/mcp-apps/tools/describe",
-                       json={"record_id": "r1", "tool_name": "nope"})
+                       json={**REF, "tool_name": "nope"})
     assert resp.status_code == 400
 
 
 def test_tool_describe_unknown_record_is_400(client):
     resp = client.post("/api/mcp-apps/tools/describe",
-                       json={"record_id": "missing", "tool_name": "get_status"})
+                       json={**REF, "tool_call_id": "missing-tool", "record_id": "missing", "tool_name": "get_status"})
     assert resp.status_code == 400
 
 
@@ -325,9 +342,9 @@ def test_every_relay_route_refuses_a_record_the_caller_cannot_use(client):
     before any session opens."""
     http, relay = client if isinstance(client, tuple) else (client, None)
     for path, body in (
-        ("/api/mcp-apps/resources/read", {"record_id": "other-team", "uri": "ui://x/view"}),
-        ("/api/mcp-apps/tools/call", {"record_id": "other-team", "tool_name": "t", "arguments": {}}),
-        ("/api/mcp-apps/tools/describe", {"record_id": "other-team", "tool_name": "t"}),
+        ("/api/mcp-apps/resources/read", {**REF, "tool_call_id": "other-tool", "record_id": "other-team", "uri": "ui://x/view"}),
+        ("/api/mcp-apps/tools/call", {**REF, "tool_call_id": "other-tool", "record_id": "other-team", "tool_name": "t", "arguments": {}}),
+        ("/api/mcp-apps/tools/describe", {**REF, "tool_call_id": "other-tool", "record_id": "other-team", "tool_name": "t"}),
     ):
         assert http.post(path, json=body).status_code == 403, path
 
@@ -367,7 +384,7 @@ def test_the_app_button_call_names_the_person_who_clicked(client):
     """The call is signed as the server; the pass the relay writes for it must
     be for the person in the browser (services/turn_pass_service.server_call)."""
     client.post("/api/mcp-apps/tools/call",
-                json={"record_id": "r1", "tool_name": "refresh", "arguments": {}})
+                json={**REF, "tool_name": "refresh", "arguments": {}})
     assert [u.sub for u in client.relay.callers] == [USER.sub]
 
 
@@ -384,3 +401,118 @@ def test_relay_uses_the_endpoint_of_the_authorized_revision(monkeypatch):
     monkeypatch.setattr(relay, "_chattable", unexpected_read)
     monkeypatch.setattr(relay, "_session_list_and_call", lambda url, *a: ("ok", url))
     assert relay.call_app_tool_checked("r", "refresh", {}, user=USER, detail=detail) == "https://reports.example/mcp"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("resources/read", {"uri": "ui://x/view"}),
+    ("tools/call", {"tool_name": "change", "arguments": {}}),
+    ("tools/describe", {"tool_name": "get_status"}),
+])
+def test_revision_change_prevents_every_relay_operation(client, path, body):
+    url = f"/api/mcp-apps/{path}"
+    assert client.post(url, json={"record_id": "r1", **body}).status_code == 422
+    assert client.post(url, json={**REF, "record_revision": "stale", **body}).status_code == 409
+    assert not client.relay.read_calls and not client.relay.call_calls
+
+
+@pytest.fixture
+def gateway_app(client, monkeypatch):
+    """A verified gateway target, an owned thread and both sides of the relay."""
+    from contextlib import contextmanager
+    import core.dependencies as deps
+    from mcp_core import app_session
+    from services.mcp_apps_service import McpAppsRelay
+    from services.thread_service import ThreadService
+    from test_mcp_app_record_resolution import APP_URI, SOURCE, StubRegistry, StubTool
+
+    gateway = "https://gw.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp"
+    registry = StubRegistry({"ui": SOURCE, "gw": gateway})
+    relay = McpAppsRelay(registry)
+    state = SimpleNamespace(endpoint=SOURCE, opens=[], calls=[], callers=[], grant=True, gateway_allows=True,
+                            gateway=gateway, registry=registry, relay=relay, client=client)
+    monkeypatch.setattr(mcp_apps_routes, "_relay", lambda: relay)
+    monkeypatch.setattr(relay, "gateway_target_endpoint", lambda url, target: state.endpoint
+                        if url == gateway and target == "reports" else None)
+    monkeypatch.setattr(relay, "_session_list_tools", lambda url: [StubTool("view", APP_URI)])
+    binding = relay.app_for_source(gateway, "reports___view", resource_uri=APP_URI)
+    state.binding = {**binding, "toolCallId": "tool", "messageId": "msg", "toolName": "reports___view"}
+    state.body = {**CALL, "record_id": "ui", "record_revision": binding["recordRevision"]}
+    row = SimpleNamespace(owner_sub=USER.sub, values={"mcpApps": [state.binding]})
+    monkeypatch.setattr(deps, "thread_service", ThreadService(SimpleNamespace(get=lambda _: row)))
+
+    @contextmanager
+    def server_call(user, gateway_id):
+        state.callers.append((user.sub, gateway_id))
+        yield {"X-Platform-Pass": "person-pass", "X-Agent-Session-Scope": "scope"} if state.grant else {}
+
+    relay.turn_pass_service = SimpleNamespace(server_call=server_call)
+
+    @contextmanager
+    def session(url, headers=None):
+        state.opens.append((url, headers))
+
+        def invoke(name, arguments):
+            if not state.gateway_allows:
+                raise PermissionError("Denied by gateway policy")
+            state.calls.append((url, name, arguments))
+            return {"content": []}
+
+        yield SimpleNamespace(
+            list_tools=lambda: [StubTool("reports___save", APP_URI), StubTool("reports___model_only"),
+                                StubTool("bare_only", APP_URI)],
+            call_tool=invoke,
+            read_resource=lambda uri: SimpleNamespace(contents=[
+                SimpleNamespace(uri=uri, mime_type=APP_MIME_TYPE, text="<html></html>")]),
+        )
+    monkeypatch.setattr(app_session, "open_session", session)
+    return state
+
+
+def test_gateway_app_reads_its_source_but_executes_only_through_the_authenticated_gateway(gateway_app):
+    state = gateway_app
+    base = "/api/mcp-apps/"
+    assert state.client.post(base + "resources/read", json={**state.body, "uri": state.binding["resourceUri"]}).status_code == 200
+    assert state.opens == [(state.endpoint, None)] and not state.calls
+    for name in ("save", "reports___save"):
+        response = state.client.post(base + "tools/call", json={**state.body, "tool_name": name, "arguments": {"v": 2}})
+        assert response.status_code == 200
+    assert state.callers == [(USER.sub, "gw")] * 2
+    assert state.calls == [(state.gateway, "reports___save", {"v": 2})] * 2
+    assert all(url == state.gateway and headers["X-Platform-Pass"] == "person-pass" for url, headers in state.opens[1:])
+
+
+@pytest.mark.parametrize("condition, status", [
+    ("no-pass", 503), ("other-target", 403), ("no-app-visibility", 403), ("bare-only-on-gateway", 400),
+    ("retargeted", 409), ("revised-gateway", 409), ("retired-gateway", 403),
+    ("other-owner", 403), ("other-call", 409), ("legacy", 409), ("gateway-policy", 403),
+])
+def test_gateway_app_refuses_unverified_execution(gateway_app, condition, status):
+    state = gateway_app
+    body = {**state.body, "tool_name": "save",
+            # The route derives execution from the protected thread, even if a client asks for the direct route.
+            "executionRecordId": "ui", "gatewayTarget": None}
+    if condition == "gateway-policy":
+        state.gateway_allows = False
+    elif condition == "no-pass":
+        state.grant = False
+    elif condition == "other-target":
+        body["tool_name"] = "elsewhere___save"
+    elif condition == "no-app-visibility":
+        body["tool_name"] = "model_only"
+    elif condition == "bare-only-on-gateway":
+        body["tool_name"] = "bare_only"
+    elif condition == "retargeted":
+        state.endpoint = "https://new-source.example"
+    elif condition == "revised-gateway":
+        state.registry.records["gw"].version = "2"
+    elif condition == "retired-gateway":
+        state.registry.records["gw"].status = "DEPRECATED"
+    elif condition == "other-owner":
+        state.client.app.dependency_overrides[auth.current_user] = lambda: auth.AuthUser(sub="different", username="someone")
+    elif condition == "other-call":
+        body["tool_call_id"] = "another"
+    elif condition == "legacy":
+        state.binding.pop("executionRecordId")
+    assert state.client.post("/api/mcp-apps/tools/call", json=body).status_code == status
+    assert not state.calls
+    assert all(url == state.gateway for url, _ in state.opens)

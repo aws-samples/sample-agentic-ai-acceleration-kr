@@ -17,6 +17,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.org_directory_service import COGNITO, OrgDirectoryService, OrgUser, UserGone  # noqa: E402
 
+from core import config
+from core.identity import cognito_issuer, principal_id
+
+
+def pool_key(subject):
+    return principal_id(cognito_issuer(config.COGNITO_REGION, "p"), subject)
+
+
 
 class Version:
     """TeamRepository.directory_version / bump_directory_version over an int."""
@@ -79,14 +87,14 @@ def two_tasks():
 
 def user(sub):
     # The pool's username is the sub (a UUID); the e-mail is an attribute.
-    return OrgUser(sub=sub, username=sub, email=f"{sub}@example.com", provider=COGNITO)
+    return OrgUser(sub=pool_key(sub), username=sub, email=f"{sub}@example.com", provider=COGNITO)
 
 
 def test_a_delete_through_one_task_is_seen_by_the_other_at_once():
     pool, a, b = two_tasks()
-    assert {u.sub for u in b.list_users()} == {"sub-a", "sub-b"}
+    assert {u.sub for u in b.list_users()} == {pool_key("sub-a"), pool_key("sub-b")}
     a.delete(user("sub-a"))
-    assert {u.sub for u in b.list_users()} == {"sub-b"}
+    assert {u.sub for u in b.list_users()} == {pool_key("sub-b")}
 
 
 def test_an_unchanged_directory_is_served_from_the_snapshot():

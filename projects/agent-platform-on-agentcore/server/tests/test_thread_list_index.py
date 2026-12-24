@@ -67,7 +67,7 @@ class FakeIndexTable:
             out["LastEvaluatedKey"] = {"n": str(start + Limit)}
         return out
 
-    def put_item(self, Item, ConditionExpression):
+    def put_item(self, Item, ConditionExpression, **kwargs):
         self.puts.append(Item)
 
 
@@ -238,18 +238,20 @@ def test_a_collision_reallocates_without_overwriting_and_a_save_cannot_recreate_
     repo = _repo([])
     items = {}
 
-    def conditional_put(Item, ConditionExpression):
+    def conditional_put(Item, ConditionExpression, ExpressionAttributeValues=None):
         thread_id = Item["thread_id"]
         if ConditionExpression == "attribute_not_exists(thread_id)":
             allowed = thread_id not in items
         else:
-            assert ConditionExpression == "attribute_exists(thread_id)"
-            allowed = thread_id in items
+            assert ConditionExpression == "revision = :revision"
+            allowed = items.get(thread_id, {}).get("revision") == ExpressionAttributeValues[":revision"]
         if not allowed:
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
         items[thread_id] = Item
 
     monkeypatch.setattr(repo.table, "put_item", conditional_put)
+    monkeypatch.setattr(repo.table, "get_item", lambda Key, **kwargs: {"Item": items.get(Key["thread_id"])},
+                        raising=False)
     ids = iter(["first", "first", "second"])
     monkeypatch.setattr("services.thread_service.uuid.uuid4", lambda: next(ids))
     service = ThreadService(repo)
@@ -261,3 +263,192 @@ def test_a_collision_reallocates_without_overwriting_and_a_save_cannot_recreate_
     with pytest.raises(ThreadNotFound):
         repo.update(first.thread_id, first)
     assert "first" not in items
+
+
+class RevisionTable(FakeIndexTable):
+    def __init__(self):
+        super().__init__([])
+        self.before_put = None
+
+    def get_item(self, Key, **kwargs):
+        return {"Item": self.items[0]} if self.items else {}
+
+    def put_item(self, Item, ConditionExpression, ExpressionAttributeValues=None):
+        if self.before_put:
+            change, self.before_put = self.before_put, None
+            change()
+        old = self.items[0] if self.items else {}
+        if ConditionExpression == "attribute_not_exists(thread_id)":
+            allowed = not old
+        elif ConditionExpression == "revision = :revision":
+            allowed = old.get("revision") == ExpressionAttributeValues[":revision"]
+        else:
+            assert ConditionExpression == "attribute_exists(thread_id) AND attribute_not_exists(revision)"
+            allowed = bool(old) and "revision" not in old
+        if not allowed:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        self.items[:] = [Item]
+
+    def delete_item(self, Key, ReturnValues):
+        assert ReturnValues == "ALL_OLD"
+        return {"Attributes": self.items.pop()}
+
+
+class MemoryBlobs:
+    def __init__(self):
+        self.objects = {}
+
+    def put_object(self, Bucket, Key, Body, **kwargs):
+        self.objects[Key] = Body
+        return {"VersionId": "v"}
+
+    def get_object(self, Bucket, Key, VersionId):
+        from io import BytesIO
+        return {"Body": BytesIO(self.objects[Key])}
+
+    def delete_object(self, Bucket, Key, VersionId):
+        del self.objects[Key]
+
+
+def _writable_repo():
+    repo = _repo([])
+    repo.bucket = "test-blobs"
+    repo.blobs = MemoryBlobs()
+    repo.table = RevisionTable()
+    return repo
+
+
+def test_oversized_answer_metadata_and_files_round_trip_and_list():
+    from models.thread import ThreadStateUpdate
+    from services.thread_service import ThreadService
+    repo = _writable_repo()
+    values = _huge(1, 500_000)
+    values["files"] = {"한글": "x" * 180_000}
+    metadata = {"kind": "document", "context": "메타데이터" * 40_000}
+    thread = Thread(thread_id="t", created_at="c", updated_at="u", values=values,
+                    owner_sub="me", metadata=metadata)
+    repo.create(thread)
+    stored = repo.table.items[0]
+    assert tr._item_bytes(stored) < tr.ITEM_MAX_BYTES
+    assert stored["metadata"] == "null" and stored["values"] == "{}"
+    assert json.loads(stored["summary"])["turns"] == 1
+    assert repo.get("t").values == values
+    page = repo.search("me", metadata={"kind": "document"})
+    assert page[0].metadata == metadata and page[0].values["turns"] == 1
+
+    service = ThreadService(repo)
+    service.update_thread_state("t", ThreadStateUpdate(metadata={"new": True}))
+    assert repo.get("t").values == values
+    assert len(repo.blobs.objects) == 1
+    repo.delete("t")
+    assert not repo.blobs.objects
+
+
+def test_legacy_revision_conflict_replays_file_and_message_edits_without_clobbering():
+    from models.thread import ThreadStateUpdate
+    from services.thread_service import ThreadService
+    repo = _writable_repo()
+    repo.table.items[:] = [_item(1)]  # legacy row without a revision
+    service = ThreadService(repo)
+    msg = {"type": "ai", "content": "streamed answer", "id": "new"}
+    repo.table.before_put = lambda: service.update_thread_messages("t01", [msg])
+    service.update_thread_state("t01", ThreadStateUpdate(values={"files": ["one"]}, metadata={"tab": 2}))
+    saved = repo.get("t01")
+    assert saved.values["messages"] == _values(1)["messages"] + [msg]
+    assert saved.values["files"] == ["one"] and saved.metadata["tab"] == 2
+
+    # Reverse the winner. Both large candidate objects must remain private to
+    # their writer until CAS succeeds; the failed attempt discards only its own.
+    msg = {**msg, "content": "long" * 125_000}
+    repo.table.before_put = lambda: service.update_thread_state(
+        "t01", ThreadStateUpdate(values={"files": ["two"]}))
+    service.update_thread_messages("t01", [msg])
+    saved = repo.get("t01")
+    assert saved.values["files"] == ["two"]
+    assert saved.values["messages"] == _values(1)["messages"] + [msg]
+    assert list(repo.blobs.objects) == [saved._snapshot["Key"]]
+
+
+def test_local_storage_bounds_the_final_pair_and_refuses_irreducible_metadata():
+    repo = _writable_repo()
+    repo.bucket = ""
+    thread = Thread(thread_id="t", created_at="c", updated_at="u",
+                    values={"messages": [{"type": "human", "content": "問" * 140_000},
+                                         {"type": "ai", "content": "答" * 140_000}]})
+    repo.create(thread)
+    saved = repo.get("t")
+    assert [m["type"] for m in saved.values["messages"]] == ["human", "ai"]
+    assert all(m["clipped"] for m in saved.values["messages"])
+    assert tr._item_bytes(repo.table.items[0]) <= tr.ITEM_MAX_BYTES
+    saved.metadata = {"value": "X" * tr.ITEM_MAX_BYTES}
+    with pytest.raises(tr.ThreadTooLarge):
+        repo.update("t", saved)
+    assert not repo.get("t").metadata
+
+
+def test_takeover_rejects_pending_thread_commit_and_discards_only_its_candidate():
+    from types import SimpleNamespace
+    from services.run_leases import RunFence, RunLeases, RunLeaseUnavailable, current_fence
+    repo = _writable_repo()
+    thread = Thread(thread_id="t", created_at="c", updated_at="u", values=_huge(1, 500_000))
+    repo.create(thread)
+    initial_key = thread._snapshot["Key"]
+    leases = RunLeases(SimpleNamespace(table_name="runs"), 8000, clock=lambda: 10)
+    fence = RunFence(leases, "t", "old-run")
+
+    def transact(TransactItems):
+        condition, put = TransactItems
+        assert condition == {"ConditionCheck": {
+            "TableName": "runs",
+            "Key": {"thread_id": "t"},
+            "ConditionExpression": "run_id = :run AND lease_until >= :now",
+            "ExpressionAttributeValues": {":run": "old-run", ":now": 10_000},
+        }}
+        assert put["Put"]["Item"]["revision"] == 2
+        assert put["Put"]["ExpressionAttributeValues"] == {":revision": 1}
+        raise ClientError({"Error": {"Code": "TransactionCanceledException"},
+                           "CancellationReasons": [{"Code": "ConditionalCheckFailed"}, {"Code": "None"}]},
+                          "TransactWriteItems")
+
+    repo.dynamodb.meta = SimpleNamespace(client=SimpleNamespace(transact_write_items=transact))
+    token = current_fence.set(fence)
+    try:
+        thread.metadata = {"late": True}
+        with pytest.raises(RunLeaseUnavailable):
+            repo.update("t", thread)
+    finally:
+        current_fence.reset(token)
+    assert fence.revoked.is_set()
+    assert list(repo.blobs.objects) == [initial_key]
+    assert not repo.get("t").metadata
+
+
+def test_combined_size_moves_transcript_out_and_keeps_inline_metadata_for_listing(monkeypatch):
+    repo = _writable_repo()
+    values = _huge(1, 275_000)
+    metadata = {"note": "x" * 150_000}
+    repo.create(Thread(thread_id="t", created_at="c", updated_at="u", values=values,
+                       owner_sub="me", metadata=metadata))
+    stored = repo.table.items[0]
+    assert stored["snapshot"] and json.loads(stored["metadata"]) == metadata
+    assert tr._item_bytes(stored) <= tr.ITEM_MAX_BYTES
+    monkeypatch.setattr(repo.blobs, "get_object", lambda **kw: pytest.fail("list downloaded the transcript"))
+    assert repo.search("me")[0].metadata == metadata
+
+
+def test_sdk_retry_after_committed_put_keeps_its_snapshot(monkeypatch):
+    repo = _writable_repo()
+    write = repo.table.put_item
+
+    def lose_response_then_retry(**args):
+        write(**args)
+        write(**args)  # the retry sees the revision committed by the first request
+
+    monkeypatch.setattr(repo.table, "put_item", lose_response_then_retry)
+    thread = Thread(thread_id="t", created_at="c", updated_at="u", values=_huge(1, 500_000))
+    repo.create(thread)
+    assert repo.get("t").values == thread.values
+    thread.metadata = {"updated": True}
+    repo.update("t", thread)
+    assert repo.get("t").metadata == thread.metadata
+    assert list(repo.blobs.objects) == [thread._snapshot["Key"]]

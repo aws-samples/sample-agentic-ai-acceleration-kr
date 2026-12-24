@@ -665,6 +665,8 @@ export function useStream<T = any>(options: UseStreamOptions) {
                       const existingMcpApps = (prev.values as any)?.mcpApps || [];
                       const entry = {
                         recordId: eventData.recordId,
+                        recordRevision: eventData.recordRevision,
+                        serverToolName: eventData.serverToolName,
                         toolCallId: eventData.toolCallId,
                         toolName: eventData.toolName,
                         resourceUri: eventData.resourceUri,
@@ -680,7 +682,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
                           // run in flight replays the signal.
                           mcpApps: [
                             ...existingMcpApps.filter(
-                              (a: any) => a?.toolCallId !== entry.toolCallId,
+                              (a: any) => a?.toolCallId !== entry.toolCallId || a?.messageId !== entry.messageId,
                             ),
                             entry,
                           ],

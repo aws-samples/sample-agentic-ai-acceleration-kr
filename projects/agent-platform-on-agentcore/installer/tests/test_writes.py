@@ -107,6 +107,16 @@ def test_auth_enforced_is_not_disabled_for_a_deployed_environment():
     assert server.get("AUTH_ENFORCED") != "false"
 
 
+def test_local_server_uses_the_same_identity_gate_settings_as_ecs():
+    server, runtime = writes.env_updates_from_outputs(
+        {"identity_gate_server_env": '{"IDENTITY_GATE_MODE":"enforce","TURN_PASS_TABLE":"test-passes","TEAM_SHARED_ACTIONS":""}'},
+        memory_id=None, alb_url="",
+    )
+    assert server == {"IDENTITY_GATE_MODE": "enforce", "TURN_PASS_TABLE": "test-passes",
+                      "TEAM_SHARED_ACTIONS": "", "AUTH_ENFORCED": "true"}
+    assert "TURN_PASS_TABLE" not in runtime
+
+
 def test_missing_outputs_are_skipped_not_written_blank():
     server, _ = writes.env_updates_from_outputs(
         {"cognito_user_pool_id": "us-east-1_X"}, memory_id=None, alb_url=""

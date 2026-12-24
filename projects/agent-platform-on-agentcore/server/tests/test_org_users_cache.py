@@ -69,7 +69,7 @@ def test_requests_that_find_the_snapshot_expired_share_one_pool_read():
         thread.join(5)
 
     assert pool.calls.count("list_users") == 1
-    assert len(results) == 4 and all([u.sub for u in r] == ["sub-a"] for r in results)
+    assert len(results) == 4 and all([u.username for u in r] == ["sub-a"] for r in results)
     assert all(u.teams == ["hr"] and u.role == "user" for u in results[0])
 
 

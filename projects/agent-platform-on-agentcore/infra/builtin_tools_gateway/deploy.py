@@ -440,15 +440,14 @@ def deployed_gate(lam, function_name):
         return gate_in_package(response.read())
 
 
-def resolve_gate_args(mode, pass_table, deployed):
-    """(mode, pass_table) for this run. A flag left out keeps what is deployed,
-    so a routine `up` cannot take the gate off: only `--identity-gate-mode off` does."""
+def resolve_gate_args(mode, pass_table, deployed, project):
+    """A routine deployment enforces passes, preserving a custom table name."""
     deployed = deployed or {}
     if mode is None:
-        mode = deployed.get("mode") or "off"
+        mode = "enforce"
     if mode == "off":
         return "off", ""
-    return mode, pass_table or deployed.get("pass_table") or ""
+    return mode, pass_table or deployed.get("pass_table") or f"{project}-turn-passes"
 
 
 def gate_settings(mode, pass_table, cognito, shared_sessions):
@@ -734,6 +733,17 @@ def policy_engine_configuration(engine_arn, mode):
     return {"policyEngineConfiguration": {"arn": engine_arn, "mode": mode}}
 
 
+def selected_policy_engine(ctl, gateway_name, requested_arn):
+    """Keep an attached engine on ordinary upgrades; an explicit empty ARN detaches it."""
+    if requested_arn is not None:
+        return requested_arn
+    existing = find_gateway(ctl, gateway_name)
+    if existing:
+        detail = ctl.get_gateway(gatewayIdentifier=existing["gatewayId"])
+        return (detail.get("policyEngineConfiguration") or {}).get("arn")
+    return None
+
+
 def ensure_gateway(
     ctl,
     names,
@@ -741,7 +751,7 @@ def ensure_gateway(
     cognito,
     interceptor_arn=None,
     policy_engine_arn=None,
-    policy_mode="LOG_ONLY",
+    policy_mode="ENFORCE",
 ):
     if cognito:
         pool_id, client_id = cognito
@@ -968,10 +978,11 @@ def cmd_up(args):
 
     mode, pass_table = args.identity_gate_mode, args.pass_table
     if mode is None or (mode != "off" and not pass_table):
-        mode, pass_table = resolve_gate_args(mode, pass_table, deployed_gate(lam, names.interceptor_name))
+        mode, pass_table = resolve_gate_args(mode, pass_table, deployed_gate(lam, names.interceptor_name), args.project)
         if mode != "off":
-            log(f"identity gate: keeping {mode} with table {pass_table} (pass --identity-gate-mode off to remove it)")
+            log(f"identity gate: {mode} with table {pass_table}")
     gate = gate_settings(mode, pass_table, cognito, args.shared_sessions)
+    engine_arn = selected_policy_engine(ctl, names.gateway, args.policy_engine_arn)
 
     step("Screenshot bucket")
     bucket = ensure_bucket(s3, names)
@@ -997,7 +1008,7 @@ def cmd_up(args):
 
     step("Gateway role")
     gateway_role_arn = ensure_gateway_role(
-        iam, names, lambda_arn, with_web_search, interceptor_arn, args.policy_engine_arn
+        iam, names, lambda_arn, with_web_search, interceptor_arn, engine_arn
     )
 
     step("Gateway")
@@ -1007,7 +1018,7 @@ def cmd_up(args):
         gateway_role_arn,
         cognito,
         interceptor_arn,
-        args.policy_engine_arn,
+        engine_arn,
         args.policy_mode,
     )
     gateway_id = gateway["gatewayId"]
@@ -1263,7 +1274,13 @@ def cmd_test(args):
 
     code_tool = resolve("execute_code")
     if code_tool:
-        call(code_tool, {"code": "value = 6 * 7\nprint(value)"})
+        first = call(code_tool, {"code": "value = 6 * 7\nprint(value)"})
+        if first and first.get("isError") and any(
+            block.get("text", "").startswith("[identity-gate:no_pass]")
+            for block in first.get("content", []) if block.get("type") == "text"
+        ):
+            log("This CLI request has no turn pass and was refused. Test allowed tool calls from a platform chat.")
+            return
         # Proves session state survives between separate gateway calls.
         call(code_tool, {"code": "print('remembered', value)"})
 
@@ -1372,15 +1389,13 @@ def main():
     )
     up.add_argument(
         "--policy-engine-arn",
-        help="attach this AgentCore policy engine (terraform output policy_engine_arn)",
+        help="attach this AgentCore policy engine. Omit to keep the current engine, or pass an empty ARN to detach it",
     )
     up.add_argument(
         "--policy-mode",
         choices=["LOG_ONLY", "ENFORCE"],
-        default="LOG_ONLY",
-        help="policy engine mode when --policy-engine-arn is given. Use LOG_ONLY "
-        "here: this gateway has no baseline Cedar policy, so ENFORCE would deny "
-        "every call (team isolation is the harness allowedTools @builtin)",
+        default="ENFORCE",
+        help="Cedar mode for an attached engine. ENFORCE requires permit policies scoped to this gateway.",
     )
     up.add_argument(
         "--identity-gate-mode",
@@ -1388,14 +1403,13 @@ def main():
         default=None,
         help="check every tool call against the pass the platform server wrote for the "
         "person in the chat (infra/modules/identity_gate). log_only records what "
-        "would be refused; enforce refuses it; off removes the gate. Left out, the "
-        "deployed interceptor's setting is kept (off on a first run). AWS_IAM gateways only",
+        "would be refused; enforce (default) refuses it; off removes the gate. AWS_IAM gateways only",
     )
     up.add_argument(
         "--pass-table",
         default="",
         help="the turn pass table (terraform output identity_gate_table_name); "
-        "required the first time the gate is turned on, kept after that",
+        "defaults to the previously configured table or <project>-turn-passes",
     )
     up.set_defaults(func=cmd_up)
 

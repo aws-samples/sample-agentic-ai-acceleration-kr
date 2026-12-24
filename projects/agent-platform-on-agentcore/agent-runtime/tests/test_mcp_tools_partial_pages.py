@@ -17,9 +17,13 @@ class Page(list):
 class FakeClient:
     def __init__(self, script):
         self.script, self.calls = list(script), []
+        self.exits = []
 
     def __enter__(self):
         return self
+
+    def __exit__(self, typ, exc, tb):
+        self.exits.append(typ)
 
     def list_tools_sync(self, pagination_token=None):
         self.calls.append(pagination_token)
@@ -53,6 +57,48 @@ def test_a_page_that_keeps_failing_keeps_the_earlier_tools(monkeypatch):
 
 def test_a_failing_first_page_still_raises(monkeypatch):
     err = RuntimeError("down")
-    _patch(monkeypatch, FakeClient([err, err, err]))
+    client = FakeClient([err, err, err])
+    _patch(monkeypatch, client)
     with pytest.raises(RuntimeError):
         at.load_tools_from_mcp("https://gw/mcp")
+    assert client.exits == [RuntimeError]
+
+
+def test_clients_close_after_last_active_turn_and_on_shutdown(monkeypatch):
+    from types import SimpleNamespace
+    from agents import default
+    from core import agent_manager
+
+    clients = []
+    def load(session_scope):
+        client = FakeClient([])
+        clients.append(client)
+        return [SimpleNamespace(mcp_client=client)], client
+
+    config = SimpleNamespace(mcp_server_url="https://mcp.test")
+    manager = agent_manager.AgentManager(config, SimpleNamespace(load_tools=load))
+    monkeypatch.setattr(agent_manager, "build_bedrock_model", lambda *args: None)
+    monkeypatch.setattr(default, "Agent", lambda **kwargs: SimpleNamespace(**kwargs))
+    assert manager.ensure_initialized(model_id="one")
+    with manager.borrow_runner() as original:
+        assert original.source_for_tool(original.agent.tools[0]) == "https://mcp.test/mcp"
+        assert original.source_for_tool(object()) is None
+        assert manager.ensure_initialized(model_id="two")
+        assert clients[0].exits == []  # still owned by the streaming turn
+    assert clients[0].exits == [None]
+    manager.close()
+    manager.close()
+    assert clients[1].exits == [None]
+
+
+def test_builder_closes_connection_if_agent_construction_fails(monkeypatch):
+    from types import SimpleNamespace
+    from agents import default
+
+    client = FakeClient([])
+    def fail(**kwargs):
+        raise ValueError("invalid tool")
+    monkeypatch.setattr(default, "Agent", fail)
+    with pytest.raises(ValueError):
+        default.build(SimpleNamespace(), None, None, SimpleNamespace(load_tools=lambda **kwargs: (["tool"], client)))
+    assert client.exits == [ValueError]

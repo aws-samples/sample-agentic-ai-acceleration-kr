@@ -651,7 +651,7 @@ def _require_second_approver(record_id: str, user: AuthUser) -> None:
     except Exception as exc:
         _fail(exc)
     owner = str((detail.custom_metadata or {}).get(OWNER_FIELD) or "").strip().lower()
-    me = {str(v).strip().lower() for v in (owner_identity(user), user.email, user.username, user.sub) if v}
+    me = {str(v).strip().lower() for v in (owner_identity(user), user.email, user.username, user.sub, user.idp_sub) if v}
     if owner and owner in me:
         audit(user, "record.approve", _record_key(record_id), result="error", message="self-approval refused")
         raise HTTPException(status_code=403, detail="등록한 사람은 승인할 수 없습니다. 다른 관리자가 승인해야 합니다.")
@@ -732,7 +732,8 @@ def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
     except Exception as exc:
         logger.warning("Audit ledger unreadable; refusing approval of %s: %s", record_id, exc)
         raise unavailable from exc
-    me = user.sub or user.username
+    # A legacy actor can still disqualify an approver while its issuer is unknown.
+    actors = {user.sub or user.username, user.idp_sub} - {""}
     # An edit is written as "started" before it runs (`_begin_edit`); one that
     # then failed names that entry, and changed nothing.
     failed = {
@@ -741,7 +742,7 @@ def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
         if entry.get("result") == "error" and isinstance(entry.get("after"), dict)
     }
     for entry in entries:
-        mine = entry.get("action") in _REVISION_EDITS and entry.get("actor_sub") == me
+        mine = entry.get("action") in _REVISION_EDITS and entry.get("actor_sub") in actors
         if entry.get("result") == "started":
             if mine and entry.get("id") not in failed:
                 return True

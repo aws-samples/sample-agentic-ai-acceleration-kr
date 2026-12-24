@@ -39,7 +39,6 @@ Actions are `<target_name>___<tool>`; every policy names the gateway ARN as reso
 Names must match `[A-Za-z][A-Za-z0-9_]*` (max 48), so hyphens in the project
 name are replaced with `_` in policy names only.
 
-Built-in tools gateway (`infra/builtin_tools_gateway/deploy.py`): attach the
-engine with `--policy-mode LOG_ONLY` only. That gateway has no baseline policies
-here, so ENFORCE would deny every call; its team isolation is the harness
-`allowedTools` `@builtin` entry.
+The built-in tools gateway enforces user turn passes by default. If you attach
+a Cedar engine, create permit policies scoped to the built-in gateway ARN and
+its tool actions. The deploy script uses `ENFORCE` for the attached engine.

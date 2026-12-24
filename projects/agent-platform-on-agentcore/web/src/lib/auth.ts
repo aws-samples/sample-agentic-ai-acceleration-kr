@@ -19,6 +19,7 @@
  */
 
 import { randomId } from "@/lib/utils";
+import { sha256Bytes } from "@/lib/oidcCore.mjs";
 
 export type Role = "admin" | "user";
 
@@ -117,8 +118,15 @@ export function userFromIdToken(idToken: string, providerId?: string): AuthUser 
   const role: Role = cognito && groups.includes("admin") ? "admin" : "user";
   const email = claims["email"] || claims["preferred_username"];
 
+  // Matches server/core/identity.py for owner labels, self checks and the
+  // session's UI cache. The API authorizes requests with the verified bearer.
+  const { iss, sub } = claims;
+  if (typeof iss !== "string" || !iss || typeof sub !== "string" || !sub) return null;
+  const pair = JSON.stringify([iss.replace(/\/+$/, ""), sub]);
+  const digest = sha256Bytes(new TextEncoder().encode(pair));
+  const principal = "p1-" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   return {
-    sub: typeof claims["sub"] === "string" ? claims["sub"] : "",
+    sub: principal,
     username:
       claims["cognito:username"] || claims["username"] || claims["preferred_username"] || claims["sub"] || "",
     email: typeof email === "string" && email.includes("@") ? email : undefined,

@@ -29,9 +29,12 @@ import os
 import socket
 import threading
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Dict, Optional
 
 import httpx
+from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,37 @@ logger = logging.getLogger(__name__)
 # own memory and never forwards again, so two tasks that disagree about a lease
 # cannot bounce a request between them.
 FORWARDED_HEADER = "x-run-forwarded"
+
+
+class RunLeaseUnavailable(Exception):
+    """A distributed run cannot safely proceed."""
+
+
+@dataclass
+class RunFence:
+    leases: "RunLeases"
+    thread_id: str
+    run_id: str
+    revoked: threading.Event = field(default_factory=threading.Event)
+    deadline: float = float("inf")
+
+    def check(self, thread_id: str) -> None:
+        if thread_id != self.thread_id or self.revoked.is_set() or time.monotonic() >= self.deadline:
+            raise RunLeaseUnavailable("The run lease is no longer held")
+
+    def condition(self, thread_id: str) -> dict:
+        self.check(thread_id)
+        return {
+            "TableName": self.leases.repository.table_name,
+            "Key": {"thread_id": thread_id},
+            "ConditionExpression": "run_id = :run AND lease_until >= :now",
+            "ExpressionAttributeValues": {":run": self.run_id, ":now": self.leases._now_ms()},
+        }
+
+
+# asyncio.to_thread propagates this context to blocking thread writes, including
+# writes still in progress when their coroutine was cancelled.
+current_fence: ContextVar[Optional[RunFence]] = ContextVar("run_fence", default=None)
 
 
 def task_address(port: int) -> str:
@@ -63,6 +97,18 @@ def task_address(port: int) -> str:
     except OSError:
         ip = "127.0.0.1"
     return f"{ip}:{port}"
+
+
+def _write_lease(operation, *args):
+    # A transcript transaction briefly locks this lease during ConditionCheck.
+    # DynamoDB can reject a concurrent heartbeat or release while it commits.
+    for attempt in range(4):
+        try:
+            return operation(*args)
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "TransactionConflictException" or attempt == 3:
+                raise
+            time.sleep(0.01 * 2**attempt)
 
 
 class RunLeases:
@@ -98,13 +144,13 @@ class RunLeases:
         return int(self._clock() * 1000)
 
     def acquire(self, thread_id: str, run_id: str, owner_sub: Optional[str]) -> bool:
-        return self.repository.acquire(thread_id, run_id, self.holder, owner_sub, self._now_ms(), self.lease_ms)
+        return _write_lease(self.repository.acquire, thread_id, run_id, self.holder, owner_sub, self._now_ms(), self.lease_ms)
 
     def renew(self, thread_id: str, run_id: str) -> Optional[Dict[str, Any]]:
-        return self.repository.renew(thread_id, run_id, self._now_ms(), self.lease_ms)
+        return _write_lease(self.repository.renew, thread_id, run_id, self._now_ms(), self.lease_ms)
 
     def release(self, thread_id: str, run_id: str) -> None:
-        self.repository.release(thread_id, run_id)
+        _write_lease(self.repository.release, thread_id, run_id)
 
     def remote_holder(self, thread_id: str) -> Optional[str]:
         """The other task running a turn on this thread, if one is."""
@@ -115,7 +161,7 @@ class RunLeases:
         return holder if holder and holder != self.holder else None
 
     def request_cancel(self, thread_id: str, owner_sub: Optional[str]) -> bool:
-        return self.repository.request_cancel(thread_id, owner_sub, self._now_ms())
+        return _write_lease(self.repository.request_cancel, thread_id, owner_sub, self._now_ms())
 
 
 def _peer_headers(authorization: Optional[str]) -> Dict[str, str]:

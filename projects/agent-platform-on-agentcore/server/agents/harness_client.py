@@ -16,7 +16,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from agents.agentcore_client import iter_blocking_stream, open_stream_with_retry, stream_boto_config
+from agents.agentcore_client import close_stream_response, iter_blocking_stream, open_stream_with_retry, stream_boto_config
 from agents.agent_config import AgentConfig
 from agents.base import AgentClient
 from agents.formatters.event_formatter import EventFormatter
@@ -89,6 +89,8 @@ def endpoint_tools_override(
 
 class HarnessClient(AgentClient):
     """Client for agents backed by an AgentCore managed harness."""
+
+    bind_app_sources = False
 
     def __init__(
         self,
@@ -212,16 +214,7 @@ class HarnessClient(AgentClient):
         during a rollout. An endpoint without a live version cannot vouch for a
         role or its tools.
         """
-        if self.control_client is None:
-            self.control_client = self._new_control_client()
-        harness_id = harness_arn.rsplit("/", 1)[-1]
-        endpoint = self.control_client.get_harness_endpoint(
-            harnessId=harness_id, endpointName=qualifier or self.qualifier or "DEFAULT",
-        ).get("endpoint") or {}
-        version = endpoint.get("liveVersion")
-        if not version:
-            raise ValueError("The harness endpoint has no live version")
-        harness = self.control_client.get_harness(harnessId=harness_id, harnessVersion=version)["harness"]
+        harness = self._live_harness(harness_arn, qualifier)
         gateway_ids: List[str] = []
         for tool in harness.get("tools") or []:
             config = (tool.get("config") or {}).get("agentCoreGateway") if isinstance(tool, dict) else None
@@ -233,6 +226,18 @@ class HarnessClient(AgentClient):
             "role_name": (harness.get("executionRoleArn") or "").rsplit("/", 1)[-1],
             "gateway_ids": gateway_ids,
         }
+
+    def _live_harness(self, harness_arn: str, qualifier: Optional[str]):
+        if self.control_client is None:
+            self.control_client = self._new_control_client()
+        harness_id = harness_arn.rsplit("/", 1)[-1]
+        endpoint = self.control_client.get_harness_endpoint(
+            harnessId=harness_id, endpointName=qualifier or self.qualifier or "DEFAULT",
+        ).get("endpoint") or {}
+        version = endpoint.get("liveVersion")
+        if not version:
+            raise ValueError("The harness endpoint has no live version")
+        return self.control_client.get_harness(harnessId=harness_id, harnessVersion=version)["harness"]
 
     def _tools_override(self, harness_arn: str, qualifier: Optional[str]) -> Optional[List[str]]:
         """endpoint_tools_override for this harness. Blocking; never raises.
@@ -376,7 +381,19 @@ class HarnessClient(AgentClient):
                 )
                 break
 
-        adapter = HarnessEventAdapter()
+        # Pin the same tool definitions for both execution and UI provenance.
+        # Reading the endpoint after InvokeHarness would race an endpoint rollout.
+        app_tools = []
+        if self.bind_app_sources:
+            try:
+                definition = await asyncio.to_thread(self._live_harness, harness_arn, qualifier)
+                tools = definition.get("tools") or []
+                if any(t.get("type") in ("remote_mcp", "agentcore_gateway") for t in tools):
+                    invoke_params["tools"] = app_tools = tools
+            except Exception:
+                logger.warning("Could not bind MCP app sources for this turn", exc_info=True)
+        adapter = HarnessEventAdapter(app_tools=app_tools)
+        response = None
 
         try:
             logger.info(
@@ -412,5 +429,8 @@ class HarnessClient(AgentClient):
             logger.error(f"Unexpected error in HarnessClient: {e}")
             logger.error(f"Traceback: {traceback.format_exc()}")
             yield EventFormatter.error(f"Unexpected error: {str(e)}")
+        finally:
+            if response is not None:
+                await asyncio.to_thread(close_stream_response, response)
 
         yield EventFormatter.end("completed")

@@ -6,6 +6,7 @@ interleave "narrow the rule" with "deploy", which is the ordering the whole
 feature depends on. The loser gets `Conflict` and does nothing.
 """
 import json
+import uuid
 from typing import List, Optional
 
 from botocore.exceptions import ClientError
@@ -27,6 +28,7 @@ def _to_item(app: HostedApp) -> dict:
         "app_id": app.app_id,
         "owner_sub": app.owner_sub,
         "status": app.status,
+        **({"deletion_id": app.deletion_id} if app.deletion_id else {}),
         "rev": app.rev,
         "updated_at": app.updated_at,
         "doc": app.model_dump_json(),
@@ -42,7 +44,7 @@ def _from_item(item: dict) -> HostedApp:
 class AppRepository(DynamoDBRepository):
     def get(self, app_id: str) -> Optional[HostedApp]:
         item = self.table.get_item(Key={"app_id": app_id}, ConsistentRead=True).get("Item")
-        return _from_item(item) if item else None
+        return _from_item(item) if item and "doc" in item else None
 
     def list(self) -> List[HostedApp]:
         apps: List[HostedApp] = []
@@ -86,8 +88,36 @@ class AppRepository(DynamoDBRepository):
             raise
         return app
 
-    def delete(self, app_id: str) -> None:
-        self.table.delete_item(Key={"app_id": app_id})
+    def delete(self, app: HostedApp) -> None:
+        try:
+            self.table.delete_item(
+                Key={"app_id": app.app_id},
+                ConditionExpression="#rev = :rev AND deletion_id = :id",
+                ExpressionAttributeNames={"#rev": "rev"},
+                ExpressionAttributeValues={":rev": app.rev, ":id": app.deletion_id},
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise Conflict("앱의 삭제 작업이 변경됐습니다.") from exc
+            raise
+
+    def queue_global_revocation(self) -> str:
+        token = uuid.uuid4().hex
+        self.table.put_item(Item={"app_id": "revocation#global", "token": token})
+        return token
+
+    def pending_global_revocation(self) -> Optional[str]:
+        item = self.table.get_item(Key={"app_id": "revocation#global"}, ConsistentRead=True).get("Item")
+        return item["token"] if item else None
+
+    def finish_global_revocation(self, token: str) -> None:
+        try:
+            self.table.delete_item(Key={"app_id": "revocation#global"},
+                                   ConditionExpression="#t = :t", ExpressionAttributeNames={"#t": "token"},
+                                   ExpressionAttributeValues={":t": token})
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
 
     def use_ticket(self, ticket_id: str, expires_at: int) -> bool:
         """Mark a ticket as used. False if it already was: a ticket is good once.

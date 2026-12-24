@@ -299,3 +299,25 @@ def test_the_gate_reads_what_the_usage_ledger_actually_writes():
         svc.check_user("u1")
     with pytest.raises(BudgetExceeded):
         svc.check_team("eng")
+
+
+def test_unmigrated_custom_cap_still_applies_to_old_and_new_daily_spend():
+    ledger = Ledger()
+    ledger.spend_user("raw", 1_500_000)
+    ledger.spend_user("qualified", 600_000)
+    svc = _svc(ledger=ledger)
+    svc.set_user_limit("raw", "custom", 2)
+    with pytest.raises(BudgetExceeded) as caught:
+        svc.check_user("qualified", "raw")
+    assert "$" not in str(caught.value)
+    assert svc.user_spent_today("qualified") == 600_000
+
+
+def test_legacy_unlimited_does_not_grant_an_exemption_at_another_issuer():
+    svc = _svc()
+    svc.set_default_user_limit(1)
+    svc.set_user_limit("raw", "unlimited")
+    svc._usage.spend_user("raw", 2_000_000)
+    with pytest.raises(BudgetExceeded):
+        svc.check_user("qualified", "raw")
+    svc.check_user("different", "other")

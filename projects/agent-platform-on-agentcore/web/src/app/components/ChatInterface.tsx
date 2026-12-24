@@ -492,7 +492,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               const defaultStatus = interrupt ? "interrupted" : "pending";
               
               // Get result from toolCall (updated by useStream) or existingToolCall
-              const result = (toolCall as any).result || existingToolCall?.result;
+              const result = (toolCall as any).result ?? existingToolCall?.result;
               // Where this call sat in the answer text. Preserved rather than
               // recomputed: only the moment the call opened knows it, and that
               // moment is long past by the time this runs.
@@ -591,6 +591,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       [processedMessages, artifacts]
     );
 
+    const callCounts = useMemo(() => {
+      const counts = new Map<string, number>();
+      for (const { toolCalls } of processedMessages) {
+        for (const call of toolCalls) counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
+      }
+      return counts;
+    }, [processedMessages]);
+
     const toggle = !hideInternalToggle && (
       <div className="flex w-full justify-center">
         <div className="flex h-7 w-[150px] items-center gap-0.5 overflow-hidden rounded-md bg-muted p-0.5 text-xs">
@@ -685,21 +693,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             ) : (
               <>
                 {processedMessages.map((data, index) => {
-                  // Filter UI resources by message_id OR by tool_call_id
-                  const toolCallIds = data.toolCalls.map((tc: any) => tc.id);
-                  const matchesMessage = (meta: any) => {
-                    if (meta?.message_id === data.message.id) {
-                      return true;
-                    }
-                    if (meta?.tool_call_id && toolCallIds.includes(meta.tool_call_id)) {
-                      return true;
-                    }
-                    return false;
-                  };
-                  const messageMcpApps = mcpApps?.filter((m: any) => matchesMessage({
-                    message_id: m.messageId,
-                    tool_call_id: m.toolCallId,
-                  }));
+                  const messageMcpApps = mcpApps?.filter((app: any) =>
+                    (app.messageId && app.messageId === data.message.id) ||
+                    (callCounts.get(app.toolCallId) === 1 && data.toolCalls.some((call) => call.id === app.toolCallId))
+                  );
                   const messageArtifacts = artifactsByMessage[index];
 
                   return (
