@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
 import { FileText, FileDown } from "lucide-react";
+import React from "react";
 import type { ArtifactEvent } from "@/lib/artifacts";
 
 export const ArtifactCard = React.memo<{

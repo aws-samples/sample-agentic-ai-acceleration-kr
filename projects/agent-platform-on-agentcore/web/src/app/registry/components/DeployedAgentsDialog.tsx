@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { RefreshCw, TriangleExclamationPoint, LoaderCircle } from "lucide-react";
 import {
   listDeployedTargets,
   syncDeployedAgents,
@@ -102,7 +102,7 @@ export function DeployedAgentsDialog({
 
         {error && (
           <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive">
-            <AlertTriangle className="mt-px size-3.5 shrink-0" />
+            <TriangleExclamationPoint className="mt-px size-3.5 shrink-0" />
             <span className="whitespace-pre-wrap leading-normal">{error}</span>
           </div>
         )}
@@ -118,7 +118,7 @@ export function DeployedAgentsDialog({
         <div className="-mx-1 max-h-[52vh] overflow-y-auto px-1">
           {loading ? (
             <div className="py-8 text-center">
-              <Loader2 className="mx-auto size-5 animate-spin text-muted-foreground" />
+              <LoaderCircle className="mx-auto size-5 animate-spin text-muted-foreground" />
             </div>
           ) : targets.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
@@ -202,7 +202,7 @@ export function DeployedAgentsDialog({
             disabled={syncing || pending.length === 0}
             onClick={() => sync()}
           >
-            {syncing && <Loader2 className="size-4 animate-spin" />}
+            {syncing && <LoaderCircle className="size-4 animate-spin" />}
             {pending.length > 0
               ? `전체 등록 (${pending.length})`
               : "등록할 항목 없음"}

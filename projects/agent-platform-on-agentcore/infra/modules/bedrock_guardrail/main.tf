@@ -3,9 +3,6 @@ terraform {
     aws = {
       source = "hashicorp/aws"
     }
-    null = {
-      source = "hashicorp/null"
-    }
   }
 }
 
@@ -25,6 +22,16 @@ resource "aws_bedrock_guardrail" "this" {
   blocked_outputs_messaging = "응답을 표시할 수 없습니다. 안전 정책에 위배되는 내용이 감지되었습니다."
 
   content_policy_config {
+    # The safeguard tier. Classic evaluates English, French and Spanish only: on
+    # this Korean-language platform it let all three Korean prompt attacks of a
+    # ten-attack sample through, and at HIGH it blocked 8 of 12 ordinary English
+    # instructions ("Respond only with JSON"…) as attacks. Standard caught 10 of
+    # 10 at HIGH confidence (bst load test, 2026-10-18). The strengths below are
+    # calibrated for Standard (see variables.tf).
+    tier_config {
+      tier_name = var.tier
+    }
+
     # PROMPT_ATTACK is an input-only category; Bedrock rejects any output
     # strength other than NONE for it, so it is declared apart from the rest.
     filters_config {
@@ -48,17 +55,22 @@ resource "aws_bedrock_guardrail" "this" {
   # action=NONE), so it cannot protect the prompt — and on the output it rewrites
   # every person name it sees, including the assistant's own ("저는 {NAME}이며…"),
   # which is noise, not safety. Content filters are the safety layer here.
+
+  dynamic "cross_region_config" {
+    for_each = var.tier == "STANDARD" ? [local.guardrail_profile] : []
+    content {
+      guardrail_profile_identifier = cross_region_config.value
+    }
+  }
 }
 
-# The safeguard tier and its cross-Region profile, set in place by a script
-# because the pinned aws provider cannot (see scripts/guardrail_tier.py). Every
-# input of the guardrail above is a trigger: Terraform's own update of the
-# guardrail sends no tier and would put it back on Classic, so the script runs
-# again after it.
+# Standard routes evaluation within the region's geography, through the
+# guardrail profile of that geography; Classic stays in the region and takes none.
+data "aws_caller_identity" "current" {}
+data "aws_partition" "current" {}
+
 locals {
-  tier_script = "${path.module}/scripts/guardrail_tier.py"
-  # The guardrail profile of the region's geography.
-  guardrail_profile = (
+  guardrail_profile_name = (
     startswith(var.region, "us-gov-") ? "us-gov.guardrail.v1:0" :
     startswith(var.region, "us-") ? "us.guardrail.v1:0" :
     var.region == "eu-west-2" ? "uk.guardrail.v1:0" :
@@ -66,28 +78,6 @@ locals {
     startswith(var.region, "ca-") ? "ca.guardrail.v1:0" :
     "apac.guardrail.v1:0"
   )
-}
-
-resource "null_resource" "tier" {
-  triggers = {
-    guardrail_id    = aws_bedrock_guardrail.this.guardrail_id
-    tier            = var.tier
-    profile         = local.guardrail_profile
-    script_sha      = filesha256(local.tier_script)
-    content_input   = var.content_input_strength
-    content_output  = var.content_output_strength
-    prompt_strength = var.prompt_attack_strength
-    blocked_input   = aws_bedrock_guardrail.this.blocked_input_messaging
-    blocked_output  = aws_bedrock_guardrail.this.blocked_outputs_messaging
-  }
-
-  provisioner "local-exec" {
-    command = join(" ", [
-      var.python_bin, local.tier_script, "apply",
-      "--guardrail-id", aws_bedrock_guardrail.this.guardrail_id,
-      "--region", var.region,
-      "--tier", var.tier,
-      "--profile", local.guardrail_profile,
-    ])
-  }
+  # The provider takes the profile's ARN, not its name.
+  guardrail_profile = "arn:${data.aws_partition.current.partition}:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:guardrail-profile/${local.guardrail_profile_name}"
 }

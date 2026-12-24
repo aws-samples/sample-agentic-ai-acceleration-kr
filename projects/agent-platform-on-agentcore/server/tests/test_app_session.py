@@ -108,19 +108,6 @@ def test_parse_rejects_non_utf8_blob():
         parse_resource_result(StubResult([content]), "ui://x/view")
 
 
-def test_supported_versions_come_from_the_sdk():
-    """버전 목록은 SDK가 소유한다.
-
-    직접 나열하면 SDK가 버전을 추가할 때마다 조용히 어긋나고, 최신이 아닌 서버를
-    전부 거부한다 — 실제로 2025-06-18을 쓰는 서버가 연결에 실패했다.
-    """
-    from mcp.client.session import SUPPORTED_PROTOCOL_VERSIONS as sdk_versions
-
-    from mcp_core.app_session import SUPPORTED_PROTOCOL_VERSIONS as ours
-
-    assert list(ours) == list(sdk_versions)
-
-
 def test_agentcore_runtime_url_is_detected():
     """AgentCore Runtime의 MCP 엔드포인트는 SigV4가 필요하다.
 
@@ -204,10 +191,10 @@ def test_list_tools_times_out_instead_of_hanging():
 
     @asynccontextmanager
     async def hanging_client(url, **kwargs):
-        yield (None, None, None)
+        yield (None, None)
 
     class HangingSession:
-        def __init__(self, read, write):
+        def __init__(self, read, write, **kwargs):
             pass
 
         async def __aenter__(self):
@@ -216,15 +203,12 @@ def test_list_tools_times_out_instead_of_hanging():
         async def __aexit__(self, *exc):
             return False
 
-        async def send_request(self, *args, **kwargs):
+        async def initialize(self):
             # The initialize round-trip the real SDK does; here it never returns,
             # mirroring the SDK waiting on a body it could not parse.
             await anyio.sleep_forever()
 
-        async def send_notification(self, *args, **kwargs):
-            pass
-
-        async def list_tools(self):
+        async def list_tools(self, *, params=None):
             await anyio.sleep_forever()
 
     with pytest.raises(TimeoutError):
@@ -246,15 +230,15 @@ def test_list_tools_follows_next_cursor_across_pages():
 
     @asynccontextmanager
     async def client(url, **kwargs):
-        yield (None, None, None)
+        yield (None, None)
 
     pages = {
-        None: SimpleNamespace(tools=[SimpleNamespace(name="a"), SimpleNamespace(name="b")], nextCursor="p2"),
-        "p2": SimpleNamespace(tools=[SimpleNamespace(name="registry___search")], nextCursor=None),
+        None: SimpleNamespace(tools=[SimpleNamespace(name="a"), SimpleNamespace(name="b")], next_cursor="p2"),
+        "p2": SimpleNamespace(tools=[SimpleNamespace(name="registry___search")], next_cursor=None),
     }
 
     class PagedSession:
-        def __init__(self, read, write):
+        def __init__(self, read, write, **kwargs):
             self.cursors = []
 
         async def __aenter__(self):
@@ -263,15 +247,13 @@ def test_list_tools_follows_next_cursor_across_pages():
         async def __aexit__(self, *exc):
             return False
 
-        async def send_request(self, *args, **kwargs):
-            from mcp.types import LATEST_PROTOCOL_VERSION
+        async def initialize(self):
+            from mcp.types.version import LATEST_HANDSHAKE_VERSION
 
-            return SimpleNamespace(protocolVersion=LATEST_PROTOCOL_VERSION)
+            return SimpleNamespace(protocol_version=LATEST_HANDSHAKE_VERSION)
 
-        async def send_notification(self, *args, **kwargs):
-            pass
-
-        async def list_tools(self, cursor=None):
+        async def list_tools(self, *, params=None):
+            cursor = params.cursor if params is not None else None
             self.cursors.append(cursor)
             return pages[cursor]
 

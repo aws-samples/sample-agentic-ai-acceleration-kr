@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Trash2 } from "lucide-react";
+import { Download, Trash } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -545,7 +545,7 @@ export function RateCardPanel({ days, onChanged }: { days: number; onChanged?: (
                         title="이 항목을 지우고 해당 턴을 다시 계산합니다"
                         onClick={() => void run(() => deleteRate(entry.key), "가격 삭제")}
                       >
-                        <Trash2 className="size-3.5" />
+                        <Trash className="size-3.5" />
                       </Button>
                     </td>
                   </tr>

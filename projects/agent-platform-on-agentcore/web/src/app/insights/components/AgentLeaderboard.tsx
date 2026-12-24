@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronDown, ChevronUp, X, TriangleExclamationPoint } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -180,7 +180,7 @@ function ErrorRateCell({
           : undefined
       }
     >
-      {tone !== "none" && <AlertTriangle className="size-3 shrink-0" />}
+      {tone !== "none" && <TriangleExclamationPoint className="size-3 shrink-0" />}
       {formatErrorRate(rate, basis ?? null)}
     </span>
   );
@@ -208,7 +208,7 @@ function FailedCell({ row }: { row: LeaderboardRow }) {
         )}
       >
         {(tone === "bad" || tone === "warn") && (
-          <AlertTriangle className="size-3 shrink-0" />
+          <TriangleExclamationPoint className="size-3 shrink-0" />
         )}
         {row.failed_turns.toLocaleString("ko-KR")}
       </span>

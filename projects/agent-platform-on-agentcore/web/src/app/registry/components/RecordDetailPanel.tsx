@@ -10,14 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import {
-  Blocks,
-  Loader2,
-  MessagesSquare,
-  Pencil,
-  RefreshCw,
-  Trash2,
-} from "lucide-react";
+import { Blocks, MessagesSquare, Pencil, RefreshCw, LoaderCircle, Trash } from "lucide-react";
 import { toast } from "sonner";
 import {
   isChattable,
@@ -158,7 +151,7 @@ export function RecordDetailPanel({
         {!detail ? (
           <div className="flex flex-1 items-center justify-center">
             <SheetTitle className="sr-only">에이전트 상세 불러오는 중</SheetTitle>
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
           </div>
         ) : (
           <>
@@ -416,7 +409,7 @@ export function RecordDetailPanel({
                   className="text-destructive hover:bg-destructive/10"
                   onClick={() => onDelete(detail)}
                 >
-                  <Trash2 className="size-3.5" />
+                  <Trash className="size-3.5" />
                   삭제
                 </Button>
               )}

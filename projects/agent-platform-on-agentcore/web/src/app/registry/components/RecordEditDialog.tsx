@@ -1,5 +1,6 @@
 "use client";
 
+import { TriangleExclamationPoint, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Dialog,
@@ -13,7 +14,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { AlertTriangle, Loader2 } from "lucide-react";
 import {
   compactMetadata,
   editableMetadataFields,
@@ -155,14 +155,14 @@ export function RecordEditDialog({
 
         {notice && (
           <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/[0.07] px-3 py-2 text-xs text-warning">
-            <AlertTriangle className="mt-px size-3.5 shrink-0" />
+            <TriangleExclamationPoint className="mt-px size-3.5 shrink-0" />
             <span className="leading-normal">{notice}</span>
           </div>
         )}
 
         {error && (
           <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/[0.07] px-3 py-2 text-xs text-destructive">
-            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+            <TriangleExclamationPoint className="mt-0.5 h-4 w-4 flex-shrink-0" />
             <span className="whitespace-pre-wrap">{error}</span>
           </div>
         )}
@@ -225,7 +225,7 @@ export function RecordEditDialog({
             onClick={save}
             disabled={saving || !changed || !NAME_PATTERN.test(name.trim())}
           >
-            {saving && <Loader2 className="size-4 animate-spin" />}
+            {saving && <LoaderCircle className="size-4 animate-spin" />}
             저장
           </Button>
         </DialogFooter>

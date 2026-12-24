@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Loader2, Trash2, UserMinus, UserPlus } from "lucide-react";
+import { UserMinus, UserPlus, LoaderCircle, Trash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -259,7 +259,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
               )}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="sm" onClick={save} disabled={busy !== null || transitioning}>{busy === "save" && <Loader2 className="mr-1 size-3 animate-spin" />}저장</Button>
+              <Button size="sm" onClick={save} disabled={busy !== null || transitioning}>{busy === "save" && <LoaderCircle className="mr-1 size-3 animate-spin" />}저장</Button>
               {note && <span className="text-xxs text-muted-foreground">{note}</span>}
               {error && <span className="text-xxs text-destructive">{error}</span>}
             </div>
@@ -267,7 +267,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
           <section className="mt-6 border-t pt-4">
             <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={!canDelete || busy !== null}
               onClick={() => { if (window.confirm(`팀 ${team.name} 과 그 역할·정책·그룹을 지웁니다. 계속할까요?`)) void run("delete", () => deleteOrgTeam(team.name), onDeleted); }}>
-              <Trash2 className="mr-1 size-3" />팀 삭제
+              <Trash className="mr-1 size-3" />팀 삭제
             </Button>
             {deleteReason && <span className="ml-2 text-xxs text-muted-foreground">{deleteReason}</span>}
           </section>

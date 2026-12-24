@@ -1,6 +1,176 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Plugins Tailwind 3 loaded from tailwind.config.mjs. container-queries is
+   built into v4 (@container, @md:, ...). @tailwindcss/typography is dropped:
+   the Tailwind 3 build never emitted a `.prose` rule (the plugin was configured
+   under theme.typography, not extend, and no prose CSS shipped), so the
+   `prose` class on markdown was a no-op. Enabling it would restyle every
+   markdown message. */
+@plugin "@tailwindcss/forms";
+@plugin "@headlessui/tailwindcss";
+
+/* Dark variant: keyed on the data attribute, not the `.dark` class. Tailwind 3
+   was configured with darkMode ["class", '[data-joy-color-scheme="dark"]'],
+   which compiled to `:is([data-joy-color-scheme=dark] *)`; the `.dark` class
+   only switches the CSS variables below. Kept identical on purpose. */
+@custom-variant dark (&:is([data-joy-color-scheme="dark"] *));
+
+@theme {
+  /*
+   * Font stacks. These live in the theme (not :root) because Tailwind 4 owns
+   * the `--font-*` namespace; the names stay the same so `font-sans` /
+   * `font-mono` utilities and MCP host styles (which read --font-sans from
+   * body) see the identical values they did under Tailwind 3.
+   */
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont,
+    "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", "Noto Sans KR",
+    "Noto Sans CJK KR", Roboto, "Helvetica Neue", Arial;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas,
+    "Liberation Mono";
+}
+
+/*
+ * Theme colours. Each maps onto an HSL triple declared in :root below, so the
+ * generated utilities keep opacity modifiers (`bg-primary/10`) via color-mix.
+ */
+@theme {
+  --color-brand-50: hsl(var(--brand-50));
+  --color-brand-100: hsl(var(--brand-100));
+  --color-brand-200: hsl(var(--brand-200));
+  --color-brand-300: hsl(var(--brand-300));
+  --color-brand-400: hsl(var(--brand-400));
+  --color-brand-500: hsl(var(--brand-500));
+  --color-brand-600: hsl(var(--brand-600));
+  --color-brand-700: hsl(var(--brand-700));
+  --color-brand-800: hsl(var(--brand-800));
+  --color-brand-900: hsl(var(--brand-900));
+  --color-brand-950: hsl(var(--brand-950));
+
+  --color-neutral-50: hsl(var(--neutral-50));
+  --color-neutral-100: hsl(var(--neutral-100));
+  --color-neutral-200: hsl(var(--neutral-200));
+  --color-neutral-300: hsl(var(--neutral-300));
+  --color-neutral-400: hsl(var(--neutral-400));
+  --color-neutral-500: hsl(var(--neutral-500));
+  --color-neutral-550: hsl(var(--neutral-550));
+  --color-neutral-600: hsl(var(--neutral-600));
+  --color-neutral-700: hsl(var(--neutral-700));
+  --color-neutral-800: hsl(var(--neutral-800));
+  --color-neutral-900: hsl(var(--neutral-900));
+  --color-neutral-950: hsl(var(--neutral-950));
+
+  --color-border: hsl(var(--border));
+  --color-border-strong: hsl(var(--border-strong));
+
+  --color-chart-1: hsl(var(--chart-1));
+  --color-chart-2: hsl(var(--chart-2));
+  --color-chart-3: hsl(var(--chart-3));
+  --color-chart-4: hsl(var(--chart-4));
+  --color-chart-5: hsl(var(--chart-5));
+  --color-chart-6: hsl(var(--chart-6));
+  --color-chart-7: hsl(var(--chart-7));
+  --color-chart-8: hsl(var(--chart-8));
+
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-hover: hsl(var(--primary-hover));
+  --color-primary-tint: hsl(var(--primary-tint));
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+
+  --color-info: hsl(var(--info));
+  --color-info-foreground: hsl(var(--info-foreground));
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+
+  --color-sidebar: hsl(var(--sidebar));
+
+  --color-dot-success: hsl(var(--dot-success));
+  --color-dot-warning: hsl(var(--dot-warning));
+  --color-dot-destructive: hsl(var(--dot-destructive));
+  --color-dot-info: hsl(var(--dot-info));
+
+  /* Type scale: size, with its line-height and tracking as sub-variables. */
+  --text-xxs: 0.75rem;
+  --text-xxs--line-height: 1rem;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.45rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.5rem;
+  --text-lg--letter-spacing: -0.014em;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-xl--letter-spacing: -0.02em;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+  --text-2xl--letter-spacing: -0.022em;
+  --text-3xl: 1.875rem;
+  --text-3xl--line-height: 2.25rem;
+  --text-3xl--letter-spacing: -0.026em;
+
+  --tracking-tighter: -0.032em;
+  --tracking-tight: -0.02em;
+  --tracking-snug: -0.01em;
+  --tracking-normal: 0;
+  --tracking-wide: 0.02em;
+  --tracking-wider: 0.05em;
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-xs: calc(var(--radius) - 5px);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+
+  --shadow-xs: 0 1px 1px 0 hsl(var(--neutral-950) / 0.04);
+  --shadow-sm: 0 1px 2px 0 hsl(var(--neutral-950) / 0.05);
+  --shadow-md: 0 2px 4px -1px hsl(var(--neutral-950) / 0.06), 0 1px 2px -1px hsl(var(--neutral-950) / 0.04);
+  --shadow-lg: 0 8px 24px -6px hsl(var(--neutral-950) / 0.12), 0 2px 6px -2px hsl(var(--neutral-950) / 0.06);
+  --shadow-xl: 0 20px 48px -12px hsl(var(--neutral-950) / 0.18), 0 4px 12px -4px hsl(var(--neutral-950) / 0.08);
+  --shadow-raised: inset 0 1px 0 0 hsl(0 0% 100% / 0.09), 0 1px 2px 0 hsl(var(--neutral-950) / 0.10);
+
+  --ease-snap: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --animate-shimmer: shimmer 1.6s infinite;
+
+  @keyframes shimmer {
+    100% {
+      transform: translateX(100%);
+    }
+  }
+}
+
 
 /*
  * Design tokens.
@@ -22,11 +192,6 @@
      * while the subset is still loading. Malgun Gothic sits ahead of Segoe UI
      * on purpose: Segoe has no Hangul.
      */
-    --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont,
-      "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", "Noto Sans KR",
-      "Noto Sans CJK KR", Roboto, "Helvetica Neue", Arial;
-    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas,
-      "Liberation Mono";
 
     /* Brand: Linear-style indigo, used sparingly — the primary action, focus,
        selection. 600 is the filled-control colour (white text clears 4.5:1
@@ -264,152 +429,192 @@
   }
 }
 
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
+@layer base {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 
-html,
-body {
-  height: 100%;
-}
+  html,
+  body {
+    height: 100%;
+  }
 
-body {
-  font-family: var(--font-sans), system-ui, sans-serif;
-  /*
-   * Set on body, never on html: `rem` resolves against the root element, so
-   * shrinking html's font-size also silently scales every rem-based Tailwind
-   * spacing, height and radius in the app (a 0.9375 factor — h-13 came out at
-   * 48.75px instead of 52px, and no header lined up with the sidebar).
+  body {
+    font-family: var(--font-sans), system-ui, sans-serif;
+    /*
+     * Set on body, never on html: `rem` resolves against the root element, so
+     * shrinking html's font-size also silently scales every rem-based Tailwind
+     * spacing, height and radius in the app (a 0.9375 factor — h-13 came out at
+     * 48.75px instead of 52px, and no header lined up with the sidebar).
+     */
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    /* Slight negative tracking keeps dense UI text from looking loose. */
+    letter-spacing: -0.006em;
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--background));
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    color: hsl(var(--foreground));
+    text-wrap: balance;
+  }
+
+  h1 {
+    font-size: 1.5rem;
+  }
+  h2 {
+    font-size: 1.25rem;
+  }
+  h3 {
+    font-size: 1.0625rem;
+  }
+  h4 {
+    font-size: 0.9375rem;
+  }
+  h5 {
+    font-size: 0.875rem;
+  }
+  h6 {
+    font-size: 0.8125rem;
+  }
+
+  p {
+    margin-bottom: 0.75rem;
+  }
+  a {
+    color: hsl(var(--primary));
+    text-decoration: none;
+    transition: color 150ms ease;
+  }
+  code {
+    font-family: var(--font-mono), ui-monospace, monospace;
+    font-size: 0.875em;
+    font-feature-settings: "liga" 0;
+    padding: 0.1em 0.32em;
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--muted));
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.25rem;
+  }
+
+  pre {
+    font-family: var(--font-mono), ui-monospace, monospace;
+    font-size: 0.8125rem;
+    line-height: 1.65;
+    padding: 0.875rem 1rem;
+    background-color: hsl(var(--muted));
+    border: 1px solid hsl(var(--border));
+    border-radius: calc(var(--radius) - 2px);
+    overflow-x: auto;
+  }
+
+  pre code {
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+  }
+
+  ul,
+  ol {
+    padding-left: 1.25rem;
+    margin-bottom: 0.75rem;
+  }
+  li {
+    margin-bottom: 0.1875rem;
+  }
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+  }
+
+  button {
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    letter-spacing: inherit;
+    /* No `border: none` here. It resets border-style too, and an element rule
+       beats preflight's `* { border-style: solid }`, so every `border` utility on
+       a button rendered at 0px — outline buttons had no outline. Preflight already
+       zeroes the width; `.border` now turns it back on. */
+    background: none;
+    cursor: pointer;
+  }  /*
+   * Tailwind 4 preflight paints placeholders in currentColor at 50%; Tailwind 3
+   * used #9ca3af, so the app keeps that value.
    */
-  font-size: 0.9375rem;
-  line-height: 1.55;
-  /* Slight negative tracking keeps dense UI text from looking loose. */
-  letter-spacing: -0.006em;
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--background));
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
+  input::placeholder,
+  textarea::placeholder {
+    opacity: 1;
+    color: #9ca3af;
+  }
+  /* Tailwind 3 addBase() reset on bare inputs; forms plugin rules still win on
+     typed inputs because they are more specific. */
+  input {
+    border-width: 0;
+    padding: 0;
+  }
+  html,
+  body,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--scrollbar-thumb)) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: hsl(var(--scrollbar-thumb));
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--scrollbar-thumb-hover));
+  }
 }
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  color: hsl(var(--foreground));
-  text-wrap: balance;
-}
-
-h1 {
-  font-size: 1.5rem;
-}
-h2 {
-  font-size: 1.25rem;
-}
-h3 {
-  font-size: 1.0625rem;
-}
-h4 {
-  font-size: 0.9375rem;
-}
-h5 {
-  font-size: 0.875rem;
-}
-h6 {
-  font-size: 0.8125rem;
-}
-
-p {
-  margin-bottom: 0.75rem;
-}
+/*
+ * Compound element rules (specificity 0,1,1 and up). Tailwind 3 emitted these
+ * unlayered, so they beat same-specificity utilities such as `[&_p]:mb-4` on
+ * the markdown body; a Tailwind 4 @layer base rule would lose that tie. They
+ * stay unlayered for that reason.
+ */
 p:last-child {
   margin-bottom: 0;
-}
-
-a {
-  color: hsl(var(--primary));
-  text-decoration: none;
-  transition: color 150ms ease;
-}
-a:hover {
-  color: hsl(var(--primary-hover));
-}
-
-code {
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 0.875em;
-  font-feature-settings: "liga" 0;
-  padding: 0.1em 0.32em;
-  color: hsl(var(--foreground));
-  background-color: hsl(var(--muted));
-  border: 1px solid hsl(var(--border));
-  border-radius: 0.25rem;
-}
-
-pre {
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: 0.8125rem;
-  line-height: 1.65;
-  padding: 0.875rem 1rem;
-  background-color: hsl(var(--muted));
-  border: 1px solid hsl(var(--border));
-  border-radius: calc(var(--radius) - 2px);
-  overflow-x: auto;
-}
-
-pre code {
-  padding: 0;
-  border: 0;
-  background-color: transparent;
-}
-
-ul,
-ol {
-  padding-left: 1.25rem;
-  margin-bottom: 0.75rem;
 }
 ul:last-child,
 ol:last-child {
   margin-bottom: 0;
 }
-
-li {
-  margin-bottom: 0.1875rem;
-}
 li:last-child {
   margin-bottom: 0;
 }
-
-input,
-textarea,
-select {
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-}
-
-button {
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-  letter-spacing: inherit;
-  /* No `border: none` here. It resets border-style too, and an element rule
-     beats preflight's `* { border-style: solid }`, so every `border` utility on
-     a button rendered at 0px — outline buttons had no outline. Preflight already
-     zeroes the width; `.border` now turns it back on. */
-  background: none;
-  cursor: pointer;
+a:hover {
+  color: hsl(var(--primary-hover));
 }
 button:disabled {
   cursor: not-allowed;
 }
+
 
 /*
  * recharts positions its tooltip and its legend as sibling `absolute` boxes
@@ -426,6 +631,19 @@ button:disabled {
   z-index: 10;
 }
 
+/*
+ * Tailwind 3 drew `divide-y` as a top border on every row after the first;
+ * Tailwind 4 draws a bottom border on every row before the last. Same hairline
+ * count, but it sits one row-edge away, so the v3 edge is restored here. Kept
+ * unlayered so it beats the v4 utility, which is wrapped in @layer utilities.
+ */
+.divide-y > :not([hidden]) ~ :not([hidden]) {
+  border-top-width: 1px;
+  border-bottom-width: 0;
+}
+.divide-y > :not(:last-child) {
+  border-bottom-width: 0;
+}
 /* Tabular figures wherever numbers are compared down a column. */
 .tabular {
   font-variant-numeric: tabular-nums;
@@ -591,4 +809,92 @@ button:disabled {
   --w-rjv-copied-color: hsl(var(--muted-foreground));
   --w-rjv-copied-success-color: hsl(var(--success));
   --w-rjv-update-color: hsl(var(--warning));
+}
+
+/* Utilities Tailwind 3 generated from addUtilities() in tailwind.config.mjs. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* https://github.com/tailwindlabs/tailwindcss/discussions/12127 */
+@utility break-anywhere {
+  @supports (overflow-wrap: anywhere) {
+    overflow-wrap: anywhere;
+  }
+  @supports not (overflow-wrap: anywhere) {
+    word-break: break-word;
+  }
+}
+
+@utility no-number-spinner {
+  -moz-appearance: textfield;
+  &::-webkit-outer-spin-button {
+    -webkit-appearance: none !important;
+    margin: 0;
+  }
+  &::-webkit-inner-spin-button {
+    -webkit-appearance: none !important;
+    margin: 0;
+  }
+}
+
+@utility text-security {
+  text-security: disc;
+  -webkit-text-security: disc;
+  -moz-text-security: disc;
+}
+
+@utility display-sm {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 600;
+  letter-spacing: -0.011em;
+}
+
+@utility display-base {
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+@utility display-lg {
+  font-size: 1.5rem;
+  line-height: 2rem;
+  font-weight: 600;
+  letter-spacing: -0.024em;
+}
+
+@utility display-xl {
+  font-size: 1.875rem;
+  line-height: 2.25rem;
+  font-weight: 600;
+  letter-spacing: -0.028em;
+}
+
+@utility display-2xl {
+  font-size: 2.5rem;
+  line-height: 2.875rem;
+  font-weight: 600;
+  letter-spacing: -0.032em;
+}
+
+/* Small uppercase eyebrow labels. */
+@utility caps-label-sm {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+@utility caps-label-xs {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  font-weight: 600;
 }

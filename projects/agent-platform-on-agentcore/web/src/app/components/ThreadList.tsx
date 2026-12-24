@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ko } from "date-fns/locale";
 import { format } from "date-fns";
-import { Bot, Loader2, MessageSquare, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, MessageSquare, RefreshCw, LoaderCircle, Trash } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -362,7 +362,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                                 similar conversations apart. */}
                             <span className="flex w-full items-center gap-2.5">
                               {deletingThreadId === thread.id ? (
-                                <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin text-muted-foreground" />
+                                <LoaderCircle className="h-3 w-3 flex-shrink-0 animate-spin text-muted-foreground" />
                               ) : (
                                 // Idle is the resting state and needs no marker;
                                 // a dot on every row would just be noise.
@@ -415,7 +415,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
                                   onClick={() => handleDeleteThread(thread.id)}
                                   disabled={deletingThreadId === thread.id}
                                 >
-                                  <Trash2 className="size-3.5 text-destructive" />
+                                  <Trash className="size-3.5 text-destructive" />
                                   <span>Delete</span>
                                 </Button>
                               </div>
@@ -456,7 +456,7 @@ export function ThreadList({ onMutateReady }: ThreadListProps) {
           >
             {isLoadingMore ? (
               <>
-                <Loader2 className="size-3.5 animate-spin" />
+                <LoaderCircle className="size-3.5 animate-spin" />
                 Loading...
               </>
             ) : (

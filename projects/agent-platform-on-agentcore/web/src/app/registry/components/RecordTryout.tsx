@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { ArrowUp, Loader2, MessagesSquare, Wrench } from "lucide-react";
+import { ArrowUp, MessagesSquare, Wrench, LoaderCircle } from "lucide-react";
 import { useClient } from "@/providers/ClientProvider";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { applyAgentConfig } from "@/lib/agent-config";
@@ -159,7 +159,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
           )}
           {running && !answer && !activeTool && (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Loader2 className="size-3 animate-spin" />
+              <LoaderCircle className="size-3 animate-spin" />
               응답을 기다리는 중…
             </p>
           )}
@@ -201,7 +201,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
           aria-label="보내기"
         >
           {running ? (
-            <Loader2 className="size-3.5 animate-spin" />
+            <LoaderCircle className="size-3.5 animate-spin" />
           ) : (
             <ArrowUp className="size-3.5" />
           )}

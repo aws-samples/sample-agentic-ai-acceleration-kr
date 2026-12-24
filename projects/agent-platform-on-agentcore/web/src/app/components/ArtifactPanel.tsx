@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, Download, Loader2, Share2, X } from "lucide-react";
+import { Check, Copy, Download, Share2, X, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -151,7 +151,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
           <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
             {isFetching ? (
               <span className="inline-flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <LoaderCircle className="h-4 w-4 animate-spin" />
                 불러오는 중...
               </span>
             ) : (
@@ -244,7 +244,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
               }
             >
               {isSharing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <LoaderCircle className="h-4 w-4 animate-spin" />
               ) : (
                 <Share2 className="h-4 w-4" />
               )}

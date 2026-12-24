@@ -4,14 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQueryState } from "nuqs";
 import { useDefaultAgent } from "@/app/hooks/useDefaultAgent";
-import {
-  Bot,
-  Check,
-  ChevronDown,
-  Library,
-  Loader2,
-  Search,
-} from "lucide-react";
+import { Bot, Check, ChevronDown, Library, Search, LoaderCircle } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -180,7 +173,7 @@ export function AgentSwitcher({ className }: { className?: string }) {
         <div className="max-h-72 overflow-y-auto p-1">
           {records === null ? (
             <div className="flex items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               에이전트를 불러오는 중…
             </div>
           ) : error ? (

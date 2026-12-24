@@ -7,13 +7,7 @@ import React, {
   useEffect,
   useRef,
 } from "react";
-import {
-  FileText,
-  CheckCircle,
-  Circle,
-  Clock,
-  ChevronDown,
-} from "lucide-react";
+import { Circle, ChevronDown, FileText, CircleCheck, Clock } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { TodoItem, FileItem } from "@/app/types/types";
 import { useChatContext } from "@/providers/ChatProvider";
@@ -137,7 +131,7 @@ export const TasksFilesSidebar = React.memo<{
     switch (status) {
       case "completed":
         return (
-          <CheckCircle
+          <CircleCheck
             size={12}
             className="text-success"
           />

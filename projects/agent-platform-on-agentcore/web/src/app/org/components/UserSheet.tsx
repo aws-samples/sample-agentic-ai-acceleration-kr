@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -89,7 +89,7 @@ export function UserSheet({ user, teams, selfSub, showProvider, onClose, onChang
               </div>
               <div className="flex items-center gap-2">
                 <Button size="sm" disabled={busy !== null} onClick={() => run("save", () => updateOrgUser(user.sub, { role, teams: picked }), "저장됨")}>
-                  {busy === "save" && <Loader2 className="mr-1 size-3 animate-spin" />}저장
+                  {busy === "save" && <LoaderCircle className="mr-1 size-3 animate-spin" />}저장
                 </Button>
                 {note && <span className="text-xxs text-muted-foreground">{note}</span>}
                 {error && <span className="text-xxs text-destructive">{error}</span>}

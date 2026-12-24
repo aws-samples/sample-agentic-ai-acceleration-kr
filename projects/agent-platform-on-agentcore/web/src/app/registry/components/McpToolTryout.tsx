@@ -6,19 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  AlertTriangle,
-  Braces,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  FileJson,
-  Loader2,
-  Play,
-  Plug,
-  Sparkles,
-} from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, Play, TriangleExclamationPoint, Braces, FileBraces, LoaderCircle, Plug, Sparkles } from "lucide-react";
 import { JsonTree } from "@/app/components/JsonTree";
 import { useClient } from "@/providers/ClientProvider";
 import { cn, copyText } from "@/lib/utils";
@@ -46,10 +34,11 @@ interface ToolState {
 /**
  * Connect to a registered MCP server, list its tools, and call one.
  *
- * The registry equivalent of `RecordTryout`: a probe, not the MCP Inspector. The
- * Inspector page exists to reach *any* server from a hand-written config; this
- * only ever talks to the record that is open, so it takes no connection fields
- * and the endpoint is resolved server-side from the descriptor.
+ * The registry equivalent of `RecordTryout`. It only ever talks to the record
+ * that is open, so it takes no connection fields and the endpoint is resolved
+ * server-side from the descriptor. Keep it that way: a try-out that accepts a
+ * hand-written server config is the MCP inspector that was removed for running
+ * arbitrary commands on the server.
  *
  * Tools are fetched on demand rather than when the panel opens. A tools/list is
  * a live MCP session — a TCP connect plus an initialize round trip — and most
@@ -185,7 +174,7 @@ export function McpToolTryout({ record }: McpToolTryoutProps) {
             disabled={loading}
           >
             {loading ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <LoaderCircle className="size-3.5 animate-spin" />
             ) : (
               <Plug className="size-3.5" />
             )}
@@ -284,7 +273,7 @@ export function McpToolTryout({ record }: McpToolTryoutProps) {
                           disabled={state.running}
                         >
                           {state.running ? (
-                            <Loader2 className="size-3.5 animate-spin" />
+                            <LoaderCircle className="size-3.5 animate-spin" />
                           ) : (
                             <Play className="size-3.5" />
                           )}
@@ -320,7 +309,7 @@ function ConnectError({ error }: { error: string }) {
   return (
     <div className="space-y-1 text-xs leading-normal text-destructive">
       <p className="flex items-start gap-1.5">
-        <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+        <TriangleExclamationPoint className="mt-0.5 size-3 shrink-0" />
         {head}
       </p>
       {detail && (
@@ -469,7 +458,7 @@ function ToolResult({
               {showRaw ? (
                 <Braces className="size-2.5" />
               ) : (
-                <FileJson className="size-2.5" />
+                <FileBraces className="size-2.5" />
               )}
               {showRaw ? "트리" : "원본"}
             </Button>

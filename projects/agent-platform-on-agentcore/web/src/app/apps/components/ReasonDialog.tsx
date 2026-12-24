@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -94,7 +94,7 @@ export function ReasonDialog({
             disabled={busy || (required && !reason.trim())}
             onClick={confirm}
           >
-            {busy && <Loader2 className="size-4 animate-spin" />}
+            {busy && <LoaderCircle className="size-4 animate-spin" />}
             {confirmLabel}
           </Button>
         </DialogFooter>

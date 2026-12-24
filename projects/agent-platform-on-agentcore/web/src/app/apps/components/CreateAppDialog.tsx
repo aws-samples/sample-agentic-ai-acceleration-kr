@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -161,7 +161,7 @@ export function CreateAppDialog({
             취소
           </Button>
           <Button disabled={!canSubmit} onClick={submit}>
-            {saving && <Loader2 className="size-4 animate-spin" />}
+            {saving && <LoaderCircle className="size-4 animate-spin" />}
             올리기
           </Button>
         </DialogFooter>

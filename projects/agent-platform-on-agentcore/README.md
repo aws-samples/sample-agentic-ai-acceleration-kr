@@ -406,8 +406,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출하므�
   <sub>비용 위젯 — AgentCore 구성별 비용과 에이전트별 비용 트리맵</sub>
 </p>
 
-`/settings`(admin)에서는 일반 사용자에게 보일 메뉴, 모델 가격표, MCP Inspector(임의의 MCP
-서버에 연결해 툴을 직접 호출해 보는 도구)를 관리합니다.
+`/settings`(admin)에서는 일반 사용자에게 보일 메뉴와 모델 가격표를 관리합니다. 등록된 MCP
+서버의 툴은 레지스트리 패널에서 시험 호출합니다.
 
 <p align="center">
   <img src="docs/images/registry-mcp-tool-tryout.png" alt="MCP 툴 시험 호출 — 스키마대로 인자를 채워 실행하고 원본 결과를 봅니다" width="900"><br>

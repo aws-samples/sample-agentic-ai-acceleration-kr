@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useCallback, useState, useEffect } from "react";
-import { FileText, Copy, Download, Edit, Save, X, Loader2 } from "lucide-react";
+import { Copy, Download, Save, X, FileText, SquarePen, LoaderCircle } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -170,7 +170,7 @@ export const FileViewDialog = React.memo<{
                   className="h-8 px-2"
                   disabled={editDisabled}
                 >
-                  <Edit
+                  <SquarePen
                     size={16}
                     className="mr-1"
                   />
@@ -275,7 +275,7 @@ export const FileViewDialog = React.memo<{
               }
             >
               {fileUpdate.isMutating ? (
-                <Loader2
+                <LoaderCircle
                   size={16}
                   className="mr-1 animate-spin"
                 />

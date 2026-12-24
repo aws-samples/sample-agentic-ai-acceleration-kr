@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Copy, Loader2 } from "lucide-react";
+import { Copy, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -106,7 +106,7 @@ export function InviteDialog({ open, onOpenChange, teams, initialTeams = [], onI
           {result === null ? (
             <>
               <Button variant="outline" onClick={() => { reset(); onOpenChange(false); }} disabled={busy}>취소</Button>
-              <Button onClick={submit} disabled={emails.length === 0 || busy}>{busy && <Loader2 className="mr-1 size-3 animate-spin" />}초대</Button>
+              <Button onClick={submit} disabled={emails.length === 0 || busy}>{busy && <LoaderCircle className="mr-1 size-3 animate-spin" />}초대</Button>
             </>
           ) : (
             <Button onClick={() => { reset(); onOpenChange(false); }}>닫기</Button>

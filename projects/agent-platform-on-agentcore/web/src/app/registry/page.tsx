@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { AlertTriangle, Cloud, Library, Loader2, Plus, Sparkles } from "lucide-react";
+import { Library, Plus, TriangleExclamationPoint, Cloud, LoaderCircle, Sparkles } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -387,7 +387,7 @@ export default function RegistryPage() {
         />
 
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
@@ -528,7 +528,7 @@ export default function RegistryPage() {
                 onClick={() => void doDelete()}
                 disabled={deleting}
               >
-                {deleting && <Loader2 className="size-3.5 animate-spin" />}
+                {deleting && <LoaderCircle className="size-3.5 animate-spin" />}
                 삭제
               </Button>
             </DialogFooter>

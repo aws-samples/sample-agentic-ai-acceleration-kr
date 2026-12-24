@@ -42,9 +42,15 @@ resource "aws_dynamodb_table" "threads" {
       "scope-updated_at-index"           = "scope"           # every thread (admin)
     }
     content {
-      name            = global_secondary_index.key
-      hash_key        = global_secondary_index.value
-      range_key       = "updated_at"
+      name = global_secondary_index.key
+      key_schema {
+        attribute_name = global_secondary_index.value
+        key_type       = "HASH"
+      }
+      key_schema {
+        attribute_name = "updated_at"
+        key_type       = "RANGE"
+      }
       projection_type = "INCLUDE"
       # An index's own hash key is projected already and may not be listed.
       non_key_attributes = setsubtract(
@@ -89,9 +95,15 @@ resource "aws_dynamodb_table" "artifacts" {
   }
 
   global_secondary_index {
-    name            = "thread_id-created_at-index"
-    hash_key        = "thread_id"
-    range_key       = "created_at"
+    name = "thread_id-created_at-index"
+    key_schema {
+      attribute_name = "thread_id"
+      key_type       = "HASH"
+    }
+    key_schema {
+      attribute_name = "created_at"
+      key_type       = "RANGE"
+    }
     projection_type = "ALL"
   }
 }
@@ -128,9 +140,15 @@ resource "aws_dynamodb_table" "knowledge_bases" {
   # "My knowledge bases" is the common read, and it must be a query rather than
   # a scan of everyone's.
   global_secondary_index {
-    name            = "owner_id-created_at-index"
-    hash_key        = "owner_id"
-    range_key       = "created_at"
+    name = "owner_id-created_at-index"
+    key_schema {
+      attribute_name = "owner_id"
+      key_type       = "HASH"
+    }
+    key_schema {
+      attribute_name = "created_at"
+      key_type       = "RANGE"
+    }
     projection_type = "ALL"
   }
 }

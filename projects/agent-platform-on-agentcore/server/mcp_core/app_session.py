@@ -12,17 +12,7 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 import anyio
-from mcp.client.session import SUPPORTED_PROTOCOL_VERSIONS
-from mcp.types import (
-    ClientCapabilities,
-    ClientNotification,
-    ClientRequest,
-    InitializeRequest,
-    InitializeRequestParams,
-    InitializeResult,
-    InitializedNotification,
-    LATEST_PROTOCOL_VERSION,
-)
+from mcp.types import ClientCapabilities, PaginatedRequestParams
 
 from mcp_core.ui_meta import APP_MIME_TYPE, ui_client_capabilities
 
@@ -42,9 +32,7 @@ class UiResourcePayload:
 def build_client_capabilities() -> ClientCapabilities:
     """MCP Apps 지원을 선언하는 ClientCapabilities.
 
-    설치된 MCP SDK의 ClientCapabilities에는 `extensions` 필드가 없다 (SEP-1724 이전).
-    모델이 extra="allow"라서 추가 필드가 그대로 직렬화되므로 이렇게 통과시킨다.
-    SDK가 extensions를 정식 지원하면 이 우회는 제거 대상이다.
+    mcp 2.x의 ClientCapabilities는 `extensions` 필드를 정식으로 가진다 (SEP-1724).
     """
     return ClientCapabilities(**ui_client_capabilities())
 
@@ -164,12 +152,13 @@ def _sigv4_client_factory(url: str):
 
     정적 헤더로는 안 되는 이유: SigV4는 요청 본문과 경로까지 서명에 포함하므로
     요청마다 다시 계산해야 한다. 그래서 httpx auth 훅으로 붙인다.
+    mcp 2.x 전송은 httpx2 위에서 돌므로 훅과 클라이언트 모두 httpx2 것이다.
     """
     if not (_is_agentcore_runtime_url(url) or _is_agentcore_gateway_url(url)):
         return None
 
     import boto3
-    import httpx
+    import httpx2
     from botocore.auth import SigV4Auth
     from botocore.awsrequest import AWSRequest
 
@@ -180,7 +169,7 @@ def _sigv4_client_factory(url: str):
             "AgentCore MCP 엔드포인트는 SigV4가 필요하지만 AWS 자격증명을 찾을 수 없습니다."
         )
 
-    class _SigV4(httpx.Auth):
+    class _SigV4(httpx2.Auth):
         requires_request_body = True
 
         def auth_flow(self, request):
@@ -203,10 +192,10 @@ def _sigv4_client_factory(url: str):
             yield request
 
     def factory(headers=None, timeout=None, auth=None):
-        return httpx.AsyncClient(
+        return httpx2.AsyncClient(
             headers=headers,
             auth=_SigV4(),
-            timeout=timeout or httpx.Timeout(120.0),
+            timeout=timeout or httpx2.Timeout(120.0),
             # Never follow a redirect with a signed request: the auth hook would
             # sign for whatever host the response named.
             follow_redirects=False,
@@ -223,26 +212,17 @@ async def _async_session(url, streamablehttp_client, ClientSession):
     factory = _sigv4_client_factory(url)
     client_kwargs = {"httpx_client_factory": factory} if factory else {}
 
-    async with streamablehttp_client(url, **client_kwargs) as (read, write, _):
-        async with ClientSession(read, write) as session:
-            # Hand-roll the initialization because SDK's ClientSession.initialize() hardcodes
-            # capabilities internally and does not accept ClientCapabilities as a parameter.
-            # SEP-1724 predates SDK support for extensions, so we must inject them via the
-            # initialize request params directly.
-            req = InitializeRequest(
-                params=InitializeRequestParams(
-                    protocolVersion=LATEST_PROTOCOL_VERSION,
-                    capabilities=build_client_capabilities(),
-                    clientInfo=Implementation(name="bap", version="1.0.0"),
-                )
-            )
-            result = await session.send_request(
-                ClientRequest(root=req),
-                InitializeResult,
-            )
-            if result.protocolVersion not in SUPPORTED_PROTOCOL_VERSIONS:
-                raise RuntimeError(f"Unsupported protocol version from the server: {result.protocolVersion}")
-            await session.send_notification(ClientNotification(InitializedNotification()))
+    async with streamablehttp_client(url, **client_kwargs) as (read, write):
+        # SEP-1724: the MCP Apps extension rides in the session's `extensions`, which
+        # mcp 2.x merges into the initialize capabilities. initialize() also checks the
+        # negotiated version and sends `notifications/initialized`.
+        async with ClientSession(
+            read,
+            write,
+            client_info=Implementation(name="bap", version="1.0.0"),
+            extensions=build_client_capabilities().extensions,
+        ) as session:
+            await session.initialize()
             yield session
 
 
@@ -253,7 +233,8 @@ def open_session(url: str):
     Strands MCPClient는 read_resource가 없어서 이 저수준 API를 쓴다.
     """
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
+
+    from mcp_core.transport import streamablehttp_client
 
     class _Sync:
         def __init__(self, portal, session):
@@ -277,7 +258,7 @@ def open_session(url: str):
 
 
 async def _list_all_tools(session):
-    """Every tool the server lists, following `nextCursor` to the last page.
+    """Every tool the server lists, following `next_cursor` to the last page.
 
     An AgentCore gateway pages tools/list six at a time, so a first-page-only
     read saw the Lambda target's tools and nothing attached after it — the
@@ -288,9 +269,12 @@ async def _list_all_tools(session):
     tools = []
     cursor = None
     while True:
-        result = await (session.list_tools(cursor) if cursor else session.list_tools())
+        # mcp 2.x takes the cursor as `params`, and its model field is `next_cursor`
+        # (the wire key is nextCursor). Reading the camelCase name would return None
+        # and silently stop after the first page.
+        result = await session.list_tools(params=PaginatedRequestParams(cursor=cursor) if cursor else None)
         tools.extend(result.tools)
-        cursor = getattr(result, "nextCursor", None)
+        cursor = result.next_cursor
         if not cursor:
             return tools
 
@@ -314,7 +298,8 @@ def list_tools(url: str, timeout: float | None = None, *, _client_factory=None, 
     / `_session_cls` seams exist for tests; production passes neither.
     """
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
+
+    from mcp_core.transport import streamablehttp_client
 
     client = _client_factory or streamablehttp_client
     session_cls = _session_cls or ClientSession

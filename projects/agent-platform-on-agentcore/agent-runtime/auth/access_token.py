@@ -2,7 +2,8 @@
 import logging
 import os
 import time
-from mcp.client.streamable_http import streamablehttp_client
+
+from auth.mcp_transport import streamablehttp_client
 from auth.sigv4 import sigv4_httpx_client_factory
 
 logger = logging.getLogger(__name__)

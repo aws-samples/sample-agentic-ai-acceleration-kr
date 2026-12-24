@@ -112,8 +112,8 @@ def get_thread(
 def search_threads(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    sort_by: str = Query("updated_at", regex="^(updated_at|created_at)$"),
-    sort_order: str = Query("desc", regex="^(asc|desc)$"),
+    sort_by: str = Query("updated_at", pattern="^(updated_at|created_at)$"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     status: Optional[ThreadStatus] = Query(None),
     metadata: Optional[str] = Query(None),  # JSON string
     user: AuthUser = Depends(current_user),

@@ -41,20 +41,7 @@ import {
 import { BEDROCK_MODELS } from "@/lib/models";
 import { useAuth } from "@/providers/AuthProvider";
 import { fetchTeams } from "@/lib/settings";
-import {
-  AlertTriangle,
-  Blocks,
-  BookOpen,
-  Bot,
-  Check,
-  Loader2,
-  Pencil,
-  Sparkles,
-  Terminal,
-  Trash2,
-  Wrench,
-  X,
-} from "lucide-react";
+import { Blocks, Bot, Check, Pencil, Terminal, Wrench, X, TriangleExclamationPoint, BookOpen, LoaderCircle, Sparkles, Trash } from "lucide-react";
 import { useAppShell, useRequireRole } from "@/app/components/AppShell";
 import {
   composeHarness,
@@ -947,7 +934,7 @@ export default function HarnessPage() {
                                 onClick={() => registerHarness(harness)}
                               >
                                 {registering === harness.harness_arn && (
-                                  <Loader2 className="size-3.5 animate-spin" />
+                                  <LoaderCircle className="size-3.5 animate-spin" />
                                 )}
                                 {target?.retired ? "새 레코드로 재등록" : "레지스트리에 등록"}
                               </Button>
@@ -960,7 +947,7 @@ export default function HarnessPage() {
                                 onClick={() => startEdit(harness)}
                               >
                                 {loadingEdit === harness.harness_id ? (
-                                  <Loader2 className="size-3.5 animate-spin" />
+                                  <LoaderCircle className="size-3.5 animate-spin" />
                                 ) : (
                                   <Pencil className="size-3.5" />
                                 )}
@@ -973,7 +960,7 @@ export default function HarnessPage() {
                               className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                               onClick={() => removeHarness(harness.harness_id)}
                             >
-                              <Trash2 className="size-3.5" />
+                              <Trash className="size-3.5" />
                               삭제
                             </Button>
                           </div>
@@ -990,13 +977,13 @@ export default function HarnessPage() {
 
       <PageBody>
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
 
         {notice && (
-          <Notice tone="warning" icon={AlertTriangle}>
+          <Notice tone="warning" icon={TriangleExclamationPoint}>
             {notice}
           </Notice>
         )}
@@ -1005,7 +992,7 @@ export default function HarnessPage() {
           <LoadingState label="카탈로그를 불러오는 중…" />
         ) : !catalog?.configured ? (
           <EmptyState
-            icon={AlertTriangle}
+            icon={TriangleExclamationPoint}
             title="하네스 실행 역할이 설정되지 않았습니다"
             description={
               <>
@@ -1026,7 +1013,7 @@ export default function HarnessPage() {
               )}
 
               {editing && unmatched.length > 0 && (
-                <Notice tone="error" icon={AlertTriangle}>
+                <Notice tone="error" icon={TriangleExclamationPoint}>
                   다음 구성요소는 카탈로그에서 찾을 수 없어 저장 시 제거됩니다:
                   <ul className="mt-1 list-disc pl-4 font-mono text-xxs">
                     {unmatched.map((item) => (
@@ -1580,7 +1567,7 @@ export default function HarnessPage() {
                   </Button>
                 ) : (
                   <Button disabled={saving || !stepOneValid} onClick={submit}>
-                    {saving && <Loader2 className="size-4 animate-spin" />}
+                    {saving && <LoaderCircle className="size-4 animate-spin" />}
                     {saving
                       ? savingPhase ?? (editing ? "하네스를 수정하는 중…" : "하네스를 생성하는 중…")
                       : editing

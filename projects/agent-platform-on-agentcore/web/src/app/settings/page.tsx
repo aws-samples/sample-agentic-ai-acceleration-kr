@@ -6,7 +6,6 @@ import { Settings } from "lucide-react";
 
 import { PageBody, PageHeader } from "@/app/components/PageHeader";
 import { useRequireRole } from "@/app/components/AppShell";
-import { McpInspector } from "@/app/components/McpInspector";
 import { RateCardPanel } from "@/app/insights/components/RateCardPanel";
 import { PlotStack } from "@/app/insights/components/charts";
 import { SectionCard } from "@/components/ui/section-card";
@@ -22,14 +21,16 @@ import {
 
 /**
  * Platform settings: the things an admin edits that change what the other
- * pages show. Three tabs, each a thing an admin does rarely and deliberately:
+ * pages show. Two tabs, each a thing an admin does rarely and deliberately:
  *
  * - **메뉴**: which sidebar menus plain users see. Admins always see all.
  * - **모델 토큰 가격**: the rate card the ledger prices turns with. Started as an
  *   Insights widget; among a page of figures a form reads as one more chart.
- * - **MCP 도구**: the MCP inspector, formerly its own top-level menu.
  *
- * `?tab=` selects the tab, so the old `/mcp` route can land on the inspector.
+ * `?tab=` selects the tab. The MCP inspector tab is gone: it connected the
+ * server to any hand-written MCP config (stdio commands included), which is
+ * command execution with the server's role. Registered MCP records are still
+ * tried out from the registry panel.
  * 팀 관리는 /org (`?tab=teams` 는 거기로 보낸다).
  *
  * The rate window is fixed at 30 days: this page asks "which models has the
@@ -37,7 +38,7 @@ import {
  * ten days ago and still has unpriced turns on the dashboard.
  */
 const RATE_WINDOW_DAYS = 30;
-const TABS = ["menus", "rates", "mcp"] as const;
+const TABS = ["menus", "rates"] as const;
 type Tab = (typeof TABS)[number];
 
 /** One switch per menu a plain user can see; saved on every flip. */
@@ -142,7 +143,6 @@ function SettingsPageInner() {
             <TabsList variant="line">
               <TabsTrigger value="menus">메뉴</TabsTrigger>
               <TabsTrigger value="rates">모델 토큰 가격</TabsTrigger>
-              <TabsTrigger value="mcp">MCP 도구</TabsTrigger>
             </TabsList>
             <TabsContent value="menus">
               <SectionCard
@@ -162,15 +162,6 @@ function SettingsPageInner() {
                 <PlotStack>
                   <RateCardPanel days={RATE_WINDOW_DAYS} />
                 </PlotStack>
-              </SectionCard>
-            </TabsContent>
-            <TabsContent value="mcp">
-              <SectionCard
-                title="MCP 도구"
-                description="MCP 서버에 연결해 도구 목록을 확인하고 하나씩 호출해 봅니다. 게이트웨이나 외부 MCP 서버가 살아 있는지 점검할 때 씁니다."
-                bodyClassName="@container"
-              >
-                <McpInspector />
               </SectionCard>
             </TabsContent>
           </Tabs>

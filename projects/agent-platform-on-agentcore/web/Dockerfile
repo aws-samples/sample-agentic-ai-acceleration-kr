@@ -1,13 +1,15 @@
-FROM node:20-slim AS builder
+FROM node:26-slim AS builder
 WORKDIR /app
 
 COPY package.json yarn.lock ./
-RUN corepack enable && yarn install --frozen-lockfile
+# Node 25+ ships neither corepack nor yarn, so install the yarn that
+# package.json's packageManager names.
+RUN npm install -g --no-fund --no-audit yarn@1.22.22 && yarn install --frozen-lockfile
 
 COPY . .
 RUN yarn build
 
-FROM node:20-slim AS runner
+FROM node:26-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
@@ -21,4 +23,6 @@ COPY --from=builder /app/next.config.ts ./next.config.ts
 
 USER node
 EXPOSE 3000
-CMD ["yarn", "start"]
+# Next directly, not `yarn start`: the runner has no yarn, and without a wrapper
+# process the server gets ECS's SIGTERM itself.
+CMD ["node_modules/.bin/next", "start"]

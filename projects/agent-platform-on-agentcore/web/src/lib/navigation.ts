@@ -10,17 +10,7 @@
  *   build     — assembling and registering agents and their parts
  *   admin     — running the platform (usage, people, settings); admin-only
  */
-import {
-  AppWindow,
-  BarChart3,
-  Blocks,
-  BookOpen,
-  Building2,
-  Library,
-  MessagesSquare,
-  Settings,
-  type LucideIcon,
-} from "lucide-react";
+import { Blocks, Library, MessagesSquare, Settings, type LucideIcon, AppWindow, ChartColumn, BookOpen, BuildingComplex } from "lucide-react";
 
 export type NavGroupKey = "workspace" | "build" | "admin";
 
@@ -49,8 +39,8 @@ export const NAV_ENTRIES: NavEntry[] = [
   { key: "harness", label: "에이전트 하네스", icon: Blocks, href: "/harness", group: "build" },
   // The server gates these on admin too; hiding them only removes a door a
   // plain user cannot walk through anyway.
-  { key: "insights", label: "인사이트", icon: BarChart3, href: "/insights", group: "admin", roles: ["admin"] },
-  { key: "org", label: "조직", icon: Building2, href: "/org", group: "admin", roles: ["admin"] },
+  { key: "insights", label: "인사이트", icon: ChartColumn, href: "/insights", group: "admin", roles: ["admin"] },
+  { key: "org", label: "조직", icon: BuildingComplex, href: "/org", group: "admin", roles: ["admin"] },
   { key: "settings", label: "설정", icon: Settings, href: "/settings", group: "admin", roles: ["admin"] },
 ];
 

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { ExternalLink, RefreshCw, TriangleExclamationPoint, LoaderCircle, Trash } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -196,7 +196,7 @@ export function ManageSheet({
           </SheetHeader>
 
           {loadError && (
-            <Notice tone="error" icon={AlertTriangle}>
+            <Notice tone="error" icon={TriangleExclamationPoint}>
               {loadError}
             </Notice>
           )}
@@ -205,7 +205,7 @@ export function ManageSheet({
           {app && (
             <div className="grid gap-5">
               {actionError && (
-                <Notice tone="error" icon={AlertTriangle}>
+                <Notice tone="error" icon={TriangleExclamationPoint}>
                   {actionError}
                 </Notice>
               )}
@@ -242,7 +242,7 @@ export function ManageSheet({
                       disabled={busy !== null || app.status === "provisioning"}
                       onClick={() => setDeleteOpen(true)}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash className="size-3.5" />
                       앱 삭제
                     </Button>
                   </div>
@@ -271,7 +271,7 @@ export function ManageSheet({
               취소
             </Button>
             <Button variant="destructive" disabled={busy !== null} onClick={removeApp}>
-              {busy === "delete" && <Loader2 className="size-4 animate-spin" />}
+              {busy === "delete" && <LoaderCircle className="size-4 animate-spin" />}
               삭제
             </Button>
           </DialogFooter>
@@ -306,11 +306,11 @@ function StatusSection({
       {app.status === "error" && (
         <Notice
           tone="error"
-          icon={AlertTriangle}
+          icon={TriangleExclamationPoint}
           action={
             <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>
               {retrying ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <LoaderCircle className="size-3.5 animate-spin" />
               ) : (
                 <RefreshCw className="size-3.5" />
               )}
@@ -326,7 +326,7 @@ function StatusSection({
       )}
 
       {app.status === "suspended" && (
-        <Notice tone="warning" icon={AlertTriangle}>
+        <Notice tone="warning" icon={TriangleExclamationPoint}>
           관리자가 중지했습니다.{app.suspended_reason ? ` ${app.suspended_reason}` : ""}
         </Notice>
       )}
@@ -604,7 +604,7 @@ function VersionsSection({
               disabled={busy || !selection || reportBlocks(selection.report)}
               onClick={onUpload}
             >
-              {uploading && <Loader2 className="size-3.5 animate-spin" />}
+              {uploading && <LoaderCircle className="size-3.5 animate-spin" />}
               올리기
             </Button>
           </div>

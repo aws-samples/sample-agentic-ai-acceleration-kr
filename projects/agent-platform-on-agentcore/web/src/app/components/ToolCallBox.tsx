@@ -1,21 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useCallback, useEffect } from "react";
-import {
-  ChevronDown,
-  ChevronUp,
-  Terminal,
-  AlertCircle,
-  Loader2,
-  CircleCheckBigIcon,
-  StopCircle,
-  Braces,
-  FileJson,
-  Copy,
-  Check,
-  FileText,
-  Type,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Terminal, Copy, Check, Type, CircleExclamationPoint, LoaderCircle, CircleCheckBig, CircleStop, Braces, FileBraces, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ToolCall } from "@/app/types/types";
 import { cn, copyText } from "@/lib/utils";
@@ -66,7 +52,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
     const { name, args, result, status } = useMemo(() => {
       const toolName = toolCall.name || "Unknown Tool";
       const toolArgs = toolCall.args || "{}";
-      let parsedArgs = {};
+      let parsedArgs: Record<string, unknown>;
       try {
         parsedArgs =
           typeof toolArgs === "string" ? JSON.parse(toolArgs) : toolArgs;
@@ -234,28 +220,28 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
       switch (status) {
         case "completed":
           return (
-            <CircleCheckBigIcon
+            <CircleCheckBig
               size={13}
               className="text-muted-foreground"
             />
           );
         case "error":
           return (
-            <AlertCircle
+            <CircleExclamationPoint
               size={13}
               className="text-destructive"
             />
           );
         case "pending":
           return (
-            <Loader2
+            <LoaderCircle
               size={13}
               className="animate-spin"
             />
           );
         case "interrupted":
           return (
-            <StopCircle
+            <CircleStop
               size={13}
               className="text-warning"
             />
@@ -457,7 +443,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
                         {showRaw ? (
                           <Braces className="size-2.5" />
                         ) : (
-                          <FileJson className="size-2.5" />
+                          <FileBraces className="size-2.5" />
                         )}
                         {showRaw ? "트리" : "원본"}
                       </Button>
