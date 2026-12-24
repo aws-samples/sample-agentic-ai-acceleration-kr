@@ -72,17 +72,19 @@ function SortableWidgetItem({
       ref={setNodeRef}
       style={style}
       className={cn(
-        "rounded-lg border bg-card shadow-sm",
+        "rounded-lg border border-border bg-card text-card-foreground shadow-xs",
         spanClass(widget.span),
       )}
     >
+      {/* Same header as SectionCard (py-3, hairline, text-sm semibold). The whole
+          bar is the drag handle, so it carries the grab cursor, not just the grip. */}
       <div
-        className="flex items-center gap-2 border-b px-4 py-3"
+        className="flex items-center gap-2 border-b border-border px-4 py-3 cursor-grab active:cursor-grabbing"
         {...attributes}
         {...listeners}
       >
-        <GripVertical className="size-4 cursor-grab text-muted-foreground active:cursor-grabbing" />
-        <h3 className="text-sm font-semibold">{config.title}</h3>
+        <GripVertical className="size-4 shrink-0 text-muted-foreground" />
+        <h3 className="text-base font-semibold tracking-tight">{config.title}</h3>
       </div>
       {/*
        * `@container` so the plots inside size against this card, not the viewport.

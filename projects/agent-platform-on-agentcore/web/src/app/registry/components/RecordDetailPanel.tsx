@@ -11,6 +11,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import {
+  Blocks,
   Loader2,
   MessagesSquare,
   Pencil,
@@ -41,6 +42,7 @@ import {
   mcpEndpoint,
   mcpGatewayArn,
   STATUS_ACTIONS,
+  STATUS_ACTION_LABELS,
 } from "./shared";
 
 interface RecordDetailPanelProps {
@@ -55,6 +57,13 @@ interface RecordDetailPanelProps {
   // When Task 8 adds the RecordEditDialog, this will be wired up.
   onEdit?: (detail: RegistryRecordDetail) => void;
   onDelete?: (detail: RegistryRecordDetail) => void;
+  /**
+   * Harness-backed agents are recomposed and deleted here rather than from a
+   * second list on the harness page. Recomposing opens the harness wizard with
+   * this harness loaded; deleting also retires the record.
+   */
+  onRecomposeHarness?: (harness: HarnessSummary) => void;
+  onDeleteHarness?: (harness: HarnessSummary) => void;
   /** Re-read the record after something changed it out from under the panel. */
   onRefresh?: () => void;
   /**
@@ -75,9 +84,9 @@ function humanSourceType(sourceType?: string | null): string {
 function credentialLabel(credential: "none" | "iam" | "oauth"): string {
   switch (credential) {
     case "none":
-      return "None (public)";
+      return "없음 (공개)";
     case "iam":
-      return "IAM (platform sync role)";
+      return "IAM (플랫폼 동기화 역할)";
     case "oauth":
       return "OAuth";
   }
@@ -89,7 +98,7 @@ function credentialLabel(credential: "none" | "iam" | "oauth"): string {
  * stored value can never become a javascript: link.
  */
 function renderMetaValue(value: string | boolean) {
-  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "boolean") return value ? "예" : "아니오";
   if (/^https?:\/\//i.test(value)) {
     return (
       <a
@@ -115,6 +124,8 @@ export function RecordDetailPanel({
   onStatus,
   onEdit,
   onDelete,
+  onRecomposeHarness,
+  onDeleteHarness,
   onRefresh,
   onOpenRecord,
 }: RecordDetailPanelProps) {
@@ -146,7 +157,7 @@ export function RecordDetailPanel({
       <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-[640px]">
         {!detail ? (
           <div className="flex flex-1 items-center justify-center">
-            <SheetTitle className="sr-only">Loading agent detail</SheetTitle>
+            <SheetTitle className="sr-only">에이전트 상세 불러오는 중</SheetTitle>
             <Loader2 className="size-5 animate-spin text-muted-foreground" />
           </div>
         ) : (
@@ -175,21 +186,21 @@ export function RecordDetailPanel({
                 )}
                 {detail.harness_arn && (
                   <Badge shape="tag" variant="default">
-                    Harness
+                    하네스
                   </Badge>
                 )}
                 {detail.auto_detected && (
                   <Badge shape="tag" variant="secondary">
-                    Auto-detected
+                    자동 감지
                   </Badge>
                 )}
                 {detail.compliance_status === "NON_COMPLIANT" && (
                   <Badge
                     shape="tag"
                     variant="destructive"
-                    title="메타데이터 스키마가 바뀌어 현재 값이 규칙에 맞지 않습니다. Edit에서 값을 고쳐주세요."
+                    title="메타데이터 스키마가 바뀌어 현재 값이 규칙에 맞지 않습니다. 편집에서 값을 고쳐주세요."
                   >
-                    Metadata non-compliant
+                    메타데이터 규칙 위반
                   </Badge>
                 )}
               </div>
@@ -229,8 +240,8 @@ export function RecordDetailPanel({
                 className="group rounded-md border border-border"
                 onToggle={(e) => setUsageOpen(e.currentTarget.open)}
               >
-                <summary className="cursor-pointer select-none px-3 py-2 caps-label-xs text-muted-foreground transition-colors hover:text-foreground">
-                  Usage
+                <summary className="cursor-pointer select-none px-3 py-2 text-xxs font-semibold text-muted-foreground transition-colors hover:text-foreground">
+                  사용량
                 </summary>
                 <div className="border-t border-border px-3 py-3">
                   {usageOpen && (
@@ -249,15 +260,15 @@ export function RecordDetailPanel({
                 </div>
               </details>
 
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Created" value={formatTime(detail.created_at)} />
-                <Field label="Updated" value={formatTime(detail.updated_at)} />
+              <div className="grid grid-cols-2 gap-4">
+                <Field label="생성" value={formatTime(detail.created_at)} />
+                <Field label="수정" value={formatTime(detail.updated_at)} />
               </div>
 
               {metaEntries.length > 0 && (
                 <div>
-                  <p className="mb-1.5 caps-label-xs text-muted-foreground">
-                    Custom metadata
+                  <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                    메타데이터
                   </p>
                   <dl className="divide-y divide-border overflow-hidden rounded-md border border-border">
                     {metaEntries.map(([key, value]) => (
@@ -277,8 +288,8 @@ export function RecordDetailPanel({
 
               {detail.auto_detected && (
                 <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3">
-                  <p className="caps-label-xs text-muted-foreground">Provenance</p>
-                  <Field label="Source" value={humanSourceType(detail.source_type)} />
+                  <p className="text-xxs font-semibold text-muted-foreground">출처</p>
+                  <Field label="리소스 종류" value={humanSourceType(detail.source_type)} />
                   {detail.source_arn && (
                     <Field label="Source ARN" value={detail.source_arn} mono />
                   )}
@@ -291,7 +302,7 @@ export function RecordDetailPanel({
               {detail.sync_source && (
                 <div className="space-y-3 rounded-md border border-border p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="caps-label-xs text-muted-foreground">Synchronization</p>
+                    <p className="text-xxs font-semibold text-muted-foreground">동기화</p>
                     {isAdmin && (
                       <Button
                         size="sm"
@@ -302,13 +313,13 @@ export function RecordDetailPanel({
                         <RefreshCw
                           className={cn("size-3.5", syncing && "animate-spin")}
                         />
-                        Re-sync
+                        다시 동기화
                       </Button>
                     )}
                   </div>
                   <Field label="URL" value={detail.sync_source.url} mono />
                   <Field
-                    label="Credential"
+                    label="자격 증명"
                     value={credentialLabel(detail.sync_source.credential)}
                   />
                 </div>
@@ -334,20 +345,20 @@ export function RecordDetailPanel({
                   same idiom as the raw descriptor. */}
               {isAdmin && (
                 <details className="group rounded-md border border-border">
-                  <summary className="cursor-pointer select-none px-3 py-2 caps-label-xs text-muted-foreground transition-colors hover:text-foreground">
-                    System info
+                  <summary className="cursor-pointer select-none px-3 py-2 text-xxs font-semibold text-muted-foreground transition-colors hover:text-foreground">
+                    시스템 정보
                   </summary>
                   <div className="space-y-3 border-t border-border px-3 py-3">
-                    <Field label="Record id" value={detail.record_id} mono />
+                    <Field label="레코드 ID" value={detail.record_id} mono />
                     {detail.record_arn && (
-                      <Field label="Record ARN" value={detail.record_arn} mono />
+                      <Field label="레코드 ARN" value={detail.record_arn} mono />
                     )}
                     {detail.harness_arn && (
-                      <Field label="Harness ARN" value={detail.harness_arn} mono />
+                      <Field label="하네스 ARN" value={detail.harness_arn} mono />
                     )}
                     {detail.agent_runtime_arn && (
                       <Field
-                        label="Agent runtime ARN"
+                        label="에이전트 런타임 ARN"
                         value={detail.agent_runtime_arn}
                         mono
                       />
@@ -355,8 +366,8 @@ export function RecordDetailPanel({
                     <McpSystemInfo record={detail} />
                     {detail.descriptor_content != null && (
                       <div>
-                        <p className="mb-0.5 caps-label-xs text-muted-foreground">
-                          Raw descriptor
+                        <p className="mb-0.5 text-xxs font-semibold text-muted-foreground">
+                          원본 디스크립터
                         </p>
                         <pre className="max-h-64 overflow-auto text-xs">
                           {typeof detail.descriptor_content === "string"
@@ -374,13 +385,28 @@ export function RecordDetailPanel({
               {isChattable(detail) && (
                 <Button size="sm" onClick={() => onChat(detail)}>
                   <MessagesSquare className="size-3.5" />
-                  Chat with this agent
+                  이 에이전트와 채팅
+                </Button>
+              )}
+              {/* Edit is admin-only, matching PUT /api/harnesses: a harness has
+                  no owner, so recomposing one changes an agent other people
+                  already use. Only READY harnesses can be updated. */}
+              {isAdmin && harness && onRecomposeHarness && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={harness.status !== "READY"}
+                  title={harness.status !== "READY" ? "준비된 하네스만 수정할 수 있습니다" : undefined}
+                  onClick={() => onRecomposeHarness(harness)}
+                >
+                  <Blocks className="size-3.5" />
+                  구성 수정
                 </Button>
               )}
               {isAdmin && detail.status !== "DEPRECATED" && onEdit && (
                 <Button size="sm" variant="outline" onClick={() => onEdit(detail)}>
                   <Pencil className="size-3.5" />
-                  Edit
+                  편집
                 </Button>
               )}
               {isAdmin && detail.status === "DEPRECATED" && onDelete && (
@@ -391,7 +417,7 @@ export function RecordDetailPanel({
                   onClick={() => onDelete(detail)}
                 >
                   <Trash2 className="size-3.5" />
-                  Delete
+                  삭제
                 </Button>
               )}
               {/* Lifecycle verbs are pushed right and rendered quietly: they
@@ -399,15 +425,24 @@ export function RecordDetailPanel({
                   weight as Chat. */}
               {isAdmin && (
                 <div className="ml-auto flex flex-wrap items-center gap-0.5">
+                  {harness && onDeleteHarness && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => onDeleteHarness(harness)}
+                    >
+                      하네스 삭제
+                    </Button>
+                  )}
                   {STATUS_ACTIONS.map((action) => (
                     <Button
                       key={action}
                       size="sm"
                       variant="ghost"
-                      className="capitalize"
                       onClick={() => onStatus(detail.record_id, action)}
                     >
-                      {action}
+                      {STATUS_ACTION_LABELS[action]}
                     </Button>
                   ))}
                 </div>

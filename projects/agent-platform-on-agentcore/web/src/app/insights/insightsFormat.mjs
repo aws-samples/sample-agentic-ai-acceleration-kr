@@ -454,7 +454,7 @@ export const COMPONENT_LABELS = {
   browser: "Browser",
   code_interpreter: "Code Interpreter",
   web_search: "Web Search",
-  knowledge_base: "Knowledge Base",
+  knowledge_base: "지식 베이스",
   evaluations: "Evaluations",
   data_transfer: "Data Transfer",
   policy: "Policy",

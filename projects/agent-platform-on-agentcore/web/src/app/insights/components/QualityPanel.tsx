@@ -191,12 +191,12 @@ export function QualityPanel({ recordId }: { recordId: string }) {
       {!forbidden && (
         <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2">
           <div className="space-y-1">
-            <div className="text-xxs font-medium text-muted-foreground">대상 스레드</div>
+            <div className="text-xxs font-medium text-muted-foreground">대상 대화</div>
             {threads === null ? (
-              <p className="text-xxs text-muted-foreground">스레드를 읽고 있습니다…</p>
+              <p className="text-xxs text-muted-foreground">대화를 불러오는 중…</p>
             ) : threads.length === 0 ? (
               <p className="text-xxs text-muted-foreground">
-                이 에이전트로 열린 스레드가 없어 평가할 대상이 없습니다.
+                이 에이전트로 열린 대화가 없어 평가할 대상이 없습니다.
               </p>
             ) : (
               <ThreadPicker
@@ -228,7 +228,7 @@ export function QualityPanel({ recordId }: { recordId: string }) {
             size="sm"
             disabled={busy || running || !canStart}
             onClick={() => void start()}
-            title="고른 스레드를 고른 평가자로 채점합니다. 판정 모델 호출만큼 요금이 붙습니다."
+            title="고른 대화를 고른 평가자로 채점합니다. 판정 모델 호출만큼 요금이 붙습니다."
           >
             <Play className={cn("size-3.5", busy && "animate-pulse")} />
             평가 실행
@@ -246,7 +246,7 @@ export function QualityPanel({ recordId }: { recordId: string }) {
           <span className={cn("text-xxs", overCap ? "text-destructive" : "text-muted-foreground")}>
             {overCap
               ? `평가자는 한 번에 ${MAX_EVALUATORS}개까지입니다`
-              : `스레드 ${selectedThreads.size}개 × 평가자 ${selectedEvaluators.size}개가 채점됩니다`}
+              : `대화 ${selectedThreads.size}개 × 평가자 ${selectedEvaluators.size}개가 채점됩니다`}
           </span>
         )}
       </div>

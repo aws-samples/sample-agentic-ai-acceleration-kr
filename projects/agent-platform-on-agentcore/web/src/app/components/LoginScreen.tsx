@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Bot, KeyRound, LogIn } from "lucide-react";
+import { KeyRound, LogIn } from "lucide-react";
+import { BrandMark } from "@/app/components/AppSidebar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -71,7 +72,13 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="relative flex h-screen items-center justify-center bg-background px-4">
+    <div className="relative flex h-screen items-center justify-center overflow-hidden bg-background px-4">
+      {/* A faint brand wash behind the card, so the one screen everybody sees
+          first does not read as an unstyled page. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-80 bg-gradient-to-b from-primary-tint to-transparent"
+      />
       {/* The login screen renders outside AppShell, so it needs its own control —
           otherwise the theme is unreachable until after signing in. */}
       <TooltipProvider delayDuration={0}>
@@ -80,16 +87,16 @@ export function LoginScreen() {
         </div>
       </TooltipProvider>
 
-      <div className="w-full max-w-sm">
-        <div className="mb-8 flex flex-col items-center text-center">
-          <div className="mb-4 flex size-11 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-raised">
-            <Bot className="size-5" />
-          </div>
-          <h1 className="display-lg">Agent Platform</h1>
-          <p className="mt-1 text-sm text-muted-foreground">계속하려면 로그인하세요</p>
+      <div className="relative w-full max-w-sm">
+        <div className="mb-7 flex flex-col items-center text-center">
+          <BrandMark className="mb-4 size-11 rounded-lg [&_svg]:size-6" />
+          <h1 className="text-2xl font-semibold tracking-tight">Agent Platform</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            조직 계정으로 로그인하세요
+          </p>
         </div>
 
-        <div className="flex flex-col gap-3.5 rounded-lg border border-border bg-card p-5 shadow-md">
+        <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6 shadow-lg">
           {providers === null && (
             <p className="text-center text-sm text-muted-foreground">불러오는 중…</p>
           )}
@@ -129,7 +136,7 @@ export function LoginScreen() {
                 className="mt-1"
               >
                 <LogIn className="size-4" />
-                {submitting === "cognito" ? "로그인 중..." : "로그인"}
+                {submitting === "cognito" ? "로그인 중…" : "로그인"}
               </Button>
             </form>
           )}
@@ -165,6 +172,9 @@ export function LoginScreen() {
             </p>
           )}
         </div>
+        <p className="mt-6 text-center text-xxs text-muted-foreground">
+          on Amazon Bedrock AgentCore
+        </p>
       </div>
     </div>
   );

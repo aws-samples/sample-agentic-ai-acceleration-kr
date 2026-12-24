@@ -33,9 +33,12 @@ export default {
   theme: {
     extend: {
       fontSize: {
-        xxs: ["0.6875rem", { lineHeight: "1rem", letterSpacing: "0.01em" }],
-        xs: ["0.75rem", { lineHeight: "1.0625rem" }],
-        sm: ["0.8125rem", { lineHeight: "1.1875rem" }],
+        // The small steps sit 1px above a Latin-only scale: Hangul is denser
+        // than Latin at the same size, and 11px Korean blurs into blobs.
+        // 12px is the floor for anything a person has to read.
+        xxs: ["0.75rem", { lineHeight: "1rem" }],
+        xs: ["0.8125rem", { lineHeight: "1.125rem" }],
+        sm: ["0.875rem", { lineHeight: "1.25rem" }],
         base: ["0.9375rem", { lineHeight: "1.45rem" }],
         lg: ["1.0625rem", { lineHeight: "1.5rem", letterSpacing: "-0.014em" }],
         xl: ["1.25rem", { lineHeight: "1.75rem", letterSpacing: "-0.02em" }],
@@ -63,7 +66,10 @@ export default {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
-        xs: "3px",
+        xs: "calc(var(--radius) - 5px)",
+        xl: "calc(var(--radius) + 4px)",
+        "2xl": "calc(var(--radius) + 8px)",
+        "3xl": "calc(var(--radius) + 12px)",
       },
       boxShadow: {
         /* Deliberately restrained: surfaces separate by hairline + background
@@ -171,6 +177,12 @@ export default {
         },
         sidebar: {
           DEFAULT: withOpacity("--sidebar"),
+        },
+        dot: {
+          success: withOpacity("--dot-success"),
+          warning: withOpacity("--dot-warning"),
+          destructive: withOpacity("--dot-destructive"),
+          info: withOpacity("--dot-info"),
         },
       },
       keyframes: {
@@ -361,15 +373,15 @@ export default {
         /* Small uppercase eyebrow labels — section headers, table headers,
            metadata keys. Kept as a utility so the tracking stays consistent. */
         ".caps-label-sm": {
-          fontSize: "0.75rem",
-          lineHeight: "1rem",
+          fontSize: "0.8125rem",
+          lineHeight: "1.125rem",
           letterSpacing: "0.05em",
           textTransform: "uppercase",
           fontWeight: "600",
         },
         ".caps-label-xs": {
-          fontSize: "0.6875rem",
-          lineHeight: "0.9375rem",
+          fontSize: "0.75rem",
+          lineHeight: "1rem",
           letterSpacing: "0.055em",
           textTransform: "uppercase",
           fontWeight: "600",

@@ -146,9 +146,9 @@ export function CreateKnowledgeDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>새 Knowledge Base</DialogTitle>
+          <DialogTitle>새 지식 베이스</DialogTitle>
           <DialogDescription>
-            생성에는 3~6분이 걸립니다. 진행 상황은 목록에서 확인할 수 있습니다.
+            만드는 데 3~6분이 걸리며, 진행 상황은 목록에서 볼 수 있습니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -171,7 +171,7 @@ export function CreateKnowledgeDialog({
                       "flex items-start gap-3 rounded-md border p-3 text-left",
                       "transition-colors duration-150",
                       "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                      active ? "border-primary bg-primary/5" : "hover:bg-muted/50",
+                      active ? "border-primary bg-primary-tint/50" : "hover:bg-muted/50",
                       unavailable && "cursor-not-allowed opacity-60"
                     )}
                   >
@@ -189,7 +189,7 @@ export function CreateKnowledgeDialog({
               })}
             </div>
             <p className="text-xs text-muted-foreground">
-              소스는 생성 후 바꿀 수 없습니다.
+              소스는 만든 뒤에 바꿀 수 없습니다.
             </p>
           </div>
 
@@ -197,8 +197,8 @@ export function CreateKnowledgeDialog({
             <div className="grid gap-3 rounded-md border bg-muted/30 p-3">
               {!external && (
                 <p className="text-xs text-muted-foreground">
-                  이 Knowledge Base 전용 S3 폴더가 만들어집니다. 파일은 여기서 올리거나,
-                  생성 후 표시되는 경로에 직접 넣고 동기화하면 됩니다.
+                  이 지식 베이스 전용 S3 폴더가 만들어집니다. 파일은 여기서 올리거나,
+                  만든 뒤 표시되는 경로에 직접 넣고 동기화하면 됩니다.
                 </p>
               )}
               {isAdmin && (info?.buckets.length ?? 0) > 0 && (
@@ -247,17 +247,17 @@ export function CreateKnowledgeDialog({
           )}
 
           <div className="grid gap-2">
-            <Label htmlFor="kb-name">Name</Label>
+            <Label htmlFor="kb-name">이름</Label>
             <Input
               id="kb-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Product Docs"
+              placeholder="예: 제품 문서"
             />
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="kb-desc">Description</Label>
+            <Label htmlFor="kb-desc">설명</Label>
             <Input
               id="kb-desc"
               value={description}
@@ -287,7 +287,7 @@ export function CreateKnowledgeDialog({
           </Button>
           <Button disabled={saving || incomplete} onClick={submit}>
             {saving && <Loader2 className="size-4 animate-spin" />}
-            생성
+            만들기
           </Button>
         </DialogFooter>
       </DialogContent>

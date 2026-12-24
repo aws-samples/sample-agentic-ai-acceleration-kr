@@ -350,7 +350,7 @@ export function McpInspector() {
                 onCheckedChange={(checked) => updateArgumentField(toolKey, index, checked)}
               />
               <span className="text-sm text-muted-foreground">
-                {value ? "True" : "False"}
+                {value ? "true" : "false"}
               </span>
             </div>
           ) : schema.type === "array" || schema.type === "object" ? (
@@ -399,16 +399,16 @@ export function McpInspector() {
   };
 
   return (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           {/* Left: Server Configuration */}
           <div className={`lg:col-span-1 ${configCollapsed ? "hidden lg:block" : ""}`}>
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <div>
-                    <CardTitle>Server Configuration</CardTitle>
+                    <CardTitle>서버 연결</CardTitle>
                     <CardDescription>
-                      Configure your MCP server connection
+                      점검할 MCP 서버의 접속 정보를 입력합니다
                     </CardDescription>
                   </div>
                   <Button
@@ -423,7 +423,7 @@ export function McpInspector() {
               </CardHeader>
               <CardContent className="space-y-3">
                 <div className="grid gap-2">
-                  <Label htmlFor="transportType">Transport Type</Label>
+                  <Label htmlFor="transportType">전송 방식</Label>
                   <Select
                     value={transportType}
                     onValueChange={(value) => setTransportType(value as "http" | "stdio")}
@@ -442,7 +442,7 @@ export function McpInspector() {
                   <>
                     <div className="grid gap-2">
                       <Label htmlFor="endpoint">
-                        Endpoint URL <span className="text-destructive">*</span>
+                        엔드포인트 URL <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="endpoint"
@@ -453,12 +453,12 @@ export function McpInspector() {
                     </div>
                     <div className="grid gap-2">
                       <Label htmlFor="authorization">
-                        Authorization (API Key / Bearer Token)
+                        인증 (API 키 / Bearer 토큰)
                       </Label>
                       <Input
                         id="authorization"
                         type="password"
-                        placeholder="Bearer token or API key"
+                        placeholder="Bearer 토큰 또는 API 키"
                         value={authorization}
                         onChange={(e) => setAuthorization(e.target.value)}
                       />
@@ -468,7 +468,7 @@ export function McpInspector() {
                   <>
                     <div className="grid gap-2">
                       <Label htmlFor="command">
-                        Command <span className="text-destructive">*</span>
+                        명령 <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="command"
@@ -478,7 +478,7 @@ export function McpInspector() {
                       />
                     </div>
                     <div className="grid gap-2">
-                      <Label htmlFor="args">Arguments (JSON array)</Label>
+                      <Label htmlFor="args">인자 (JSON 배열)</Label>
                       <Input
                         id="args"
                         placeholder='["package@version"]'
@@ -486,11 +486,11 @@ export function McpInspector() {
                         onChange={(e) => setArgs(e.target.value)}
                       />
                       <p className="text-xs text-muted-foreground">
-                        Enter as JSON array or space-separated values
+                        JSON 배열 또는 공백으로 구분한 값
                       </p>
                     </div>
                     <div className="grid gap-2">
-                      <Label htmlFor="env">Environment Variables (JSON)</Label>
+                      <Label htmlFor="env">환경 변수 (JSON)</Label>
                       <Textarea
                         id="env"
                         placeholder='{"KEY": "value"}'
@@ -511,12 +511,12 @@ export function McpInspector() {
                   {isLoadingTools ? (
                     <>
                       <Loader2 className="size-3.5 animate-spin" />
-                      Connecting...
+                      연결 중…
                     </>
                   ) : (
                     <>
                       <Settings className="size-3.5" />
-                      Connect & Load Tools
+                      연결하고 도구 불러오기
                     </>
                   )}
                 </Button>
@@ -526,9 +526,9 @@ export function McpInspector() {
             {/* Cognito Authentication Card */}
             <Card className="mt-3">
               <CardHeader>
-                <CardTitle>Cognito Authentication</CardTitle>
+                <CardTitle>Cognito 인증</CardTitle>
                 <CardDescription>
-                  Get JWT token from Cognito for MCP server authorization
+                  MCP 서버 인증에 쓸 JWT 토큰을 Cognito에서 받습니다
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
@@ -538,7 +538,7 @@ export function McpInspector() {
                   </Label>
                   <Input
                     id="cognitoClientId"
-                    placeholder="Cognito User Pool Client ID"
+                    placeholder="Cognito 사용자 풀 클라이언트 ID"
                     value={cognitoClientId}
                     onChange={(e) => setCognitoClientId(e.target.value)}
                   />
@@ -551,7 +551,7 @@ export function McpInspector() {
                     onCheckedChange={setUseClientSecret}
                   />
                   <Label htmlFor="useClientSecret" className="text-sm">
-                    Use Client Secret (Machine-to-Machine)
+                    클라이언트 시크릿 사용 (M2M)
                   </Label>
                 </div>
 
@@ -559,11 +559,11 @@ export function McpInspector() {
                   <>
                     <div className="grid gap-2">
                       <Label htmlFor="cognitoUsername">
-                        Username <span className="text-destructive">*</span>
+                        사용자 이름 <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="cognitoUsername"
-                        placeholder="Cognito username"
+                        placeholder="Cognito 사용자 이름"
                         value={cognitoUsername}
                         onChange={(e) => setCognitoUsername(e.target.value)}
                       />
@@ -571,12 +571,12 @@ export function McpInspector() {
                     
                     <div className="grid gap-2">
                       <Label htmlFor="cognitoPassword">
-                        Password <span className="text-destructive">*</span>
+                        비밀번호 <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="cognitoPassword"
                         type="password"
-                        placeholder="Cognito password"
+                        placeholder="Cognito 비밀번호"
                         value={cognitoPassword}
                         onChange={(e) => setCognitoPassword(e.target.value)}
                       />
@@ -584,17 +584,17 @@ export function McpInspector() {
                     
                     <div className="grid gap-2">
                       <Label htmlFor="cognitoClientSecret">
-                        Client Secret <span className="text-muted-foreground">(Optional)</span>
+                        클라이언트 시크릿 <span className="text-muted-foreground">(선택)</span>
                       </Label>
                       <Input
                         id="cognitoClientSecret"
                         type="password"
-                        placeholder="Client secret (if required)"
+                        placeholder="클라이언트 시크릿 (필요한 경우)"
                         value={cognitoClientSecret}
                         onChange={(e) => setCognitoClientSecret(e.target.value)}
                       />
                       <p className="text-xs text-muted-foreground">
-                        Some Cognito clients require a client secret for authentication
+                        일부 Cognito 클라이언트는 인증에 시크릿이 필요합니다
                       </p>
                     </div>
                   </>
@@ -602,19 +602,19 @@ export function McpInspector() {
                   <>
                     <div className="grid gap-2">
                       <Label htmlFor="cognitoClientSecretM2M">
-                        Client Secret <span className="text-destructive">*</span>
+                        클라이언트 시크릿 <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="cognitoClientSecretM2M"
                         type="password"
-                        placeholder="Client secret"
+                        placeholder="클라이언트 시크릿"
                         value={cognitoClientSecret}
                         onChange={(e) => setCognitoClientSecret(e.target.value)}
                       />
                     </div>
                     <div className="grid gap-2">
                       <Label htmlFor="cognitoUserPoolDomain">
-                        User Pool Domain <span className="text-destructive">*</span>
+                        사용자 풀 도메인 <span className="text-destructive">*</span>
                       </Label>
                       <Input
                         id="cognitoUserPoolDomain"
@@ -631,7 +631,7 @@ export function McpInspector() {
                 
                 <div className="grid gap-2">
                   <Label htmlFor="cognitoRegion">
-                    Region <span className="text-muted-foreground">(Optional)</span>
+                    리전 <span className="text-muted-foreground">(선택)</span>
                   </Label>
                   <Input
                     id="cognitoRegion"
@@ -652,12 +652,12 @@ export function McpInspector() {
                     
                     if (!useClientSecret) {
                       if (!cognitoUsername || !cognitoPassword) {
-                        setCognitoError("Username and password are required");
+                        setCognitoError("사용자 이름과 비밀번호를 입력하세요");
                         return;
                       }
                     } else {
                       if (!cognitoClientSecret) {
-                        setCognitoError("Client secret is required for M2M authentication");
+                        setCognitoError("M2M 인증에는 클라이언트 시크릿이 필요합니다");
                         return;
                       }
                       if (!cognitoUserPoolDomain) {
@@ -687,7 +687,7 @@ export function McpInspector() {
                         // Automatically fill in the authorization field
                         setAuthorization(result.access_token);
                       } else {
-                        setCognitoError(result.error || "Login failed");
+                        setCognitoError(result.error || "로그인에 실패했습니다");
                         setCognitoToken("");
                       }
                     } catch (error: any) {
@@ -703,10 +703,10 @@ export function McpInspector() {
                   {isLoadingCognito ? (
                     <>
                       <Loader2 className="size-3.5 animate-spin" />
-                      Logging in...
+                      로그인 중…
                     </>
                   ) : (
-                    "Get Token"
+                    "토큰 받기"
                   )}
                 </Button>
                 
@@ -718,7 +718,7 @@ export function McpInspector() {
                 
                 {cognitoToken && (
                   <div className="grid gap-2">
-                    <Label className="caps-label-xs text-muted-foreground">Access Token</Label>
+                    <Label className="text-xxs font-semibold text-muted-foreground">액세스 토큰</Label>
                     <div className="rounded-md border border-border bg-muted/40 p-2.5">
                       <div className="flex items-center justify-between mb-2">
                         <span className="text-xs text-success">토큰을 받았습니다</span>
@@ -731,7 +731,7 @@ export function McpInspector() {
                           }}
                           className="h-6 text-xs"
                         >
-                          Copy
+                          복사
                         </Button>
                       </div>
                       <Input
@@ -741,7 +741,7 @@ export function McpInspector() {
                         className="font-mono text-xs"
                       />
                       <p className="mt-2 text-xs leading-normal text-muted-foreground">
-                        Token has been automatically filled in the Authorization field above
+                        토큰이 위의 인증 칸에 자동으로 채워졌습니다
                       </p>
                     </div>
                   </div>
@@ -763,7 +763,7 @@ export function McpInspector() {
             ) : (
               <Card>
                 <CardHeader>
-                  <CardTitle>Available Tools</CardTitle>
+                  <CardTitle>사용 가능한 도구</CardTitle>
                   <CardDescription>
                     {toolsResult.total_tools} tools from {toolsResult.total_servers} server
                     {toolsResult.total_servers !== 1 ? "s" : ""}
@@ -864,7 +864,7 @@ export function McpInspector() {
                                                 {tool.input_schema && (
                                                   <div className="space-y-2 border rounded-md p-3 bg-muted/50">
                                                     <div className="flex items-center justify-between">
-                                                      <Label className="caps-label-xs text-muted-foreground">Input Schema</Label>
+                                                      <Label className="text-xxs font-semibold text-muted-foreground">입력 스키마</Label>
                                                       <Button
                                                         variant="ghost"
                                                         size="sm"
@@ -873,7 +873,7 @@ export function McpInspector() {
                                                           void copyText(schemaStr);
                                                         }}
                                                       >
-                                                        Copy
+                                                        복사
                                                       </Button>
                                                     </div>
                                                     <div className="max-h-96 overflow-auto rounded border border-border bg-card p-2">
@@ -887,7 +887,7 @@ export function McpInspector() {
 
                                                 {state.argumentFields.length > 0 ? (
                                                   <div className="space-y-4">
-                                                    <Label className="caps-label-xs text-muted-foreground">
+                                                    <Label className="text-xxs font-semibold text-muted-foreground">
                                                       Arguments ({state.argumentFields.length})
                                                     </Label>
                                                     {state.argumentFields.map((field, fieldIdx) =>
@@ -896,11 +896,11 @@ export function McpInspector() {
                                                   </div>
                                                 ) : (
                                                   <div className="space-y-2">
-                                                    <Label className="caps-label-xs text-muted-foreground">Arguments</Label>
+                                                    <Label className="text-xxs font-semibold text-muted-foreground">인자</Label>
                                                     <div className="rounded-md border border-border bg-muted/40 p-2.5 text-xs leading-normal text-muted-foreground">
                                                       {tool.input_schema 
-                                                        ? "This tool's input schema doesn't define properties. You can still call it with empty arguments or check the schema above."
-                                                        : "This tool doesn't have an input schema defined. You can try calling it with empty arguments."}
+                                                        ? "입력 스키마에 속성이 없습니다. 빈 인자로 호출하거나 위의 스키마를 확인하세요."
+                                                        : "입력 스키마가 정의되지 않은 도구입니다. 빈 인자로 호출해 볼 수 있습니다."}
                                                     </div>
                                                   </div>
                                                 )}
@@ -918,14 +918,14 @@ export function McpInspector() {
                                                   ) : (
                                                     <>
                                                       <Play className="size-3.5" />
-                                                      Execute Tool
+                                                      도구 실행
                                                     </>
                                                   )}
                                                 </Button>
 
                                                 {state.toolResult && (
                                                   <div className="space-y-2">
-                                                    <Label>Result</Label>
+                                                    <Label>결과</Label>
                                                     <div
                                                       className={cn(
                                                         "rounded-md border p-2.5",
@@ -961,13 +961,13 @@ export function McpInspector() {
                                   </div>
                                 ) : (
                                   <p className="text-xs text-muted-foreground">
-                                    No tools available from this server
+                                    이 서버에서 제공하는 도구가 없습니다
                                   </p>
                                 )}
                               </>
                             ) : (
                               <p className="text-xs text-destructive">
-                                Error: {server.error || "Unknown error"}
+                                오류: {server.error || "알 수 없는 오류"}
                               </p>
                             )}
                           </div>

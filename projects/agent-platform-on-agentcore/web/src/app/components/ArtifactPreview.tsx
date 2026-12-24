@@ -179,7 +179,7 @@ function SheetsView({ sheets }: { sheets: Sheet[] }) {
               className={cn(
                 "rounded-md border px-2 py-1 text-xs transition-colors",
                 index === active
-                  ? "border-primary bg-primary text-primary-foreground"
+                  ? "border-border-strong bg-accent font-medium text-foreground"
                   : "border-border bg-card text-muted-foreground hover:bg-accent"
               )}
             >
@@ -226,7 +226,7 @@ function PreviewContent({ preview }: { preview: ArtifactPreviewType }) {
       return (
         <SandboxedFrame
           content={preview.text}
-          title="Preview"
+          title="미리보기"
         />
       );
     case "text":

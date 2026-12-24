@@ -1,6 +1,7 @@
 "use client";
 
 import { METRIC_COLOR } from "@/app/components/chartTheme";
+import { Card } from "@/components/ui/card";
 import {
   cacheHitRate,
   coverageHint,
@@ -54,7 +55,7 @@ export function KpiRow({ summary }: { summary: InsightsSummary }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/30 p-3 @md:flex-row @md:items-center">
+      <Card className="flex flex-col gap-3 p-4 @md:flex-row @md:items-center">
         <div className="min-w-0 shrink-0">
           <div className="text-xs text-muted-foreground">턴</div>
           <div className="text-4xl font-semibold leading-tight">
@@ -73,17 +74,17 @@ export function KpiRow({ summary }: { summary: InsightsSummary }) {
           <div className="text-3xl font-semibold leading-tight">
             {formatMicros(cost.total_micros)}
           </div>
-          <div className="text-xxs text-muted-foreground">
+          <div className="text-xs text-muted-foreground">
             {cost.total_micros === null
               ? "모델 비용과 Runtime 비용이 모두 집계되면 표시됩니다"
               : "모델 + Runtime + Gateway + Memory"}
           </div>
         </div>
-      </div>
+      </Card>
 
-      <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-[minmax(0,6fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[minmax(0,6fr)_minmax(0,1fr)]">
         <section className="flex min-w-0 flex-col">
-          <h4 className="mb-1.5 text-xxs font-semibold uppercase tracking-wider text-muted-foreground">
+          <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
             사용량
           </h4>
           <div className="grid flex-1 grid-cols-2 gap-2 @xl:grid-cols-3 @3xl:grid-cols-6">
@@ -130,7 +131,7 @@ export function KpiRow({ summary }: { summary: InsightsSummary }) {
           </div>
         </section>
         <section className="flex min-w-0 flex-col">
-          <h4 className="mb-1.5 text-xxs font-semibold uppercase tracking-wider text-muted-foreground">
+          <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
             비용
           </h4>
           <div className="grid flex-1 grid-cols-1 gap-2">

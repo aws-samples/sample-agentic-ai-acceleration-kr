@@ -156,7 +156,7 @@ export function ReportView({ report }: { report: BundleReport }) {
           <p className="text-muted-foreground">
             외부 주소의 리소스는 보안 정책 때문에 로드되지 않습니다.
           </p>
-          <ul className="grid gap-0.5 font-mono text-[11px] text-muted-foreground">
+          <ul className="grid gap-0.5 font-mono text-xxs text-muted-foreground">
             {report.external_refs.map((ref, i) => (
               // Shown as text, never as links: these come from the bundle.
               <li key={i} className="break-all">

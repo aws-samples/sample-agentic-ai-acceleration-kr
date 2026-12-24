@@ -164,7 +164,7 @@ export function RegisterDialog({
 
   const submit = async () => {
     if (type === "A2A" && !runtimeArn) {
-      onError("Select the deployed agent runtime to register.");
+      onError("등록할 배포된 에이전트 런타임을 선택하세요.");
       return;
     }
     if (isSkill && !bundle) {
@@ -177,7 +177,7 @@ export function RegisterDialog({
       try {
         content = JSON.parse(contentText);
       } catch {
-        onError("Descriptor content must be valid JSON.");
+        onError("디스크립터 내용은 올바른 JSON이어야 합니다.");
         return;
       }
     }
@@ -226,23 +226,23 @@ export function RegisterDialog({
           scroll of the whole dialog rather than a visible layout bug. */}
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Register to registry</DialogTitle>
+          <DialogTitle>레지스트리에 등록</DialogTitle>
           <DialogDescription>
-            레코드를 생성하고 승인 요청까지 제출합니다.
+            레코드를 만들고 승인 요청까지 제출합니다.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="grid gap-2">
-            <Label htmlFor="rec-type">Type</Label>
+            <Label htmlFor="rec-type">타입</Label>
             <Select value={type} onValueChange={(v) => changeType(v as DescriptorType)}>
               <SelectTrigger id="rec-type">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="A2A">Agent (A2A)</SelectItem>
-                <SelectItem value="AGENT_SKILLS">Agent Skills</SelectItem>
+                <SelectItem value="A2A">에이전트 (A2A)</SelectItem>
+                <SelectItem value="AGENT_SKILLS">스킬 (Agent Skills)</SelectItem>
                 <SelectItem value="MCP">MCP</SelectItem>
-                <SelectItem value="CUSTOM">Custom</SelectItem>
+                <SelectItem value="CUSTOM">커스텀</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -250,11 +250,11 @@ export function RegisterDialog({
           {type === "A2A" && (
             <div className="grid gap-2">
               <Label htmlFor="rec-runtime">
-                Agent Runtime <span className="text-destructive">*</span>
+                에이전트 런타임 <span className="text-destructive">*</span>
               </Label>
               <Select value={runtimeArn} onValueChange={pickRuntime}>
                 <SelectTrigger id="rec-runtime">
-                  <SelectValue placeholder="배포된 runtime 선택" />
+                  <SelectValue placeholder="배포된 런타임 선택" />
                 </SelectTrigger>
                 <SelectContent>
                   {runtimes.map((runtime) => (
@@ -271,8 +271,7 @@ export function RegisterDialog({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                AgentCore에 배포된 runtime 목록입니다. 선택한 runtime이 채팅
-                대상이 됩니다.
+                AgentCore에 배포된 런타임 목록입니다. 선택한 런타임이 채팅 대상이 됩니다.
               </p>
             </div>
           )}
@@ -282,7 +281,7 @@ export function RegisterDialog({
           ) : (
             <>
               <div className="grid gap-2">
-                <Label htmlFor="rec-name">Name</Label>
+                <Label htmlFor="rec-name">이름</Label>
                 <Input
                   id="rec-name"
                   value={name}
@@ -297,7 +296,7 @@ export function RegisterDialog({
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="rec-desc">Description</Label>
+                <Label htmlFor="rec-desc">설명</Label>
                 <Input
                   id="rec-desc"
                   value={description}
@@ -308,7 +307,7 @@ export function RegisterDialog({
           )}
 
           <div className="grid gap-2">
-            <Label htmlFor="rec-version">Version</Label>
+            <Label htmlFor="rec-version">버전</Label>
             <Input
               id="rec-version"
               value={version}
@@ -319,7 +318,7 @@ export function RegisterDialog({
           {metaFields.length > 0 && (
             <div className="grid gap-2">
               <div>
-                <p className="caps-label-xs text-muted-foreground">Custom metadata</p>
+                <p className="text-xxs font-semibold text-muted-foreground">메타데이터</p>
                 <p className="text-xs text-muted-foreground">
                   검색 필터와 분류에 쓰입니다. 비워 둔 항목은 전송되지 않습니다.
                 </p>
@@ -339,7 +338,7 @@ export function RegisterDialog({
                 <div className="grid gap-2">
                   <Label htmlFor="rec-gateway">
                     AgentCore Gateway{" "}
-                    <span className="text-muted-foreground">(optional)</span>
+                    <span className="text-muted-foreground">(선택)</span>
                   </Label>
                   <Select value={gatewayArn} onValueChange={pickGateway}>
                     <SelectTrigger id="rec-gateway">
@@ -367,15 +366,15 @@ export function RegisterDialog({
                   </Select>
                   <p className="text-xs text-muted-foreground">
                     Gateway는 SigV4 인증이 필요해 일반 MCP 엔드포인트로는 호출할
-                    수 없습니다. 선택하면 Harness가 인증을 처리하는 전용 gateway
-                    도구로 붙습니다. AWS_IAM이 아닌 gateway는 Harness가 인증할 수
+                    수 없습니다. 선택하면 하네스가 인증을 처리하는 전용 gateway
+                    도구로 붙습니다. AWS_IAM이 아닌 gateway는 하네스가 인증할 수
                     없어 선택할 수 없습니다.
                   </p>
                 </div>
               )}
 
               <div className="grid gap-2">
-                <Label htmlFor="rec-url">Endpoint URL</Label>
+                <Label htmlFor="rec-url">엔드포인트 URL</Label>
                 <Input
                   id="rec-url"
                   placeholder="https://example.com/mcp"
@@ -385,7 +384,7 @@ export function RegisterDialog({
                 <p className="text-xs text-muted-foreground">
                   {gatewayArn
                     ? "선택한 gateway의 엔드포인트입니다. 조합은 ARN으로 이뤄지므로 참고용입니다."
-                    : "Compose 화면에서 이 MCP 서버를 도구로 붙이려면 엔드포인트가 필요합니다. 비워두면 조합 대상에서 제외됩니다."}
+                    : "하네스 조합 화면에서 이 MCP 서버를 도구로 붙이려면 엔드포인트가 필요합니다. 비워두면 조합 대상에서 제외됩니다."}
                 </p>
               </div>
             </>
@@ -407,7 +406,7 @@ export function RegisterDialog({
                 <>
                   <div className="grid gap-2">
                     <Label htmlFor="rec-sync-url">
-                      {type === "MCP" ? "MCP server URL" : "Agent card URL"}{" "}
+                      {type === "MCP" ? "MCP 서버 URL" : "에이전트 카드 URL"}{" "}
                       <span className="text-destructive">*</span>
                     </Label>
                     <Input
@@ -424,7 +423,7 @@ export function RegisterDialog({
                   </div>
 
                   <div className="grid gap-2">
-                    <Label htmlFor="rec-sync-cred">Credential</Label>
+                    <Label htmlFor="rec-sync-cred">자격 증명</Label>
                     <Select
                       value={syncCred}
                       onValueChange={(v) => setSyncCred(v as SyncCredential)}
@@ -434,7 +433,7 @@ export function RegisterDialog({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">None (public)</SelectItem>
+                        <SelectItem value="none">없음 (공개)</SelectItem>
                         {info?.sync_role_arn && (
                           <SelectItem value="iam">IAM — 플랫폼 동기화 역할</SelectItem>
                         )}
@@ -465,8 +464,8 @@ export function RegisterDialog({
           {!isSkill && (
             <div className="grid gap-2">
               <Label htmlFor="rec-content">
-                Descriptor content{" "}
-                <span className="text-muted-foreground">(JSON, optional)</span>
+                디스크립터 내용{" "}
+                <span className="text-muted-foreground">(JSON, 선택)</span>
               </Label>
               <Textarea
                 id="rec-content"
@@ -481,7 +480,7 @@ export function RegisterDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            취소
           </Button>
           <Button
             disabled={
@@ -492,7 +491,7 @@ export function RegisterDialog({
             onClick={submit}
           >
             {saving && <Loader2 className="size-4 animate-spin" />}
-            Register
+            등록
           </Button>
         </DialogFooter>
       </DialogContent>

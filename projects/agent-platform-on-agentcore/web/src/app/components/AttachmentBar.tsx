@@ -49,7 +49,7 @@ export function AttachmentBar({ items, onRemove }: AttachmentBarProps) {
             <AlertCircle className="h-3 w-3 flex-shrink-0 text-destructive" />
           )}
           {item.state === "ready" && (
-            <span className="flex-shrink-0 text-[10px] text-muted-foreground">
+            <span className="flex-shrink-0 text-xxs text-muted-foreground">
               {formatSize(item.file.size)}
             </span>
           )}

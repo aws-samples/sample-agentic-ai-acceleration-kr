@@ -351,8 +351,8 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
           <div className="space-y-3 border-t border-border p-2.5">
             {screenshotSrc && (
               <div>
-                <p className="mb-1.5 caps-label-xs text-muted-foreground">
-                  Screenshot
+                <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                  스크린샷
                 </p>
                 {/* A plain img, as ChartRenderer and AttachmentBar already use:
                     the source is an S3 presigned URL or an authenticated route on
@@ -362,7 +362,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
                     into the bubble. */}
                 <img
                   src={screenshotSrc}
-                  alt="What the browser session showed"
+                  alt="브라우저 세션 화면"
                   className="w-full rounded-sm border border-border"
                   onError={() => setScreenshotFellBack(true)}
                 />
@@ -370,8 +370,8 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
             )}
             {argEntries.length > 0 && (
               <div>
-                <p className="mb-1.5 caps-label-xs text-muted-foreground">
-                  Arguments
+                <p className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                  인자
                 </p>
                 {/* Dividers only — no fill and no outline. `bg-card` is pure
                     white, so an inner box read brighter than the `bg-muted/50`
@@ -442,7 +442,7 @@ export const ToolCallBox = React.memo<ToolCallBoxProps>(
             {view.kind !== "empty" && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <p className="caps-label-xs text-muted-foreground">Result</p>
+                  <p className="text-xxs font-semibold text-muted-foreground">결과</p>
                   <div className="flex items-center gap-0.5">
                     {/* Not redundant with the tree: a re-serialised tree loses key
                         order, whitespace and the text-block boundaries, and those

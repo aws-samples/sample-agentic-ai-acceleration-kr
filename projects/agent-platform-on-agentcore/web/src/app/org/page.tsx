@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { OrgDirectory } from "./components/OrgDirectory";
 import { viewFromParams } from "./orgTable.mjs";
 import { AuditTab } from "./components/AuditTab";
+import { SectionCard } from "@/components/ui/section-card";
 
 /**
  * Organization: teams (provisioned for real) and the people in them (the pool,
@@ -25,19 +26,19 @@ function OrgPageInner() {
 
   return (
     <>
-      <PageHeader icon={Building2} title="Organization" hint="팀과 사용자를 관리합니다." />
+      <PageHeader icon={Building2} title="조직" hint="팀과 사용자를 관리합니다." />
       <PageBody>
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           {/* Native history, not router.replace: the tab is a view of this page, and a
               router navigation that never commits (seen live 2026-10-11) left the
               click dead with the address unchanged. Next syncs useSearchParams. */}
           <Tabs value={tab} onValueChange={(v) => window.history.replaceState(null, "", v === "audit" ? "/org?tab=audit" : "/org")}>
-            <TabsList>
+            <TabsList variant="line">
               <TabsTrigger value="teams">팀·사용자</TabsTrigger>
               <TabsTrigger value="audit">감사 로그</TabsTrigger>
             </TabsList>
             <TabsContent value="teams"><OrgDirectory initial={viewFromParams(new URLSearchParams(params.toString()))} /></TabsContent>
-            <TabsContent value="audit"><section className="rounded-lg border bg-card p-4 shadow-sm"><AuditTab /></section></TabsContent>
+            <TabsContent value="audit"><SectionCard title="변경 기록"><AuditTab /></SectionCard></TabsContent>
           </Tabs>
         </div>
       </PageBody>
@@ -51,7 +52,7 @@ export default function OrgPage() {
   useEffect(() => { if (role != null && !allowed) router.replace("/"); }, [allowed, role, router]);
   if (!allowed) return <div className="flex flex-1 items-center justify-center"><p className="text-sm text-muted-foreground">접근 권한이 없습니다.</p></div>;
   return (
-    <Suspense fallback={<div className="flex flex-1 items-center justify-center"><p className="text-sm text-muted-foreground">Loading…</p></div>}>
+    <Suspense fallback={<div className="flex flex-1 items-center justify-center"><p className="text-sm text-muted-foreground">불러오는 중…</p></div>}>
       <OrgPageInner />
     </Suspense>
   );

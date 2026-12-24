@@ -17,43 +17,43 @@ import type { DescriptorType } from "@/lib/registry";
  */
 export interface TypeDescriptor {
   type: DescriptorType;
-  /** Filter-chip label — plural, because a filter selects a set. */
+  /** Filter-chip label. Also the group name on the team page. */
   label: string;
-  /** Singular form, for the marker's hover title (a card describes one thing). */
+  /** Hover title for the marker (a card describes one thing). */
   noun: string;
   icon: LucideIcon;
-  /** Tint for the card marker. Hue-separated so the four read apart at a glance. */
+  /** Glyph colour for the card marker: one hue per type, on a neutral tile. */
   tone: string;
 }
 
 export const TYPE_OPTIONS: TypeDescriptor[] = [
   {
     type: "A2A",
-    label: "Agents",
-    noun: "Agent",
+    label: "에이전트",
+    noun: "에이전트",
     icon: Bot,
-    tone: "border-primary/20 bg-primary-tint text-primary",
+    tone: "text-primary",
   },
   {
     type: "AGENT_SKILLS",
-    label: "Skills",
-    noun: "Skill",
+    label: "스킬",
+    noun: "스킬",
     icon: Puzzle,
-    tone: "border-success/20 bg-success/[0.08] text-success",
+    tone: "text-success",
   },
   {
     type: "MCP",
     label: "MCP",
     noun: "MCP",
     icon: Wrench,
-    tone: "border-info/20 bg-info/[0.08] text-info",
+    tone: "text-info",
   },
   {
     type: "CUSTOM",
-    label: "Custom",
-    noun: "Custom",
+    label: "커스텀",
+    noun: "커스텀",
     icon: Boxes,
-    tone: "border-warning/20 bg-warning/[0.08] text-warning",
+    tone: "text-warning",
   },
 ];
 
@@ -92,12 +92,14 @@ export function TypeMarker({
       aria-hidden
       title={descriptor.noun}
       className={cn(
-        "flex size-5 shrink-0 items-center justify-center rounded border",
+        // Hue on the glyph only, on a neutral hairline tile: a grid can still
+        // be scanned by type without a coloured fill shouting from every card.
+        "flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-card",
         descriptor.tone,
         className
       )}
     >
-      <Icon className="size-3" />
+      <Icon className="size-3.5" />
     </span>
   );
 }

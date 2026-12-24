@@ -292,7 +292,7 @@ export function RecordUsageTab({
           <PlotCell>
             <Plot
               title="평가 점수"
-              hint="가장 최근 배치 평가의 평가자별 평균 점수입니다. 평가는 Insights 의 품질 평가에서 실행합니다."
+              hint="가장 최근 배치 평가의 평가자별 평균 점수입니다. 평가는 인사이트의 품질 평가에서 실행합니다."
             >
               {run ? (
                 <EvaluationScores run={run} />

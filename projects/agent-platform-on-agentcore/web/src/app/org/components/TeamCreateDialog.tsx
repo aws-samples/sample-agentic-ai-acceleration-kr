@@ -82,7 +82,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         <DialogHeader>
           <DialogTitle>새 팀</DialogTitle>
           <DialogDescription>
-            Cognito 그룹 team:&lt;이름&gt;, 하네스 실행 역할, 게이트웨이 정책이 함께 만들어집니다. 준비까지 수십 초가 걸립니다.
+            Cognito 그룹, 실행 역할, 게이트웨이 정책을 함께 만듭니다 (수십 초 걸림).
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
@@ -93,7 +93,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
               소문자·숫자·하이픈 2~32자. shared·admin·user 는 쓸 수 없습니다. {name && !valid && <span className="text-destructive">형식이 맞지 않습니다.</span>}
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-4">
             <div className="grid gap-1">
               <Label htmlFor="t-label">표시 이름</Label>
               <Input id="t-label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="재무운영" />
@@ -115,7 +115,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
                   key={m.id}
                   type="button"
                   onClick={() => toggle(models, setModels, m.id)}
-                  className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}
+                  className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}
                 >
                   {m.label}
                 </button>
@@ -130,7 +130,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
               </span>
             </Label>
             {known === null ? (
-              <p className="text-xxs text-muted-foreground">게이트웨이 툴 목록을 읽는 중…</p>
+              <p className="text-xxs text-muted-foreground">불러오는 중…</p>
             ) : (
               <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                 {selectable.map((t) => (
@@ -139,7 +139,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
                     type="button"
                     title={t}
                     onClick={() => toggle(tools, setTools, t)}
-                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}
+                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}
                   >
                     {shortTool(t)}
                   </button>

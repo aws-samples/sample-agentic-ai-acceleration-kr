@@ -8,6 +8,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DEFAULT_LAYOUT,
   toggleWidget,
@@ -51,8 +52,8 @@ export function WidgetCatalog({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm">
-          <MoreVertical className="size-4" />
+        <Button variant="outline" size="sm" className="px-2" aria-label="위젯 설정">
+          <MoreVertical className="size-3.5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64" align="end">
@@ -79,23 +80,22 @@ export function WidgetCatalog({
                     </label>
                   </div>
                   {widget.visible && (
-                    <div className="flex gap-1 pl-6">
-                      <Button
-                        size="sm"
-                        variant={widget.span === "half" ? "default" : "ghost"}
-                        onClick={() => handleSetSpan(id, "half")}
-                        className="h-6 px-2 text-xs"
+                    <div className="pl-6">
+                      <Tabs
+                        value={widget.span}
+                        onValueChange={(span) =>
+                          handleSetSpan(id, span as "half" | "full")
+                        }
                       >
-                        반
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant={widget.span === "full" ? "default" : "ghost"}
-                        onClick={() => handleSetSpan(id, "full")}
-                        className="h-6 px-2 text-xs"
-                      >
-                        전
-                      </Button>
+                        <TabsList className="h-6 p-px">
+                          <TabsTrigger value="half" className="h-full px-2 text-xs">
+                            반
+                          </TabsTrigger>
+                          <TabsTrigger value="full" className="h-full px-2 text-xs">
+                            전
+                          </TabsTrigger>
+                        </TabsList>
+                      </Tabs>
                     </div>
                   )}
                 </div>

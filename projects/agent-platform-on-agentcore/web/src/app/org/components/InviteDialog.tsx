@@ -53,7 +53,7 @@ export function InviteDialog({ open, onOpenChange, teams, initialTeams = [], onI
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>사용자 초대</DialogTitle>
-          <DialogDescription>Cognito 풀에 계정을 만들고 임시 비밀번호를 보냅니다. Entra 사용자는 Entra 에서 초대합니다.</DialogDescription>
+          <DialogDescription>Cognito 계정을 만듭니다 (Entra 사용자는 Entra 에서 초대).</DialogDescription>
         </DialogHeader>
         {result === null ? (
           <div className="grid gap-3">
@@ -66,7 +66,7 @@ export function InviteDialog({ open, onOpenChange, teams, initialTeams = [], onI
               <div className="flex flex-wrap gap-1.5">
                 {teams.map((t) => (
                   <button key={t} type="button" onClick={() => setPicked(picked.includes(t) ? picked.filter((x) => x !== t) : [...picked, t])}
-                    className={`rounded-md border px-2 py-1 text-xxs ${picked.includes(t) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}>{t}</button>
+                    className={`rounded-md border px-2 py-1 text-xxs ${picked.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}>{t}</button>
                 ))}
                 {teams.length === 0 && <span className="text-xxs text-muted-foreground">팀이 없습니다</span>}
               </div>
@@ -74,7 +74,7 @@ export function InviteDialog({ open, onOpenChange, teams, initialTeams = [], onI
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-2">
                 <Label>역할</Label>
-                <select className="h-8 w-40 rounded-md border bg-background pl-2 pr-8 text-xs" value={role} onChange={(e) => setRole(e.target.value as "admin" | "user")}>
+                <select className="h-8 w-40 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={role} onChange={(e) => setRole(e.target.value as "admin" | "user")}>
                   <option value="user">user</option><option value="admin">admin</option>
                 </select>
               </div>

@@ -21,7 +21,7 @@ const SelectTrigger = React.forwardRef<
     className={cn(
       // h-9 to line up with Input and Button; h-10 made select rows a step
       // taller than every field beside them.
-      "group flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm",
+      "group flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3.5 text-sm",
       "transition-[border-color,box-shadow,background-color] duration-150 ease-snap",
       "hover:border-border-strong",
       "focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25",
@@ -129,7 +129,7 @@ const SelectItem = React.forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-pointer select-none items-center rounded-sm py-1.5 pl-7 pr-2 text-sm outline-none",
+      "relative flex w-full cursor-pointer select-none items-center rounded-sm py-2 pl-8 pr-2.5 text-sm outline-none",
       "focus:bg-accent focus:text-accent-foreground",
       "data-[state=checked]:font-medium data-[state=checked]:text-primary",
       "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
@@ -137,7 +137,7 @@ const SelectItem = React.forwardRef<
     )}
     {...props}
   >
-    <span className="absolute left-1.5 flex h-3.5 w-3.5 items-center justify-center">
+    <span className="absolute left-2.5 flex h-3.5 w-3.5 items-center justify-center">
       <SelectPrimitive.ItemIndicator>
         <Check className="h-3.5 w-3.5" />
       </SelectPrimitive.ItemIndicator>

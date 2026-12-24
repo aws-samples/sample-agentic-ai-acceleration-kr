@@ -123,7 +123,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
   return (
     <div className="flex flex-col gap-3">
       <div>
-        <h3 className="flex items-center gap-2 text-sm font-semibold">{team.label || team.name} <ToneBadge label={status.label} tone={status.tone} /></h3>
+        <h3 className="flex items-center gap-2 text-base font-semibold">{team.label || team.name} <ToneBadge label={status.label} tone={status.tone} /></h3>
         {/* A div, not a p: the badge renders a div, which a p may not contain. */}
         <div className="text-xxs text-muted-foreground">
           team:{team.name}{external && ` · ${managedByLabel(team)} 관리`} · 오늘 {formatBudgetCell(team.today_cost_micros, team.daily_cost_alert_usd)}
@@ -145,14 +145,14 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
         </TabsList>
         <TabsContent value="overview" className="mt-3">
           <section>
-            <h4 className="text-xs font-semibold">최근 30일 사용량</h4>
+            <h4 className="text-sm font-semibold">최근 30일 사용량</h4>
             <TeamUsage team={team.name} />
           </section>
           <section className="mt-6">
-            <h4 className="text-xs font-semibold">이 팀의 승인 레코드 {records ? records.length : ""}</h4>
-            <p className="text-xxs text-muted-foreground">Registry 에서 레코드의 team 메타데이터를 이 팀 이름으로 지정하고 승인하면 여기에 나타납니다.</p>
+            <h4 className="text-sm font-semibold">이 팀의 승인 레코드 {records ? records.length : ""}</h4>
+            <p className="text-xxs text-muted-foreground">레지스트리에서 레코드의 team 메타데이터를 이 팀으로 지정하고 승인하면 나타납니다.</p>
             {records === null ? <p className="mt-1 text-xxs text-muted-foreground">{loadFailed ? "불러오지 못했습니다" : "불러오는 중…"}</p> : records.length === 0 ? <p className="mt-1 text-xxs text-muted-foreground">—</p> : (
-              <div className="mt-2 grid gap-3 md:grid-cols-3">
+              <div className="mt-2 grid gap-4 md:grid-cols-3">
                 {recordGroups.map((g) => (
                   <div key={g.type || "other"} className="min-w-0 rounded-md border">
                     <div className="flex items-center gap-1.5 border-b px-2 py-1.5 text-xxs font-medium">
@@ -179,7 +179,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
         <TabsContent value="members" className="mt-3">
           <section>
             <div className="flex items-center gap-2">
-              <select className="h-8 flex-1 rounded-md border bg-background pl-2 pr-8 text-xs" value={pick} onChange={(e) => setPick(e.target.value)}>
+              <select className="h-8 flex-1 rounded-md border border-input bg-card py-0 pl-2 pr-8 text-xs shadow-xs" value={pick} onChange={(e) => setPick(e.target.value)}>
                 <option value="">기존 Cognito 사용자 추가…</option>
                 {notMembers.map((c) => <option key={c.sub} value={c.sub}>{c.email}</option>)}
               </select>
@@ -228,9 +228,9 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
         </TabsContent>
         <TabsContent value="settings" className="mt-3">
           <section className="grid gap-3">
-            <h4 className="text-xs font-semibold">설정</h4>
-            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만들어져 여기서 바꾼 허용 모델·툴은 하네스 allowedTools 에만 반영됩니다. 삭제는 이 행만 지웁니다.</p>}
-            <div className="grid grid-cols-2 gap-3">
+            <h4 className="text-sm font-semibold">설정</h4>
+            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만든 팀입니다. 허용 모델·툴은 하네스에만 반영되고, 삭제는 이 행만 지웁니다.</p>}
+            <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-1"><Label>표시 이름</Label><Input value={label} onChange={(e) => setLabel(e.target.value)} /></div>
               <div className="grid gap-1"><Label>일일 비용 경고 (USD)</Label><Input type="number" min="0" step="0.5" value={alert} onChange={(e) => setAlert(e.target.value)} /></div>
             </div>
@@ -240,7 +240,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
               <div className="flex flex-wrap gap-1.5">
                 {BEDROCK_MODELS.map((m) => (
                   <button key={m.id} type="button" onClick={() => toggle(models, setModels, m.id)}
-                    className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}>{m.label}</button>
+                    className={`rounded-md border px-2 py-1 text-xxs ${models.includes(m.id) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}>{m.label}</button>
                 ))}
               </div>
             </div>
@@ -249,7 +249,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
               <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                 {(known?.tools ?? []).filter((t) => !unselectable.has(t)).map((t) => (
                   <button key={t} type="button" title={t} onClick={() => toggle(tools, setTools, t)}
-                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary bg-primary/10" : "border-border text-muted-foreground"}`}>{shortTool(t)}</button>
+                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}>{shortTool(t)}</button>
                 ))}
                 {(known?.shared ?? []).map((t) => <span key={t} title={t} className="rounded-md border border-dashed px-2 py-1 text-xxs text-muted-foreground">{shortTool(t)} · 공유</span>)}
                 {(known?.conditioned ?? []).map((t) => <span key={t} title={t} className="rounded-md border border-dashed px-2 py-1 text-xxs text-muted-foreground">{shortTool(t)} · 조건 정책</span>)}
@@ -265,7 +265,7 @@ export function TeamDetail({ team, users, showProvider, reloadKey, onOpenUser, o
             </div>
           </section>
           <section className="mt-6 border-t pt-4">
-            <Button variant="destructive" size="sm" disabled={!canDelete || busy !== null}
+            <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" disabled={!canDelete || busy !== null}
               onClick={() => { if (window.confirm(`팀 ${team.name} 과 그 역할·정책·그룹을 지웁니다. 계속할까요?`)) void run("delete", () => deleteOrgTeam(team.name), onDeleted); }}>
               <Trash2 className="mr-1 size-3" />팀 삭제
             </Button>

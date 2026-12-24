@@ -61,7 +61,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
     return (
       <div
         className={cn(
-          "prose min-w-0 max-w-full overflow-hidden break-words text-sm leading-relaxed text-inherit [&_p:last-child]:mb-0 [&_p]:mb-4",
+          "prose min-w-0 max-w-full overflow-hidden break-words text-base leading-relaxed text-inherit [&_p:last-child]:mb-0 [&_p]:mb-4",
           className
         )}
       >
@@ -227,8 +227,10 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             ),
             table({ children }: { children?: React.ReactNode }) {
               return (
-                <div className="my-4 overflow-x-auto">
-                  <table className="[&_th]:bg-muted w-full border-collapse [&_td]:border [&_td]:border-border [&_td]:p-2 [&_th]:border [&_th]:border-border [&_th]:p-2 [&_th]:text-left [&_th]:font-semibold">
+                // Rounded frame with row rules only: vertical cell borders made
+                // a chat answer look like a spreadsheet grid.
+                <div className="my-4 overflow-x-auto rounded-lg border border-border">
+                  <table className="m-0 w-full border-collapse">
                     {children}
                   </table>
                 </div>
@@ -237,7 +239,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             th: ({ node: _node, className, ...props }) => (
               <th
                 className={cn(
-                  "bg-muted px-4 py-2 text-left font-bold first:rounded-tl-lg last:rounded-tr-lg [&[align=center]]:text-center [&[align=right]]:text-right",
+                  "bg-muted/60 px-3.5 py-2.5 text-left font-semibold [&[align=center]]:text-center [&[align=right]]:text-right",
                   className
                 )}
                 {...props}
@@ -246,7 +248,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             td: ({ node: _node, className, ...props }) => (
               <td
                 className={cn(
-                  "border-b border-l px-4 py-2 text-left last:border-r [&[align=center]]:text-center [&[align=right]]:text-right",
+                  "border-t border-border px-3.5 py-2.5 text-left [&[align=center]]:text-center [&[align=right]]:text-right",
                   className
                 )}
                 {...props}
@@ -255,7 +257,7 @@ export const MarkdownContent = React.memo<MarkdownContentProps>(
             tr: ({ node: _node, className, ...props }) => (
               <tr
                 className={cn(
-                  "m-0 border-b p-0 first:border-t [&:last-child>td:first-child]:rounded-bl-lg [&:last-child>td:last-child]:rounded-br-lg",
+                  "m-0 p-0",
                   className
                 )}
                 {...props}

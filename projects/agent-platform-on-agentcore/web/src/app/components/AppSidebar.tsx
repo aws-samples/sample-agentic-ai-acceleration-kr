@@ -2,7 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import {
   MessagesSquare,
   Library,
@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeft,
   BookOpen,
+  SquarePen,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { NAV_GROUPS, type NavGroupKey } from "@/lib/navigation";
 
 export interface NavItem {
   key: string;
@@ -39,31 +41,27 @@ export interface NavItem {
   disabled?: boolean;
   /** Roles allowed to see this item. Omit for "visible to everyone". */
   roles?: Array<"admin" | "user">;
+  /** Which labelled group the item is listed under. */
+  group?: NavGroupKey;
 }
 
 interface AppSidebarProps {
   collapsed: boolean;
   onToggleCollapsed: () => void;
-  /** Primary navigation groups. */
+  /** Primary navigation, rendered under its group labels. */
   items: NavItem[];
-  /** Optional brand/title shown in the header when expanded. */
+  /** Product name shown in the header when expanded. */
   title?: string;
-  /** Optional content rendered below footer items (e.g. user info + logout). */
+  /** Rendered at the very bottom (the account button). */
   footer?: ReactNode;
   /**
-   * Optional control placed next to the collapse toggle, for actions belonging
-   * to the section below (e.g. the thread status filter).
-   *
-   * It lives here so the section does not have to spend a header row of its own
-   * on a single icon. Hidden while collapsed, along with the section itself.
+   * Controls placed in the section's title row, next to "새 대화" (e.g. the
+   * thread status filter).
    */
   headerAction?: ReactNode;
   /**
-   * Content for the active section, e.g. the thread list while in Chats.
-   *
-   * Rendered below navigation, in a slot that exists on every route so that
-   * appearing or disappearing never moves the nav rows: routes with no section
-   * simply leave the slot empty.
+   * The recent-conversation list. Rendered under navigation and given the
+   * leftover height; hidden while collapsed.
    */
   section?: ReactNode;
 }
@@ -82,7 +80,7 @@ function SidebarButton({
   const content = (
     <>
       <span className="relative flex-shrink-0">
-        <Icon className="size-4" />
+        <Icon className={cn("size-[18px]", isActive ? "text-foreground" : "text-muted-foreground group-hover/nav:text-foreground")} />
         {item.badge !== undefined && item.badge > 0 && (
           <span
             className={cn(
@@ -98,19 +96,16 @@ function SidebarButton({
     </>
   );
 
-  // Kept compact on purpose: navigation is the least-used part of the sidebar,
-  // so every row it gives up goes to the thread list above it.
   const className = cn(
-    "relative flex h-8 items-center gap-2.5 rounded-md px-2 text-xs font-medium",
+    "group/nav relative flex h-9 items-center gap-3 rounded-md px-3 text-sm",
     "transition-colors duration-150 ease-snap outline-none",
     "focus-visible:ring-2 focus-visible:ring-ring/40",
-    collapsed && "justify-center px-0",
+    collapsed && "mx-auto w-10 justify-center px-0",
     isActive
-      ? // Tint plus weight, and nothing else. A left rail marker read as an
-        // ornament stuck to the panel edge; the tint alone already separates the
-        // current route from a hover, and the heavier text carries the rest.
-        "bg-primary-tint font-semibold text-primary"
-      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+      ? // A quiet fill on the dimmed rail: the current route is marked
+        // without spending the accent, and in ink rather than a lighter grey.
+        "bg-foreground/[0.07] font-medium text-foreground"
+      : "font-normal text-muted-foreground hover:bg-foreground/[0.045] hover:text-foreground"
   );
 
   const inner = item.href ? (
@@ -142,6 +137,24 @@ function SidebarButton({
   );
 }
 
+/** The product mark. A filled tile so it reads as a logo, not as a nav icon. */
+export function BrandMark({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground",
+        className
+      )}
+    >
+      <svg viewBox="0 0 16 16" className="size-4" fill="none">
+        <path d="M3 12.5 8 3l5 9.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5.2 9h5.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    </span>
+  );
+}
+
 export function AppSidebar({
   collapsed,
   onToggleCollapsed,
@@ -158,81 +171,130 @@ export function AppSidebar({
 
   const showSection = !!section && !collapsed;
 
+  // Items without a group (none today) are listed last rather than dropped.
+  const grouped = [
+    ...NAV_GROUPS.map((g) => ({
+      key: g.key as string,
+      label: g.label,
+      items: items.filter((i) => i.group === g.key),
+    })),
+    { key: "other", label: "", items: items.filter((i) => !i.group) },
+  ].filter((g) => g.items.length > 0);
+
   return (
     <TooltipProvider delayDuration={0}>
       <aside
         className={cn(
           // One expanded width for every route. Sizing to the section instead
           // made the whole page shift sideways on navigation.
-          "flex h-full flex-col border-r border-border bg-sidebar transition-[width] duration-200 ease-snap",
-          collapsed ? "w-16" : "w-64"
+          "flex h-full flex-col bg-sidebar transition-[width] duration-200 ease-snap",
+          collapsed ? "w-[72px]" : "w-[272px]"
         )}
       >
-        {/* Header: brand + collapse toggle */}
+        {/* Header: brand + collapse toggle. */}
         <div
           className={cn(
-            "flex h-13 flex-shrink-0 items-center border-b border-border px-3",
+            "flex h-16 flex-shrink-0 items-center px-4",
             collapsed ? "justify-center" : "justify-between"
           )}
         >
           {!collapsed && (
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="flex size-5 shrink-0 items-center justify-center rounded bg-primary text-[10px] font-bold text-primary-foreground">
-                A
-              </span>
-              <span className="truncate text-xs font-semibold tracking-tight">
-                {title}
-              </span>
-            </span>
-          )}
-          <span className="flex flex-shrink-0 items-center gap-0.5">
-            {!collapsed && headerAction}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onToggleCollapsed}
-              className="h-8 w-8"
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            <Link
+              href="/"
+              className="flex min-w-0 items-center gap-3 rounded-md pl-1 text-foreground hover:text-foreground"
             >
-              {collapsed ? (
-                <PanelLeft className="h-4 w-4" />
-              ) : (
-                <PanelLeftClose className="h-4 w-4" />
-              )}
-            </Button>
-          </span>
-        </div>
-
-        {/* The active section takes the top, where the work is. The slot exists
-            on every route — empty ones still claim the leftover height, so
-            navigating never shifts the navigation below it. */}
-        <div className="flex min-h-0 flex-1 flex-col">
-          {showSection && (
-            <div className="flex min-h-0 flex-1 flex-col">{section}</div>
+              <BrandMark />
+              <span className="flex min-w-0 flex-col leading-none">
+                <span className="truncate text-sm font-semibold tracking-tight">
+                  {title}
+                </span>
+                <span className="mt-1 truncate text-xxs text-muted-foreground">
+                  AgentCore
+                </span>
+              </span>
+            </Link>
           )}
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onToggleCollapsed}
+            className="size-8 text-muted-foreground"
+            aria-label={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
+          >
+            {collapsed ? (
+              <PanelLeft className="size-4" />
+            ) : (
+              <PanelLeftClose className="size-4" />
+            )}
+          </Button>
         </div>
 
-        {/* Navigation, anchored to the bottom next to the user: switching
-            sections is occasional, so it sits out of the way of the section
-            above rather than on top of it. */}
-        {/* `bg-sidebar` is not cosmetic: these two strips are the floor the
-            thread list scrolls against, and without a background of their own a
-            future break in the height chain above would let rows paint through
-            the gaps between the rows here instead of failing visibly. */}
-        <nav className="flex flex-shrink-0 flex-col gap-px overflow-y-auto border-t border-border bg-sidebar p-1.5">
-          {items.map((item) => (
-            <SidebarButton
-              key={item.key}
-              item={item}
-              collapsed={collapsed}
-              isActive={isItemActive(item)}
-            />
+        {/* Navigation first: with eight destinations it is the map of the app,
+            and grouping it by task is what keeps that map readable. */}
+        <nav
+          aria-label="주 메뉴"
+          className="flex flex-shrink-0 flex-col gap-4 px-3 pb-4"
+        >
+          {grouped.map((group, gi) => (
+            <Fragment key={group.key}>
+              <div className="flex flex-col gap-1">
+                {group.label &&
+                  (collapsed ? (
+                    gi > 0 && <div className="mx-4 mb-2 border-t border-border" />
+                  ) : (
+                    <span className="px-3 pb-1 text-xs font-medium text-muted-foreground">
+                      {group.label}
+                    </span>
+                  ))}
+                {group.items.map((item) => (
+                  <SidebarButton
+                    key={item.key}
+                    item={item}
+                    collapsed={collapsed}
+                    isActive={isItemActive(item)}
+                  />
+                ))}
+              </div>
+            </Fragment>
           ))}
         </nav>
 
-        {/* Custom footer (e.g. user info + logout) */}
+        {/* Recent conversations: the history, under the map, taking whatever
+            height is left. The slot exists on every route, so the nav above
+            never moves. */}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {showSection && (
+            <>
+              <div className="mx-3 flex h-11 flex-shrink-0 items-center justify-between border-t border-border pl-3 pr-1 pt-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  최근 대화
+                </span>
+                <span className="flex items-center gap-0.5">
+                  {headerAction}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        asChild
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground"
+                      >
+                        <Link href="/" aria-label="새 대화">
+                          <SquarePen className="size-3.5" />
+                        </Link>
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="right">새 대화</TooltipContent>
+                  </Tooltip>
+                </span>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col">{section}</div>
+            </>
+          )}
+        </div>
+
         {footer && (
-          <div className="flex flex-shrink-0 flex-col border-t border-border bg-sidebar p-1.5">
+          <div className="flex flex-shrink-0 flex-col px-3 pb-3 pt-2">
             {footer}
           </div>
         )}

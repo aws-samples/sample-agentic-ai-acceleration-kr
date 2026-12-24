@@ -74,6 +74,9 @@ interface ChatInterfaceProps {
    * a message only to have it bounce, while leaving the history readable.
    */
   readOnly?: boolean;
+
+  /** Shown in place of the transcript while a new conversation has no messages. */
+  emptyState?: React.ReactNode;
 }
 
 const getStatusIcon = (status: TodoItem["status"], className?: string) => {
@@ -114,6 +117,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     activeArtifact,
     onOpenArtifact,
     readOnly,
+    emptyState,
   }) => {
     const [threadId] = useQueryState("threadId");
     const [agentId] = useQueryState("agentId");
@@ -565,26 +569,26 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     const toggle = !hideInternalToggle && (
       <div className="flex w-full justify-center">
-        <div className="flex h-6 w-[134px] items-center gap-0 overflow-hidden rounded border border-border bg-card p-[3px] text-xs">
+        <div className="flex h-7 w-[150px] items-center gap-0.5 overflow-hidden rounded-md bg-muted p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setView("chat")}
             className={cn(
-              "flex h-full flex-1 items-center justify-center truncate rounded p-[3px]",
-              { "bg-[#F4F3FF]": !workflowView }
+              "flex h-full flex-1 items-center justify-center truncate rounded-sm text-muted-foreground",
+              !workflowView && "bg-card font-medium text-foreground shadow-xs"
             )}
           >
-            Chat
+            대화
           </button>
           <button
             type="button"
             onClick={() => setView("workflow")}
             className={cn(
-              "flex h-full flex-1 items-center justify-center truncate rounded p-[3px]",
-              { "bg-[#F4F3FF]": workflowView }
+              "flex h-full flex-1 items-center justify-center truncate rounded-sm text-muted-foreground",
+              workflowView && "bg-card font-medium text-foreground shadow-xs"
             )}
           >
-            Workflow
+            워크플로
           </button>
         </div>
       </div>
@@ -652,6 +656,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           >
             {isThreadLoading ? (
               skeleton
+            ) : processedMessages.length === 0 && emptyState ? (
+              emptyState
             ) : (
               <>
                 {processedMessages.map((data, index) => {
@@ -713,9 +719,9 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     <Button
                       onClick={handleContinue}
                       variant="outline"
-                      className="rounded-full px-3 py-1 text-xs"
+                      className="rounded-md px-3 py-1 text-xs"
                     >
-                      Continue
+                      계속
                     </Button>
                   </div>
                 )}
@@ -740,10 +746,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         <div className="flex-shrink-0 bg-background">
           <div
             className={cn(
-              "mx-4 mb-4 flex flex-shrink-0 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-sm",
+              "mx-4 mb-5 flex flex-shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgb(0_0_0/0.04),0_4px_16px_-6px_rgb(0_0_0/0.08)]",
               // The whole composer lights up on focus, so the caret is never
               // the only thing telling you where input goes.
-              "focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-ring/20",
+              "focus-within:border-border-strong focus-within:shadow-[0_1px_2px_rgb(0_0_0/0.05),0_8px_24px_-8px_rgb(0_0_0/0.14)]",
               "mx-auto w-[calc(100%-32px)] max-w-[52rem] transition-[border-color,box-shadow] duration-150 ease-snap"
             )}
           >
@@ -771,7 +777,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                                 prev === "tasks" ? null : "tasks"
                               )
                             }
-                            className="grid w-full cursor-pointer grid-cols-[auto_auto_1fr] items-center gap-3 px-[18px] py-3 text-left"
+                            className="grid w-full cursor-pointer grid-cols-[auto_auto_1fr] items-center gap-4 px-[18px] py-3 text-left"
                             aria-expanded={metaOpen === "tasks"}
                           >
                             {(() => {
@@ -786,7 +792,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                                     key="label"
                                     className="ml-[1px] min-w-0 truncate text-sm"
                                   >
-                                    All tasks completed
+                                    모든 작업 완료
                                   </span>,
                                 ];
                               }
@@ -879,7 +885,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           }
                           aria-expanded={metaOpen === "tasks"}
                         >
-                          Tasks
+                          작업
                         </button>
                       )}
                       {hasFiles && (
@@ -900,7 +906,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                         </button>
                       )}
                       <button
-                        aria-label="Close"
+                        aria-label="닫기"
                         className="flex-1"
                         onClick={() => setMetaOpen(null)}
                       />
@@ -914,16 +920,16 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                           .filter(([_, todos]) => todos.length > 0)
                           .map(([status, todos]) => (
                             <div className="mb-4">
-                              <h3 className="mb-1 caps-label-xs text-muted-foreground">
+                              <h3 className="mb-1 text-xxs font-semibold text-muted-foreground">
                                 {
                                   {
-                                    pending: "Pending",
-                                    in_progress: "In Progress",
-                                    completed: "Completed",
+                                    pending: "대기",
+                                    in_progress: "진행 중",
+                                    completed: "완료",
                                   }[status]
                                 }
                               </h3>
-                              <div className="grid grid-cols-[auto_1fr] gap-3 rounded-sm p-1 pl-0 text-sm">
+                              <div className="grid grid-cols-[auto_1fr] gap-4 rounded-sm p-1 pl-0 text-sm">
                                 {todos.map((todo, index) => (
                                   <Fragment
                                     key={`${status}_${todo.id}_${index}`}
@@ -962,7 +968,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               onSubmit={handleSubmit}
               className={cn(
                 "flex flex-col",
-                dragDepth > 0 && "ring-2 ring-[#2F6868]"
+                dragDepth > 0 && "ring-2 ring-primary/60"
               )}
               onDragEnter={(e) => {
                 if (!attachmentsSupported) return;
@@ -995,13 +1001,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   readOnly
                     ? "이 대화는 이어갈 수 없습니다"
                     : isLoading
-                      ? "Running..."
-                      : "Write your message..."
+                      ? "응답을 생성하는 중…"
+                      : "메시지를 입력하세요"
                 }
-                className="font-inherit field-sizing-content max-h-56 flex-1 resize-none border-0 bg-transparent px-3.5 pb-2 pt-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
+                className="font-inherit field-sizing-content max-h-56 flex-1 resize-none border-0 bg-transparent px-5 pb-2 pt-4 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
                 rows={1}
               />
-              <div className="flex items-center justify-between gap-3 px-2.5 pb-2.5 pt-0.5">
+              <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-0.5">
                 <div className="flex min-w-0 items-center gap-2">{controls}</div>
 
                 <div className="flex flex-shrink-0 items-center gap-1.5">
@@ -1027,10 +1033,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     onClick={() => fileInputRef.current?.click()}
                     title={
                       attachmentsSupported
-                        ? "Attach a file"
-                        : "This agent does not support attachments"
+                        ? "파일 첨부"
+                        : "이 에이전트는 파일 첨부를 지원하지 않습니다"
                     }
-                    aria-label="Attach a file"
+                    aria-label="파일 첨부"
                   >
                     <Paperclip size={18} />
                   </Button>
@@ -1038,6 +1044,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     size="sm"
                     type={isLoading ? "button" : "submit"}
                     variant={isLoading ? "destructive" : "default"}
+                    // Disabled reads as an inert grey key, not a washed-out blue one.
+                    className="disabled:border-transparent disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-none"
                     onClick={isLoading ? stopStream : handleSubmit}
                     disabled={
                       !isLoading &&
@@ -1049,12 +1057,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                     {isLoading ? (
                       <>
                         <Square size={13} />
-                        <span>Stop</span>
+                        <span>중지</span>
                       </>
                     ) : (
                       <>
                         <ArrowUp size={15} />
-                        <span>Send</span>
+                        <span>보내기</span>
                       </>
                     )}
                   </Button>

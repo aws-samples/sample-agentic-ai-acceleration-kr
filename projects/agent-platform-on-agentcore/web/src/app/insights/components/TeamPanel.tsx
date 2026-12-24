@@ -189,7 +189,7 @@ function TeamUsage({ data }: { data: TeamInsights }) {
           title="일일 경고 대비"
           hint="팀마다 하루 비용을 막대로, 일일 경고를 점선으로 그립니다. 경고에 닿은 날은 붉게 표시됩니다."
         >
-          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-3">
             {data.teams.map((t) => {
               const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd);
               const word = budgetLabel(budget.tone);

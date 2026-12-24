@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Settings } from "lucide-react";
 
@@ -9,6 +9,7 @@ import { useRequireRole } from "@/app/components/AppShell";
 import { McpInspector } from "@/app/components/McpInspector";
 import { RateCardPanel } from "@/app/insights/components/RateCardPanel";
 import { PlotStack } from "@/app/insights/components/charts";
+import { SectionCard } from "@/components/ui/section-card";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -26,7 +27,7 @@ import {
  * - **메뉴**: which sidebar menus plain users see. Admins always see all.
  * - **모델 토큰 가격**: the rate card the ledger prices turns with. Started as an
  *   Insights widget; among a page of figures a form reads as one more chart.
- * - **MCP Tools**: the MCP inspector, formerly its own top-level menu.
+ * - **MCP 도구**: the MCP inspector, formerly its own top-level menu.
  *
  * `?tab=` selects the tab, so the old `/mcp` route can land on the inspector.
  * 팀 관리는 /org (`?tab=teams` 는 거기로 보낸다).
@@ -38,28 +39,6 @@ import {
 const RATE_WINDOW_DAYS = 30;
 const TABS = ["menus", "rates", "mcp"] as const;
 type Tab = (typeof TABS)[number];
-
-function Section({
-  title,
-  hint,
-  children,
-}: {
-  title: string;
-  hint: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="rounded-lg border bg-card shadow-sm">
-      <div className="border-b px-4 py-3">
-        <h3 className="text-sm font-semibold">{title}</h3>
-        <p className="mt-0.5 text-xxs text-muted-foreground">{hint}</p>
-      </div>
-      {/* `@container` so the tables inside size against this card, as they did
-          inside the Insights widget frame. */}
-      <div className="@container p-4">{children}</div>
-    </section>
-  );
-}
 
 /** One switch per menu a plain user can see; saved on every flip. */
 function MenuVisibility() {
@@ -101,7 +80,7 @@ function MenuVisibility() {
     return <p className="text-xs text-destructive">{error}</p>;
   }
   if (!state) {
-    return <p className="text-xs text-muted-foreground">메뉴 설정을 읽고 있습니다…</p>;
+    return <p className="text-xs text-muted-foreground">불러오는 중…</p>;
   }
 
   return (
@@ -113,7 +92,7 @@ function MenuVisibility() {
             <li key={key} className="flex items-center justify-between gap-4 px-3 py-2.5">
               <div>
                 <div className="text-sm">{MENU_LABELS[key] ?? key}</div>
-                <div className="text-xxs text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   {visible ? "일반 사용자에게 보입니다" : "일반 사용자에게 숨겨져 있습니다"}
                 </div>
               </div>
@@ -127,11 +106,9 @@ function MenuVisibility() {
           );
         })}
       </ul>
-      <p className="text-xxs text-muted-foreground">
-        Chats 는 홈이라 항상 보이고, Insights 와 Settings 는 관리자 전용이라 여기 없습니다.
-        관리자에게는 설정과 무관하게 모든 메뉴가 보입니다. 숨긴 메뉴는 사이드바에서만 사라지고,
-        해당 기능의 권한은 그대로입니다.
-        {!state.persisted && " · 저장소가 연결되지 않아 이 설정은 저장되지 않습니다."}
+      <p className="text-xs text-muted-foreground">
+        대화는 항상 보이고, 인사이트·조직·설정은 관리자 전용이라 여기 없습니다. 숨긴 메뉴는 사이드바에서만 사라집니다.
+        {!state.persisted && " 저장소가 연결되지 않아 이 설정은 저장되지 않습니다."}
       </p>
       {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
@@ -151,7 +128,7 @@ function SettingsPageInner() {
     <>
       <PageHeader
         icon={Settings}
-        title="Settings"
+        title="설정"
         hint="플랫폼 전체에 적용되는 설정을 관리합니다"
       />
       <PageBody>
@@ -162,36 +139,39 @@ function SettingsPageInner() {
             value={tab}
             onValueChange={(value) => window.history.replaceState(null, "", `/settings?tab=${value}`)}
           >
-            <TabsList>
+            <TabsList variant="line">
               <TabsTrigger value="menus">메뉴</TabsTrigger>
               <TabsTrigger value="rates">모델 토큰 가격</TabsTrigger>
-              <TabsTrigger value="mcp">MCP Tools</TabsTrigger>
+              <TabsTrigger value="mcp">MCP 도구</TabsTrigger>
             </TabsList>
             <TabsContent value="menus">
-              <Section
+              <SectionCard
                 title="메뉴 노출"
-                hint="일반 사용자(user 역할)의 사이드바에 어떤 메뉴를 보여줄지 정합니다. 바꾸는 즉시 저장되고, 사용자가 다음에 페이지를 열 때 적용됩니다."
+                description="일반 사용자의 사이드바에 보일 메뉴를 정합니다. 바꾸면 바로 저장됩니다."
+                bodyClassName="@container"
               >
                 <MenuVisibility />
-              </Section>
+              </SectionCard>
             </TabsContent>
             <TabsContent value="rates">
-              <Section
+              <SectionCard
                 title="모델 토큰 가격"
-                hint={`이 스택이 제공하는 모델과 최근 ${RATE_WINDOW_DAYS}일에 실행된 모델입니다.`}
+                description={`이 스택이 제공하는 모델과 최근 ${RATE_WINDOW_DAYS}일에 실행된 모델입니다.`}
+                bodyClassName="@container"
               >
                 <PlotStack>
                   <RateCardPanel days={RATE_WINDOW_DAYS} />
                 </PlotStack>
-              </Section>
+              </SectionCard>
             </TabsContent>
             <TabsContent value="mcp">
-              <Section
-                title="MCP Tools"
-                hint="MCP 서버에 연결해 도구 목록을 확인하고 하나씩 호출해 봅니다. 게이트웨이나 외부 MCP 서버가 살아 있는지 점검할 때 씁니다."
+              <SectionCard
+                title="MCP 도구"
+                description="MCP 서버에 연결해 도구 목록을 확인하고 하나씩 호출해 봅니다. 게이트웨이나 외부 MCP 서버가 살아 있는지 점검할 때 씁니다."
+                bodyClassName="@container"
               >
                 <McpInspector />
-              </Section>
+              </SectionCard>
             </TabsContent>
           </Tabs>
         </div>
@@ -224,7 +204,7 @@ export default function SettingsPage() {
     <Suspense
       fallback={
         <div className="flex flex-1 items-center justify-center">
-          <p className="text-sm text-muted-foreground">Loading…</p>
+          <p className="text-sm text-muted-foreground">불러오는 중…</p>
         </div>
       }
     >

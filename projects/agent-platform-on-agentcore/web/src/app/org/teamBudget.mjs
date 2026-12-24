@@ -33,9 +33,11 @@ export function formatBudgetCell(todayMicros, alertUsd) {
   return `${spend} / ${alert}`;
 }
 
-const TONE_LABEL = { ok: "여유", warn: "근접", error: "초과" };
+// No word for "ok": within budget is the normal state, and a "여유" on every
+// row made the two that need a look ("근접", "초과") harder to find.
+const TONE_LABEL = { warn: "근접", error: "초과" };
 
-/** The badge word for a tone, or null when there is nothing to judge. */
+/** The badge word for a tone, or null when there is nothing to flag. */
 export function budgetLabel(tone) {
   return TONE_LABEL[tone] ?? null;
 }

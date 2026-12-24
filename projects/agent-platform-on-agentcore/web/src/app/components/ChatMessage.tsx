@@ -208,7 +208,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   className={cn(
                     "mt-4 overflow-hidden break-words text-sm font-normal leading-[150%]",
                     isUser
-                      ? "rounded-lg rounded-br-sm border border-border bg-primary-tint px-3 py-2 text-foreground"
+                      ? "rounded-xl rounded-br-sm bg-muted px-4 py-2.5 text-foreground"
                       : "text-foreground"
                   )}
                 >
@@ -270,8 +270,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   {isSubAgentExpanded(subAgent.id) && (
                     <div className="w-full max-w-full">
                       <div className="rounded-md border border-border bg-muted/50 p-3">
-                        <h4 className="mb-1.5 caps-label-xs text-muted-foreground">
-                          Input
+                        <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                          입력
                         </h4>
                         <div className="mb-4">
                           <MarkdownContent
@@ -280,8 +280,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                         </div>
                         {subAgent.output && (
                           <>
-                            <h4 className="mb-1.5 caps-label-xs text-muted-foreground">
-                              Output
+                            <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                              출력
                             </h4>
                             <MarkdownContent
                               content={extractSubAgentContent(subAgent.output)}

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatMicros, formatTokens } from "@/app/insights/insightsFormat.mjs";
 import type { ModelRow } from "@/lib/insights";
 import { DonutShare, EmptyPlot, Plot, PlotCell, PlotGrid } from "./charts";
@@ -43,14 +43,16 @@ export function ModelMixPanel({ models }: { models: ModelRow[] }) {
             title={by === "turns" ? "모델별 턴" : "모델별 비용"}
             hint="턴이 끝난 시점에 실제로 호출된 모델 기준입니다."
             actions={
-              <div className="flex gap-1">
-                <Button size="sm" variant={by === "turns" ? "default" : "ghost"} onClick={() => setBy("turns")}>
-                  턴
-                </Button>
-                <Button size="sm" variant={by === "cost" ? "default" : "ghost"} onClick={() => setBy("cost")}>
-                  비용
-                </Button>
-              </div>
+              <Tabs value={by} onValueChange={(value) => setBy(value as typeof by)}>
+                <TabsList className="h-7">
+                  <TabsTrigger value="turns" className="px-2.5">
+                    턴
+                  </TabsTrigger>
+                  <TabsTrigger value="cost" className="px-2.5">
+                    비용
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
             }
           >
             {by === "turns" ? (

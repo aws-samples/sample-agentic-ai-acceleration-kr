@@ -187,7 +187,12 @@ export function ManageSheet({
         <SheetContent className="overflow-y-auto sm:max-w-xl">
           <SheetHeader>
             <SheetTitle>{title}</SheetTitle>
-            <SheetDescription className="font-mono text-xs">{appId}</SheetDescription>
+            <SheetDescription className="text-xs">
+              <span className="font-mono">{appId}</span>
+              {/* Who published it moved here from the card: it matters when
+                  managing an app, not when picking one to open. */}
+              {app?.owner_email && <> · 게시 {app.owner_email}</>}
+            </SheetDescription>
           </SheetHeader>
 
           {loadError && (
@@ -411,7 +416,7 @@ function PublishSection({
 
   return (
     <section className="grid gap-3 border-t border-border pt-4">
-      <h3 className="text-xs font-semibold">공개 범위</h3>
+      <h3 className="text-base font-semibold">공개 범위</h3>
 
       <p className="text-xs text-muted-foreground">
         공개본 {app.published_version ? `v${app.published_version}` : "없음"} · 미리보기{" "}
@@ -447,7 +452,7 @@ function PublishSection({
               className={cn(
                 "rounded-md border px-2.5 py-2 text-left text-xs transition-colors duration-150",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                active ? "border-primary bg-primary/5 font-medium" : "hover:bg-muted/50"
+                active ? "border-primary bg-primary-tint/50 font-medium" : "hover:bg-muted/50"
               )}
             >
               {option.label}
@@ -554,7 +559,7 @@ function VersionsSection({
 
   return (
     <section className="grid gap-3 border-t border-border pt-4">
-      <h3 className="text-xs font-semibold">버전</h3>
+      <h3 className="text-base font-semibold">버전</h3>
 
       {versions.length === 0 ? (
         <p className="text-xs text-muted-foreground">아직 올린 버전이 없습니다.</p>
@@ -587,7 +592,7 @@ function VersionsSection({
 
       {app.can_manage && (
         <div className="grid gap-3 rounded-md border border-dashed p-3">
-          <h4 className="text-xs font-medium">새 버전 올리기</h4>
+          <h4 className="text-sm font-semibold">새 버전 올리기</h4>
           <BundlePicker
             selection={selection}
             onSelect={onSelect}
