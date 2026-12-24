@@ -10,6 +10,7 @@ divide by zero") or an authentication failure ("401 Unauthorized") is not
 counted.
 """
 import json
+import re
 from typing import Any, Iterable, List, Optional
 
 # Both groups must match, and no word may sit in both groups: "authoriz" used to
@@ -44,6 +45,42 @@ def is_policy_denial(result: Any) -> bool:
     if not text:
         return False
     return any(w in text for w in _DENIAL_WORDS) and any(w in text for w in _POLICY_WORDS)
+
+
+# The identity gate (infra/modules/identity_gate) refuses a tool call when the
+# person in the chat may not make it, and says so with a tag at the head of the
+# tool error: "[identity-gate:<code>] 권한 확인: ...". The codes are the gate's
+# own (gate_core.REASONS); anything else inside the tag is not believed — a tool
+# result is text an agent or a tool can shape.
+IDENTITY_REASONS = (
+    "no_pass", "expired", "bad_key", "wrong_caller",
+    "gateway_not_allowed", "tool_not_allowed", "error",
+)
+# The tag opens the gate's message, followed by its fixed words; an agent may
+# put a short error prefix before it on the same line. A tag further into a
+# text (a page or a document that quotes it) is not the gate speaking.
+_IDENTITY_TAG = re.compile(r"[^\[\n]{0,80}\[identity-gate:([a-z_]+)\] 권한 확인:")
+
+
+def _strings(value: Any, depth: int = 0) -> Iterable[str]:
+    """Every text inside a tool result, each on its own."""
+    if isinstance(value, str):
+        yield value
+    elif depth < 6 and isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item, depth + 1)
+    elif depth < 6 and isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item, depth + 1)
+
+
+def identity_denial(result: Any) -> Optional[str]:
+    """The reason code when `result` is an identity gate refusal, else None."""
+    for text in _strings(result):
+        match = _IDENTITY_TAG.match(text.lstrip())
+        if match and match.group(1) in IDENTITY_REASONS:
+            return match.group(1)
+    return None
 
 
 def resolve_turn_team(

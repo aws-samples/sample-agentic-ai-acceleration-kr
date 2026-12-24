@@ -5,14 +5,10 @@ import uuid
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 
-from repositories.thread_repository import ThreadRepository
+from repositories.thread_repository import ThreadAlreadyExists, ThreadNotFound, ThreadRepository
 from models.thread import Thread, ThreadStateUpdate, ThreadStatus
 from models.common import ThreadStatus as ThreadStatusEnum
 from core.config import LEGACY_BASIC_CHAT_RECORD_ID, OVERRIDES_METADATA_KEY
-
-
-class ThreadNotFound(Exception):
-    """No thread with that id."""
 
 
 class ThreadForbidden(Exception):
@@ -129,7 +125,11 @@ class ThreadService:
             agent_record_id=agent_record_id,
             agent_name=agent_name,
         )
-        return self.repository.create(thread)
+        while True:
+            try:
+                return self.repository.create(thread)
+            except ThreadAlreadyExists:
+                thread.thread_id = str(uuid.uuid4())
 
     @staticmethod
     def _has_turns(thread: Thread) -> bool:
@@ -152,59 +152,19 @@ class ThreadService:
         agent_target: Optional[Dict[str, Optional[str]]] = None,
         adopted_model_id: Optional[str] = None,
     ) -> Thread:
-        """Get thread or create if it doesn't exist.
+        """Open a server-allocated thread for its owner's next turn.
 
-        The streaming entry point, and the reason ownership cannot be a
-        read-path concern: the client picks the thread id, so without the check
-        below a caller could stream into someone else's thread and have their
-        messages appended to that conversation.
-
-        Deliberately no admin override, unlike require_owned. Admin may read and
-        delete anyone's thread, but *sending a turn* is not administration: the
-        run binds AgentCore Memory to the caller's own actor id, so an admin
-        streaming into another user's thread would write that conversation into
-        its own memory scope and pull its own recall into the reply — corrupting
-        both sides rather than inspecting one. Admins talk in their own threads;
-        `POST /threads/{id}/runs/stream` on someone else's is a 403 for them too.
-
-        Also where the thread's agent is pinned and enforced. That check has to
-        live here rather than in the client for the same reason ownership does:
-        the request names both the thread and the agent, so nothing but the
-        server can refuse the combination.
-
-        `adopted_model_id` matters only for a thread the retired basic-chat path
-        pinned: it is the model the binding decided to carry into the thread's
-        override when moving it onto `agent_record_id` (None = carry nothing).
+        Stored artifacts and runtime sessions can outlive deletion. A missing ID
+        must stay inaccessible even when the conversation row no longer exists.
+        Admins may inspect another owner's conversation but cannot run a turn
+        in it, since the runtime uses the caller's own memory identity.
         """
-        thread = self.repository.get(thread_id)
-        if not thread:
-            thread = Thread(
-                thread_id=thread_id,
-                created_at=datetime.utcnow().isoformat(),
-                updated_at=datetime.utcnow().isoformat(),
-                values=initial_values or {},
-                status=ThreadStatusEnum.BUSY,
-                metadata=None,
-                owner_sub=owner_sub,
-                agent_record_id=agent_record_id,
-                agent_name=agent_name,
-                agent_target=agent_target if agent_record_id else None,
-            )
-            thread = self.repository.create(thread)
-        else:
-            if not thread.owner_sub or thread.owner_sub != owner_sub:
-                raise ThreadForbidden(
-                    f"Thread {thread_id} belongs to another user"
-                )
-            thread = self._pin_agent(thread, agent_record_id, agent_name, adopted_model_id)
-            # Remember the target the registry answered with, so the next turn
-            # with the same ARNs need not ask again (services/agent_access.py).
-            if agent_target and agent_record_id and thread.agent_record_id == agent_record_id:
-                thread.agent_target = agent_target
-            # Set status to busy when starting a new stream execution
-            thread.status = ThreadStatusEnum.BUSY
-            thread = self.repository.update(thread_id, thread)
-        return thread
+        thread = self.require_owned(thread_id, owner_sub)
+        thread = self._pin_agent(thread, agent_record_id, agent_name, adopted_model_id)
+        if agent_target and agent_record_id and thread.agent_record_id == agent_record_id:
+            thread.agent_target = agent_target
+        thread.status = ThreadStatusEnum.BUSY
+        return self.repository.update(thread_id, thread)
 
     def _pin_agent(
         self,

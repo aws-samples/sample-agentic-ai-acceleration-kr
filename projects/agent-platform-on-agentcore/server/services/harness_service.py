@@ -9,12 +9,12 @@ import logging
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import boto3
 from botocore.exceptions import ClientError
 
-from core.auth import AuthUser
+from core.auth import AuthUser, TEAM_GROUP_PREFIX
 from core.config import (
     ALLOWED_MODELS,
     AWS_REGION,
@@ -56,6 +56,7 @@ from models.registry import (
     DESCRIPTOR_A2A,
     DESCRIPTOR_MCP,
 )
+from models.skill import SKILL_NAME_PATTERN
 from models.team import harness_allowed_tools
 from services.registry_service import (
     BOTO_CONFIG,
@@ -69,7 +70,7 @@ from services.registry_service import (
     _slug,
     owner_identity,
 )
-from services.skill_bundle_service import DiscoveredSkill, SkillBundleService
+from services.skill_bundle_service import DiscoveredSkill, SkillBundleService, revision_prefix
 from services.version_memo import VersionMemo, revision_key
 from services.team_access import can_see, normalize_team, team_of, visibility_known
 
@@ -200,6 +201,11 @@ def _is_confirmation_hook(hook: Any) -> bool:
     if not isinstance(hook, dict):
         return False
     return any(isinstance(v, dict) and v.get("name") == HOOK_NAME for v in hook.values())
+
+
+def _uri_key(uri: Optional[str]) -> str:
+    """An S3 prefix as it is compared: `…/skills/x` and `…/skills/x/` are one bundle."""
+    return (uri or "").rstrip("/")
 
 
 def _to_harness_summary(harness: Dict[str, Any]) -> HarnessSummary:
@@ -389,14 +395,21 @@ class HarnessService:
 
     # --- composition inputs -------------------------------------------------
 
-    def catalog(self) -> HarnessCatalog:
+    def catalog(self, caller: Optional[AuthUser] = None) -> HarnessCatalog:
         """Registry records that can be composed, with per-record eligibility.
+
+        For `caller` (None = server-internal, everything): another team's
+        records are left out, as the registry's own list leaves them out, and
+        a bundle in the skills bucket is offered only where `_bucket_skill_uris`
+        would let it be attached.
 
         Registry off or unavailable: the composable MCP/skill *records* cannot be
         read, so the catalog is built from what needs no registry — deployed
         gateways (attached by ARN), bucket skills, the built-in tools and the AWS
         skill catalogue. Harness creation from those alone still works.
         """
+        teams_enabled = self._teams_enabled()
+
         def registry_composables() -> List[ComposableRecord]:
             types = (DESCRIPTOR_MCP, DESCRIPTOR_AGENT_SKILLS)
             composables: List[ComposableRecord] = []
@@ -412,14 +425,17 @@ class HarnessService:
                         (descriptor_type, summary)
                         for descriptor_type, summaries in zip(types, listings)
                         for summary in summaries
+                        if self._record_visible(summary, caller, teams_enabled)
                     ]
                     # Every composable record's descriptor in one bulk read (approved
                     # records need no per-record Get). Re-reading each record here cost
                     # 102 GetRegistryRecord calls and 14 s per page, and hit the throttle.
                     details = self.registry.record_details([summary for _, summary in pairs])
                     composables = [
-                        self._composable(descriptor_type, summary, details.get(summary.record_id))
+                        self._composable(descriptor_type, summary, detail)
                         for descriptor_type, summary in pairs
+                        if (detail := details.get(summary.record_id)) is not None
+                        and self._record_visible(detail, caller, teams_enabled)
                     ]
                 except Exception as exc:
                     if not is_registry_unavailable(exc):
@@ -433,6 +449,9 @@ class HarnessService:
         composables, bucket_skills = fan_out(
             lambda read: read(), [registry_composables, self._list_bucket_skills]
         )
+        attachable = self._bucket_skill_uris(caller, composables)
+        if attachable is not None:
+            bucket_skills = [s for s in bucket_skills if _uri_key(s.uri) in attachable]
 
         return HarnessCatalog(
             mcp_servers=[c for c in composables if c.descriptor_type == DESCRIPTOR_MCP],
@@ -449,6 +468,99 @@ class HarnessService:
             llm_endpoints=self._list_llm_endpoints(),
             tool_confirmation=self.tool_approval.configured,
         )
+
+    def _teams_enabled(self) -> bool:
+        return bool(getattr(self.teams, "enabled", False))
+
+    @staticmethod
+    def _record_visible(record: Any, caller: Optional[AuthUser], teams_enabled: bool) -> bool:
+        """The registry's team rule (services/team_access.py) for one record."""
+        return can_see(
+            team_of(record), caller, teams_enabled=teams_enabled, known=visibility_known(record)
+        )
+
+    def _skill_composables(self, caller: Optional[AuthUser]) -> List[ComposableRecord]:
+        """The skill records `caller` can see, with the S3 prefix each resolves to."""
+        teams_enabled = self._teams_enabled()
+        summaries = [
+            summary
+            for summary in self.registry.list_records(descriptor_type=DESCRIPTOR_AGENT_SKILLS)
+            if self._record_visible(summary, caller, teams_enabled)
+        ]
+        details = self.registry.record_details(summaries)
+        return [
+            self._composable(DESCRIPTOR_AGENT_SKILLS, summary, detail)
+            for summary in summaries
+            if (detail := details.get(summary.record_id)) is not None
+            and self._record_visible(detail, caller, teams_enabled)
+        ]
+
+    def _bucket_skill_uris(
+        self, caller: Optional[AuthUser], composables: Optional[List[ComposableRecord]] = None
+    ) -> Optional[set]:
+        """The bucket prefixes `caller` may attach by URI; None = any of them.
+
+        A bundle is in the bucket from the moment it is uploaded, before the
+        record made from it has been reviewed, and for every team at once. The
+        bucket path checked only that the URI was inside the bucket, so with a
+        registry it was a way around both rules the record path enforces: any
+        signed-in user could run an unapproved skill, or another team's, by its
+        prefix. So with a registry a non-admin attaches by URI only what an
+        APPROVED record they can see points at. Without a registry there is no
+        review to go around and the bucket is the only skill source. Admins
+        are not narrowed, as on the record path.
+
+        `composables`, when the caller already has the visible skill records
+        (the catalog), saves reading them again. A registry that cannot be read
+        allows nothing: this is an authorisation check.
+        """
+        if caller is None or caller.is_admin or not registry_enabled():
+            return None
+        if composables is None:
+            try:
+                composables = self._skill_composables(caller)
+            except Exception as exc:  # noqa: BLE001 — unreadable counts as nothing approved
+                logger.warning("Could not read skill records for a bucket-skill check: %s", exc)
+                return set()
+        return {
+            _uri_key(c.s3_uri)
+            for c in composables
+            if c.descriptor_type == DESCRIPTOR_AGENT_SKILLS
+            and c.s3_uri
+            and (c.status or "").upper() == "APPROVED"
+        }
+
+    def visible_to(self, summary: HarnessSummary, caller: Optional[AuthUser]) -> bool:
+        """Members may read this deployment's shared harnesses and their teams' harnesses.
+
+        A harness's detail is its system prompt and everything it is wired to
+        (gateway ARNs, MCP URLs, skill prefixes), and the list and detail routes
+        returned every team's to any signed-in user. Tags that cannot be read
+        hide the harness from non-admins rather than showing it as shared.
+        """
+        if caller is None or caller.is_admin:
+            return True
+        if not summary.harness_arn:
+            return False
+        try:
+            if self.platform_of(summary.harness_arn) != PLATFORM:
+                return False
+            if not self._teams_enabled():
+                return True
+            team = self.team_tag_of(summary.harness_arn)
+        except Exception as exc:
+            logger.warning("Could not establish visibility for harness %s: %s", summary.harness_id, exc)
+            return False
+        return can_see(team, caller, teams_enabled=True)
+
+    def visible_harnesses(
+        self, summaries: List[HarnessSummary], caller: Optional[AuthUser]
+    ) -> List[HarnessSummary]:
+        """Filter summaries to the deployments and teams visible to the caller."""
+        if caller is None or caller.is_admin:
+            return summaries
+        shown = fan_out(lambda summary: self.visible_to(summary, caller), summaries)
+        return [summary for summary, show in zip(summaries, shown) if show]
 
     def _list_llm_endpoints(self):
         """Registered endpoints, or none when they cannot be read: a missing
@@ -518,12 +630,13 @@ class HarnessService:
                 source = skill_source_of(detail.descriptor_content)
                 if source:
                     s3_uri = source["uri"]
-                elif _skill_markdown(detail.descriptor_content):
+                elif markdown := _skill_markdown(detail.descriptor_content):
                     # Inline markdown is published under this prefix at compose
                     # time (`_resolve_skills`), so that is where the harness
                     # points afterwards.
                     if self.skills_bucket:
-                        s3_uri = f"s3://{self.skills_bucket}/skills/{_slug(detail.name)}/"
+                        prefix = revision_prefix(_slug(detail.name), {"SKILL.md": markdown.encode()})
+                        s3_uri = f"s3://{self.skills_bucket}/{prefix}"
                 else:
                     # Either an uploaded bundle in S3 or inline markdown is enough;
                     # a record with neither has nothing for the harness to fetch.
@@ -537,7 +650,7 @@ class HarnessService:
             name=summary.name,
             description=summary.description,
             descriptor_type=descriptor_type,
-            status=summary.status,
+            status=detail.status if detail is not None else summary.status,
             composable=reason is None,
             reason=reason,
             url=url,
@@ -545,9 +658,11 @@ class HarnessService:
             s3_uri=s3_uri,
         )
 
-    def _resolve_mcp_tools(self, record_ids: List[str]) -> List[Dict[str, Any]]:
+    def _resolve_mcp_tools(
+        self, record_ids: List[str], read_record: Optional[Callable[[str], Any]] = None
+    ) -> List[Dict[str, Any]]:
         tools: List[Dict[str, Any]] = []
-        for detail in fan_out(self.registry.get_record, record_ids):
+        for detail in fan_out(read_record or self.registry.get_record, record_ids):
             gateway_arn = gateway_arn_of(detail.descriptor_content)
             if gateway_arn:
                 # An AgentCore gateway speaks streamable-HTTP MCP like any other
@@ -586,7 +701,7 @@ class HarnessService:
         }
 
     def _resolve_skills(
-        self, record_ids: List[str], aws_skill_paths: List[str]
+        self, record_ids: List[str], aws_skill_paths: List[str], read_record: Optional[Callable[[str], Any]] = None
     ) -> List[Dict[str, Any]]:
         """
         Turn skill records into harness skill sources.
@@ -605,7 +720,7 @@ class HarnessService:
                 "cannot be published for the harness to fetch."
             )
 
-        for detail in fan_out(self.registry.get_record, record_ids):
+        for detail in fan_out(read_record or self.registry.get_record, record_ids):
             source = skill_source_of(detail.descriptor_content)
             if source:
                 skills.append({"s3": {"uri": source["uri"]}})
@@ -619,7 +734,7 @@ class HarnessService:
                 )
             # The harness API has no inline skill source, so an inline record's
             # markdown is published to S3 and referenced by prefix.
-            prefix = f"skills/{_slug(detail.name)}/"
+            prefix = revision_prefix(_slug(detail.name), {"SKILL.md": markdown.encode("utf-8")})
             self.s3.put_object(
                 Bucket=self.skills_bucket,
                 Key=f"{prefix}SKILL.md",
@@ -648,12 +763,18 @@ class HarnessService:
                 "SKILLS_BUCKET is not configured on the server, so uploaded skills "
                 "cannot be attached to the harness."
             )
-        allowed = f"s3://{self.skills_bucket}/skills/"
+        root = f"s3://{self.skills_bucket}/"
         skills: List[Dict[str, Any]] = []
         for uri in uris:
-            if not uri.startswith(allowed):
+            path = uri.removeprefix(root).removesuffix("/")
+            parts = path.split("/")
+            if not (uri.startswith(root) and (
+                len(parts) == 2 and parts[0] == "skills" and SKILL_NAME_PATTERN.fullmatch(parts[1])
+                or len(parts) == 3 and parts[0] == "skill-revisions"
+                and re.fullmatch(r"[a-f0-9]{64}", parts[1]) and SKILL_NAME_PATTERN.fullmatch(parts[2])
+            )):
                 raise ValueError(f"Skill bundle is not in the skills bucket: {uri}")
-            skills.append({"s3": {"uri": uri}})
+            skills.append({"s3": {"uri": f"{root}{path}/"}})
         return skills
 
     def _compose_tools(
@@ -661,10 +782,11 @@ class HarnessService:
         mcp_record_ids: List[str],
         builtin_tools: List[str],
         gateway_arns: List[str],
+        read_record: Optional[Callable[[str], Any]] = None,
     ) -> List[Dict[str, Any]]:
         """The harness `tools` list for a selection. Shared by create and update
         so an edit resolves records exactly the way the original compose did."""
-        tools = self._resolve_mcp_tools(mcp_record_ids)
+        tools = self._resolve_mcp_tools(mcp_record_ids, read_record)
         for tool_type in builtin_tools:
             if tool_type not in BUILTIN_TOOL_TYPES:
                 raise ValueError(f"Unsupported built-in tool: {tool_type}")
@@ -686,8 +808,9 @@ class HarnessService:
         skill_record_ids: List[str],
         aws_skill_paths: List[str],
         skill_bucket_uris: List[str],
+        read_record: Optional[Callable[[str], Any]] = None,
     ) -> List[Dict[str, Any]]:
-        skills = self._resolve_skills(skill_record_ids, aws_skill_paths)
+        skills = self._resolve_skills(skill_record_ids, aws_skill_paths, read_record)
         skills += self._resolve_bucket_skills(skill_bucket_uris)
         # A bundle can be selected twice — as the registry record created from
         # its upload and as the bucket prefix itself — and both resolve to the
@@ -712,11 +835,11 @@ class HarnessService:
         teams did not say which one."""
         teams = self.teams
         wanted = normalize_team(req.team)
-        if teams is None or not teams.enabled:
+        known = {t.name for t in teams.list_for_authorization()} if teams is not None else set()
+        if not known:
             if wanted:
                 raise ValueError("This deployment has no teams")
             return None
-        known = {t.name for t in teams.list()}
         if wanted and wanted not in known:
             raise ValueError(f"Unknown team: {wanted}")
         if caller is None or caller.is_admin:
@@ -730,7 +853,9 @@ class HarnessService:
             raise ValueError("Choose a team: " + ", ".join(mine))
         return mine[0] if mine else None
 
-    def create_harness(self, req: ComposeHarnessRequest) -> HarnessSummary:
+    def create_harness(
+        self, req: ComposeHarnessRequest, read_record: Optional[Callable[[str], Any]] = None
+    ) -> HarnessSummary:
         self._require_configured()
 
         harness_name = sanitize_harness_name(req.name)
@@ -740,10 +865,10 @@ class HarnessService:
         confirm_tools = self._confirm_patterns(req.confirm_tools)
 
         tools = self._compose_tools(
-            req.mcp_record_ids, req.builtin_tools, req.gateway_arns
+            req.mcp_record_ids, req.builtin_tools, req.gateway_arns, read_record
         )
         skills = self._compose_skills(
-            req.skill_record_ids, req.aws_skill_paths, req.skill_bucket_uris
+            req.skill_record_ids, req.aws_skill_paths, req.skill_bucket_uris, read_record
         )
 
         team = normalize_team(req.team)
@@ -1264,9 +1389,17 @@ class HarnessService:
         unregistered harness and offer manual registration if this thread dies.
         """
         req = req.model_copy(update={"team": self.resolve_team(req, caller)})
-        self._enforce_compose_limits(req, caller)
+        # Everyone in the destination team can run the composed harness. A member
+        # of two teams can attach a private record only in the team that owns it.
+        audience = caller
+        if caller is not None and not caller.is_admin:
+            audience = caller.model_copy(update={"groups": [
+                group for group in caller.groups
+                if not group.startswith(TEAM_GROUP_PREFIX) or group == f"{TEAM_GROUP_PREFIX}{req.team}"
+            ]})
+        records = self._enforce_compose_limits(req, audience)
         req = self._enforce_team_limits(req, caller)
-        created = self.create_harness(req)
+        created = self.create_harness(req, read_record=records.__getitem__ if records is not None else None)
         # No registry, nothing to publish to: the harness is still chattable
         # through the deployed-resource fallback (`deployed_agent_records`).
         if registry_enabled():
@@ -1277,8 +1410,10 @@ class HarnessService:
 
     def _enforce_compose_limits(
         self, req: ComposeHarnessRequest, caller: Optional[AuthUser]
-    ) -> None:
-        """What holds for every composer, teams or not. Raises ValueError (→ 400).
+    ) -> Optional[Dict[str, Any]]:
+        """The exact records this caller may attach. Admins resolve them at creation.
+
+        What holds for every composer, teams or not. Raises ValueError (→ 400).
 
         - The model must be on the operator's list. Chat checks a per-turn
           override against it; without the same check here a harness could be
@@ -1292,24 +1427,36 @@ class HarnessService:
           every status so an admin can see what is pending; an unreviewed
           record's endpoint must not reach an agent through someone else.
         """
-        model_id = req.model_id
+        model_id = req.model_id or (None if req.model_endpoint else BEDROCK_MODEL_ID)
         if req.model_endpoint:
             self._enforce_endpoint_model(req.model_endpoint, model_id, caller, req.team)
         elif model_id and ALLOWED_MODELS and model_id not in ALLOWED_MODELS:
             raise ValueError(f"Model {model_id} is not allowed on this deployment")
         if caller is None or caller.is_admin:
             return
-        offered = set(self.allowed_gateway_arns(caller)) if self.allowed_gateway_arns else set()
+        offered = set(self.allowed_gateway_arns(caller)) if req.gateway_arns and self.allowed_gateway_arns else set()
         for arn in req.gateway_arns or []:
             if arn not in offered:
                 raise ValueError("Gateway is not available to you: " + arn.rsplit("/", 1)[-1])
-        if not registry_enabled():
-            return
+        if not registry_enabled() and any(
+            not uri.startswith(f"s3://{self.skills_bucket}/skills/") for uri in req.skill_bucket_uris
+        ):
+            raise ValueError("Registry revisions require an approved skill record")
+        if req.skill_bucket_uris:
+            attachable = self._bucket_skill_uris(caller)
+            for uri in req.skill_bucket_uris:
+                if attachable is not None and _uri_key(uri) not in attachable:
+                    raise ValueError("Skill bundle is not available to you: " + uri)
         record_ids = list(req.mcp_record_ids or []) + list(req.skill_record_ids or [])
-        for record_id, detail in zip(record_ids, fan_out(self._record_or_none, record_ids)):
+        teams_enabled = self._teams_enabled() if record_ids else False
+        records = dict(zip(record_ids, fan_out(self._record_or_none, record_ids)))
+        for record_id, detail in records.items():
+            if detail is None or not self._record_visible(detail, caller, teams_enabled):
+                raise ValueError(f"Record {record_id} is not available to you")
             status = (getattr(detail, "status", None) or "").upper()
             if status != "APPROVED":
                 raise ValueError(f"Record {record_id} is not approved")
+        return records
 
     def _enforce_endpoint_model(
         self,
@@ -1348,8 +1495,6 @@ class HarnessService:
           built-in tools gateway is LOG_ONLY by design, so that list (its
           `@builtin` entry above all) is the only thing between a member and
           tools the team admin withheld. Admins may still override.
-        - Every MCP/skill record the harness is composed from must be one the
-          caller can see; another team's record is refused by id (→ 400).
         """
         teams = self.teams
         if caller is None or caller.is_admin or teams is None or not teams.enabled:
@@ -1358,15 +1503,6 @@ class HarnessService:
             team_cfg = teams.get(req.team)
             if team_cfg is not None and team_cfg.allowed_tools:
                 req = req.model_copy(update={"allowed_tools": []})
-        record_ids = list(req.mcp_record_ids or []) + list(req.skill_record_ids or [])
-        if record_ids:
-            details = fan_out(self._record_or_none, record_ids)
-            for record_id, detail in zip(record_ids, details):
-                visible = detail is not None and can_see(
-                    team_of(detail), caller, teams_enabled=True, known=visibility_known(detail)
-                )
-                if not visible:
-                    raise ValueError(f"Record {record_id} is not available to you")
         return req
 
     def _record_or_none(self, record_id: str) -> Optional[Any]:

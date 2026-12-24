@@ -203,12 +203,7 @@ def update_thread_state(
 
 
 async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
-    """Shared body of the two streaming routes.
-
-    Not `_owned`: the client chooses the thread id and a first turn legitimately
-    creates it, so the check lives in `get_or_create_thread` — unknown id means
-    "make it, owned by the caller", not 404.
-    """
+    """Start a turn in a thread allocated by POST /threads."""
     try:
         return await streaming_service.stream_thread_execution(
             thread_id,
@@ -219,6 +214,8 @@ async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
             owner_sub=user.sub,
             caller=user,
         )
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except ThreadForbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except AgentNotApproved as exc:
@@ -471,17 +468,9 @@ def upload_attachment(
     body, which put the ownership read and the S3 write on the event loop; the
     upload is already spooled, so it is read synchronously on the threadpool.
 
-    A thread that does not exist yet is accepted. A new chat uploads before its
-    first turn, under the id the browser picked, and the thread only comes into
-    being when that turn runs get_or_create_thread — which is also where
-    ownership is enforced. Refusing it made attaching on a new chat a 404.
+    New chats allocate the thread before uploading the first attachment.
     """
-    try:
-        thread_service.require_owned(thread_id, user.sub, is_admin=user.is_admin)
-    except ThreadNotFound:
-        pass
-    except ThreadForbidden as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
+    _owned(thread_id, user)
     body = file.file.read()
     try:
         return attachment_service.store(thread_id, file.filename or "file", body)

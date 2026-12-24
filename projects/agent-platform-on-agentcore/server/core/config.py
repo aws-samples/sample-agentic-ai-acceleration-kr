@@ -264,6 +264,24 @@ RUN_LEASE_SECONDS = float(os.getenv("RUN_LEASE_SECONDS", "60"))
 # is asked, and a harness cannot be given confirm patterns.
 TOOL_APPROVAL_TABLE = os.getenv("TOOL_APPROVAL_TABLE", "").strip()
 TOOL_APPROVAL_LAMBDA_ARN = os.getenv("TOOL_APPROVAL_LAMBDA_ARN", "").strip()
+
+# Identity gate (services/turn_pass_service.py): for each running turn the
+# server writes who is in the chat into TURN_PASS_TABLE, and the gate Lambda on
+# every gateway checks each tool call against it (infra/modules/identity_gate).
+# off = no passes are written. log_only = written, the gate only records what
+# it would refuse. enforce = a turn does not start without its pass.
+IDENTITY_GATE_MODE = (os.getenv("IDENTITY_GATE_MODE", "off").strip().lower() or "off")
+TURN_PASS_TABLE = os.getenv("TURN_PASS_TABLE", "").strip()
+# The roles a tool call must arrive under: the runtime's for a runtime agent,
+# this server's task role for a call the server makes itself (an MCP app
+# button, the admin tool tester). Names or ARNs.
+IDENTITY_GATE_RUNTIME_ROLE = os.getenv("IDENTITY_GATE_RUNTIME_ROLE", "").strip()
+IDENTITY_GATE_SERVER_ROLE = os.getenv("IDENTITY_GATE_SERVER_ROLE", "").strip()
+# The gate Lambda, attached to each knowledge base gateway the server creates.
+IDENTITY_GATE_LAMBDA_ARN = os.getenv("IDENTITY_GATE_LAMBDA_ARN", "").strip()
+# Gateways every agent may reach besides MCP_GATEWAY_ID (ids or ARNs, comma-separated):
+# the built-in tools gateway, which infra/builtin_tools_gateway/deploy.py makes.
+IDENTITY_GATE_PLATFORM_GATEWAYS = os.getenv("IDENTITY_GATE_PLATFORM_GATEWAYS", "").strip()
 RUN_HEARTBEAT_SECONDS = float(os.getenv("RUN_HEARTBEAT_SECONDS", "15"))
 # The port other tasks reach this one on: uvicorn's (server/Dockerfile).
 SERVER_PORT = int(os.getenv("SERVER_PORT", "8000"))
@@ -281,6 +299,7 @@ TEAM_SHARED_ACTIONS = _csv("TEAM_SHARED_ACTIONS")
 # carries an argument condition. The server refuses them in a team's list: its
 # generated policies have none.
 TEAM_CONDITIONED_ACTIONS = _csv("TEAM_CONDITIONED_ACTIONS")
+DEMO_EXPENSE_TEAMS = _csv("DEMO_EXPENSE_TEAMS")
 
 # AgentCore Agent Registry (created by infra/modules/agent_registry)
 AGENT_REGISTRY_ID = os.getenv("AGENT_REGISTRY_ID", "")

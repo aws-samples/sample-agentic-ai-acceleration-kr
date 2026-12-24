@@ -50,8 +50,8 @@ class TokenRevocations:
     def not_before(self, sub: str, *, fail_closed: bool = False) -> int:
         """Epoch seconds; a token issued at or before it is refused. 0 = none.
 
-        `fail_closed` is for a token that names admin rights: with the table
-        down and no earlier answer for this person, it raises instead of
+        `fail_closed` is for a token that names admin rights or a running turn: with
+        the table down and no fresh answer, it raises instead of
         letting a demoted admin's old token through."""
         with self._lock:
             hit = self._cache.get(sub)
@@ -61,16 +61,13 @@ class TokenRevocations:
             item = self._table.get_item(Key=self._key(sub), ConsistentRead=True).get("Item") or {}
             cutoff = int(item.get("not_before") or 0)
         except Exception as exc:  # noqa: BLE001
-            # The table is down: keep the last answer for this person if there
-            # is one. With none, an ordinary token's own checks are all there is
-            # — the same store backs every other request, so refusing here would
-            # only turn its outage into a second one. A token that names admin
-            # rights is refused instead (`fail_closed`).
+            # A stale cache entry cannot establish that a privileged token still
+            # has its rights. Ordinary requests may use their last known cutoff.
             logger.warning("Could not read the revocation cut-off for %s: %s", sub, exc)
-            if hit:
-                return hit[1]
             if fail_closed:
                 raise RevocationUnavailable(sub) from exc
+            if hit:
+                return hit[1]
             return 0
         with self._lock:
             self._cache[sub] = (self._clock(), cutoff)

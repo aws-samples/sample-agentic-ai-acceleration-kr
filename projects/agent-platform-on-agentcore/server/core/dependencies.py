@@ -353,6 +353,38 @@ user_repository = (
 token_revocations = (
     TokenRevocations(user_repository.table) if user_repository is not None else None
 )
+
+# Identity gate: for each running turn the server writes who is in the chat, and
+# the gate Lambda on every gateway checks each tool call against it
+# (infra/modules/identity_gate). Off skips pass issuance. Enforce requires the table.
+from repositories.pass_repository import PassRepository
+from services.turn_pass_service import TurnPassService, platform_gateways
+
+pass_repository = (
+    PassRepository(table_name=_config.TURN_PASS_TABLE, region_name=AWS_REGION)
+    if _config.TURN_PASS_TABLE
+    else None
+)
+turn_pass_service = TurnPassService(
+    repository=pass_repository,
+    mode=_config.IDENTITY_GATE_MODE,
+    teams=team_service,
+    knowledge=knowledge_service,
+    platform_gateway_ids=platform_gateways(MCP_GATEWAY_ID or MCP_GATEWAY_ARN, _config.IDENTITY_GATE_PLATFORM_GATEWAYS),
+    revocations=token_revocations,
+    server_role=_config.IDENTITY_GATE_SERVER_ROLE,
+    managed_gateway=MCP_GATEWAY_ID or MCP_GATEWAY_ARN,
+    shared_actions=TEAM_SHARED_ACTIONS,
+    conditioned_teams={
+        action: _config.DEMO_EXPENSE_TEAMS if action == f"{_config.PLATFORM}-platform-tools___approve_expense" else []
+        for action in _config.TEAM_CONDITIONED_ACTIONS
+    },
+)
+streaming_service.turn_pass_service = turn_pass_service
+# A gateway call this server signs (MCP app button, admin tool tester) gets a
+# one-call pass naming the person who asked for it.
+shared_relay().turn_pass_service = turn_pass_service
+
 _cognito_client = boto3.client("cognito-idp", region_name=COGNITO_REGION)
 directory_service = DirectoryService(
     cognito=_cognito_client,

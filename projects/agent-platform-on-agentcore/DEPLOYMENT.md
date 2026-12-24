@@ -300,6 +300,7 @@ ALB 타깃이 healthy 가 되면(보통 2~3분) `alb_url` 로 접속해 3단계�
 | Harness | Harness 화면에서 에이전트를 만들고 채팅 | 스트리밍 응답, 툴 호출 카드 |
 | Registry | Registry 화면 | 방금 만든 Harness 레코드 |
 | Insights | admin 으로 로그인 → Insights | 턴 수·토큰·비용, Trace 드릴다운 |
+| 사용자 확인 | 툴을 쓰는 턴을 한 번 돌린 뒤 `identity_gate_log_group` 로그 | 그 사용자의 `sub` 와 `decision: allow` |
 
 문제가 생기면 먼저 서버 로그를 봅니다.
 
@@ -422,6 +423,15 @@ Code Interpreter 와 Browser 는 Gateway 타깃 타입이 없어 Lambda 로 중�
 cd infra/builtin_tools_gateway
 ./deploy.py up        # 생성 또는 갱신
 ./deploy.py test      # MCP 로 툴 호출 확인
+```
+
+사용자 확인(아래 "툴 호출의 사용자 확인")을 쓰는 배포에서는 처음 켤 때 두 인자를 줍니다.
+그 뒤 인자 없이 `up` 을 돌리면 배포된 설정을 그대로 유지하고, 끄려면
+`--identity-gate-mode off` 를 직접 줍니다.
+
+```bash
+./deploy.py up --identity-gate-mode log_only \
+               --pass-table "$(terraform -chdir=../envs/standalone output -raw identity_gate_table_name)"
 ```
 
 출력된 `gateway_arn` 을 Harness 화면에서 툴로 붙이면 harness 가 코드 실행·브라우저를 씁니다.
@@ -553,6 +563,86 @@ apply 뒤 `/org` 에서 팀을 만들면 달라지는 것:
 
 사용자를 팀에 넣는 가장 빠른 방법은 `/org` 사용자 탭(또는 Cognito 콘솔의 `team:<name>`
 그룹)이고, 아래 데모 사용자 스크립트는 `--teams finance,hr` 로 이미 만든 팀에 나눠 넣습니다.
+
+## 툴 호출의 사용자 확인
+
+게이트웨이는 실행 역할(SigV4)만 보므로, 같은 에이전트를 쓰는 사람들을 구분하려면 서버가
+턴마다 쓰는 통행증을 게이트웨이의 REQUEST 인터셉터(검문 Lambda)가 확인해야 합니다. 통행증
+테이블·검문 Lambda·로그 그룹은 `infra/modules/identity_gate` 가 만듭니다.
+
+```hcl
+identity_gate_mode = "log_only"   # off | log_only(기본) | enforce
+# identity_gate_service_role_names = ["nightly-job"]   # 사람 없이 게이트웨이를 부르는 역할
+# identity_gate_log_retention_days = 90
+# identity_gate_runtime_role_name  = ""   # Runtime 을 <project>-agent-runtime 이 아닌 역할로 올렸을 때
+# identity_gate_platform_gateway_ids = ["<project>-builtin-tools-xxxx"]   # 내장 툴 게이트웨이 id
+```
+
+| 모드 | 동작 |
+| --- | --- |
+| `off` | 아무것도 만들지 않고, 서버도 통행증을 쓰지 않습니다 |
+| `log_only` | 모든 `tools/call` 을 판단해 기록하고 통과시킵니다. `enforce` 였다면 거부했을 호출은 `would_deny` 로 남습니다 |
+| `enforce` | 통행증이 맞지 않는 호출을 거부합니다. 통행증을 읽지 못해도 거부합니다 |
+
+**플랫폼 Lambda 툴 Gateway의 일반 사용자 권한.** `/org` → 팀 → 설정 → 허용 툴에서
+선택한 도구와 `team_shared_actions`만 허용합니다. 일반 도구는 새로 추가하거나 마지막 허용 팀을
+해제하면 기본 거부입니다. `ready` 상태인 소속 팀의 허용 목록을 합산합니다. 데모 비용 승인 도구에
+금액 조건이 설정돼 있으면 `demo_expense_teams`의 소속 여부와 Cedar의 금액 조건을 모두 적용합니다.
+관리자의 팀 검사 예외에도 실행 역할·Gateway 검사는 적용됩니다.
+
+기존 배포는 먼저 `log_only`에서 필요한 도구를 팀에 배정하고 공용 도구를 `team_shared_actions`에
+명시합니다. 서버를 먼저 교체한 뒤 인터셉터를 갱신합니다. 새 인터셉터는 허용 목록 필드가 없는
+이전 서버의 통행증을 `tool_not_allowed`로 판정합니다. `enforce` 전환 전에 실제 일반 계정으로
+허용·거부를 각각 확인합니다. `off`와 `log_only`에서는 이 사용자 권한 검사가 호출을 막지 않습니다.
+
+검문을 붙이는 곳은 세 군데이고 방법이 다릅니다.
+
+| 게이트웨이 | 붙이는 방법 |
+| --- | --- |
+| Lambda 툴 게이트웨이 | `terraform apply` |
+| 내장 툴 게이트웨이 | `./deploy.py up --identity-gate-mode <모드> --pass-table <테이블>`. 한 번 켜면 인자 없는 `up` 은 설정을 유지합니다. 이 게이트웨이의 id 는 `identity_gate_platform_gateway_ids` 에도 적습니다(안 적으면 이 게이트웨이를 쓰는 Runtime 의 호출이 `gateway_not_allowed` 가 됩니다) |
+| Knowledge Base 게이트웨이 | 새로 만드는 KB 는 서버가 붙입니다. 이미 있는 KB 는 admin 토큰으로 `POST /api/knowledge/identity-gate/sync` 를 한 번 부릅니다(`attached`·`already`·`failed`·`detached` 건수와 실패한 게이트웨이 id `failed_gateways` 를 돌려줍니다) |
+
+**전환 순서.** 한 번에 `enforce` 로 가지 않습니다.
+
+1. `identity_gate_mode = "log_only"` 로 apply 하고, `server` 이미지를 새로 올립니다.
+2. Runtime 에이전트 이미지를 다시 배포합니다. 통행 키를 헤더로 싣는 코드가 Runtime 쪽에
+   있어서, 옛 이미지는 `bad_key` 로 기록되고 `enforce` 에서는 툴을 쓰지 못합니다.
+3. 내장 툴 게이트웨이와 기존 KB 게이트웨이에 검문을 붙입니다(위 표).
+4. Runtime 에이전트, 기본 Harness, 팀 Harness 로 각각 툴을 한 번씩 부르고 로그에서
+   `allow` 를 확인합니다. Harness 가 세션 id 를 `baggage` 로 싣는 것은 문서에 없는 동작이라
+   이 확인이 그 가정을 지켜봅니다.
+5. 며칠 쓰면서 `would_deny` 를 봅니다. 남은 것이 실제로 막아야 할 호출뿐이면
+   `identity_gate_mode = "enforce"` 로 apply 하고 내장 툴 게이트웨이도 같은 값으로 다시 올립니다.
+
+```bash
+aws logs start-query --region <region> \
+  --log-group-name "$(terraform output -raw identity_gate_log_group)" \
+  --start-time $(date -d '-1 day' +%s) --end-time $(date +%s) \
+  --query-string 'fields at, decision, reason, sub, tool | filter decision != "allow"'
+```
+
+| 사유 | 뜻 |
+| --- | --- |
+| `no_pass` | 세션 없이 온 호출, 또는 그 세션의 통행증이 없음(턴 밖의 호출) |
+| `expired` | 통행증 수명(60초, 턴 동안 20초마다 연장)이 지남 |
+| `bad_key` | 통행 키가 없거나 그 세션의 것이 아님(옛 Runtime 이미지) |
+| `wrong_caller` | 통행증에 적힌 실행 역할이 아닌 역할로 옴 |
+| `gateway_not_allowed` | 이 사람·에이전트에 연결되지 않은 게이트웨이(예: 읽을 권한이 없는 KB) |
+| `tool_not_allowed` | 팀·공유 정책에서 허용하지 않은 툴 또는 이전 형식의 통행증 |
+| `error` | 검문 자체가 실패(`enforce` 에서만 거부) |
+
+**끄는 순서.** `off` 로 apply 하면 검문 Lambda 가 지워지므로, 그 전에 게이트웨이에서 먼저
+뗍니다. 순서가 바뀌면 KB 게이트웨이의 모든 요청이 실패합니다(그때도 아래 `detach` 호출로
+복구됩니다).
+
+1. `POST /api/knowledge/identity-gate/sync?detach=true` (admin) 로 KB 게이트웨이에서 뗍니다.
+2. `./deploy.py up --identity-gate-mode off` 로 내장 툴 게이트웨이에서 뗍니다.
+3. `identity_gate_mode = "off"` 로 apply 합니다. Lambda 툴 게이트웨이는 이 apply 가 뗍니다.
+
+거부된 호출은 채팅의 툴 결과에 `[identity-gate:<사유>] 권한 확인: …` 으로 보이고, Insights
+의 정책 거부 목록에 사유와 함께 쌓입니다. 검문이 지나지 않는 경로(Harness 내장 툴 등)는
+[README 의 보안 설계](README.md#보안-설계)에 적혀 있습니다.
 
 ## Microsoft Entra ID 로그인
 

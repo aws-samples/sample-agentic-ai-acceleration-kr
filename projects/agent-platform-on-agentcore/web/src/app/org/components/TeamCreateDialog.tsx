@@ -132,7 +132,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
             <Label>
               허용 툴{" "}
               <span className="text-muted-foreground">
-                {policiesEnabled ? "(하네스 allowedTools 와 게이트웨이 정책에 함께 적용)" : "(이 배포에는 정책 엔진이 없어 하네스 allowedTools 에만 적용)"}
+                {policiesEnabled ? "(하네스 allowedTools 와 게이트웨이 정책에 함께 적용)" : "(하네스 allowedTools에 적용 · Cedar 정책 엔진 미연결)"}
               </span>
             </Label>
             {known === null ? (

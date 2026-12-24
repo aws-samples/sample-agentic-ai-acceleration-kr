@@ -6,6 +6,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services.agent_sync_service import AgentSyncService  # noqa: E402
+from core.config import PLATFORM  # noqa: E402
 
 
 class _Registry:
@@ -24,6 +25,9 @@ class _Registry:
 
 
 class _Harness:
+    def platform_of(self, arn):
+        return PLATFORM
+
     def list_harnesses(self):
         return [
             SimpleNamespace(harness_name="hx", harness_arn="arn:...:harness/hx",
@@ -90,3 +94,27 @@ def test_shared_harness_tag_is_known_and_teamless():
     svc = AgentSyncService(registry=_Registry(), harness=_TaggedHarness({"arn:...:harness/hx": None}))
     hx = {r.name: r for r in svc.deployed_agent_records()}["hx"]
     assert hx.custom_metadata is None and hx.visibility_known is True
+
+
+def test_fallback_omits_other_projects_and_unverifiable_resources(monkeypatch):
+    svc = _svc()
+    monkeypatch.delenv("AGENT_RUNTIME_ARN", raising=False)
+
+    def platform(arn):
+        if arn.endswith("/hx"):
+            return "another-project"
+        raise RuntimeError("unreadable")
+
+    svc.harness.platform_of = platform
+    assert svc.deployed_agent_records() == []
+
+
+def test_explicit_default_and_project_prefixed_runtimes_survive_missing_tags(monkeypatch):
+    svc = _svc()
+    resources = svc.registry.list_agent_runtimes()
+    resources.append(SimpleNamespace(**{**vars(resources[0]), "name": f"{PLATFORM}_worker",
+                                        "agent_runtime_arn": "arn:...:runtime/worker"}))
+    svc.registry.list_agent_runtimes = lambda: resources
+    svc.harness.platform_of = lambda arn: None
+    monkeypatch.setenv("AGENT_RUNTIME_ARN", resources[0].agent_runtime_arn)
+    assert {r.name for r in svc.deployed_agent_records()} == {"solo", f"{PLATFORM}_worker"}

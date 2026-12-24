@@ -2,7 +2,7 @@
 from fastapi import APIRouter
 
 from core.config import ALLOWED_MODELS, HARNESS_EXECUTION_ROLE_ARN
-from core.dependencies import app_hosting_service
+from core.dependencies import app_hosting_service, artifact_service
 from services.registry_service import registry_enabled
 
 router = APIRouter(prefix="/api/config", tags=["config"])
@@ -26,4 +26,5 @@ def get_config() -> dict:
         "allowedModels": list(ALLOWED_MODELS),
         # Whether the Apps menu exists at all in this deployment.
         "appHostingEnabled": app_hosting_service.configured,
+        "artifactStorageEnabled": artifact_service.enabled,
     }

@@ -22,7 +22,7 @@ from fastapi import (
 )
 from starlette.background import BackgroundTasks
 
-from core.auth import AuthUser, current_user
+from core.auth import AuthUser, current_user, require_admin
 from services.audit_service import audit
 from core.aws_errors import client_error_http
 from core.dependencies import knowledge_service
@@ -144,6 +144,27 @@ def knowledge_base_stats(user: AuthUser = Depends(current_user)):
         return {"stats": _service().stats(user)}
     except Exception as exc:
         _fail(exc)
+
+
+@router.post("/identity-gate/sync")
+def sync_identity_gate(
+    detach: bool = Query(False, description="Take the gate off instead (before identity_gate_mode = off)"),
+    user: AuthUser = Depends(require_admin),
+):
+    """Attach the identity gate to knowledge gateways made before it existed.
+
+    A new knowledge base gets the gate when its gateway is created; this is for
+    the ones already there, once, after the gate is first deployed. Safe to run
+    again. Declared before `/{kb_key}` so it is not read as a knowledge base
+    named "identity-gate".
+    """
+    try:
+        provisioner = _service().provisioner
+        result = provisioner.sync_gates(detach=True) if detach else provisioner.sync_gates()
+    except Exception as exc:
+        _fail(exc)
+    audit(user, "knowledge.identity_gate_sync", "*", after=result)
+    return result
 
 
 @router.get("/{kb_key}", response_model=KnowledgeBaseDetail)

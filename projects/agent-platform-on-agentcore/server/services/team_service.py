@@ -128,9 +128,9 @@ class TeamService:
             rows = self._rows()
         except Exception:
             logger.warning("Failed to read team rows", exc_info=True)
+            self._unreadable = True
             if self._last_good is not None:
                 return self._last_good
-            self._unreadable = True
             return {}
         self._last_good, self._unreadable = rows, False
         return rows
@@ -141,6 +141,10 @@ class TeamService:
         except Exception as exc:
             logger.warning("Failed to read team rows before write", exc_info=True)
             raise TeamStorageUnavailable("Team settings storage is unavailable") from exc
+
+    def list_for_authorization(self) -> List[TeamConfig]:
+        """Read current policy or propagate the error to the authorization check."""
+        return list(self._rows().values()) if self.configured else []
 
     def list(self) -> List[TeamConfig]:
         return list(self._read().values())
@@ -162,7 +166,7 @@ class TeamService:
 
     def allowed_models_for(self, team_names: Iterable[str]) -> Optional[Set[str]]:
         """Union of the named teams' model lists; None when nothing restricts."""
-        teams = self._read()
+        teams = self._read_strict() if self.configured else {}
         known = [teams[n] for n in team_names if n in teams]
         if not known or any(not t.allowed_models for t in known):
             return None

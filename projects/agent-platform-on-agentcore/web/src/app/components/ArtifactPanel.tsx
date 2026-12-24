@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArtifactPreview } from "@/app/components/ArtifactPreview";
+import { useAppShell } from "@/app/components/AppShell";
 import {
   artifactFileName,
   getArtifactContent,
@@ -29,6 +30,7 @@ interface ArtifactPanelProps {
 
 export const ArtifactPanel = React.memo<ArtifactPanelProps>(
   ({ artifacts, artifactId, version, onSelectVersion, onClose }) => {
+    const { appHostingEnabled } = useAppShell();
     const versions = useMemo(
       () =>
         artifacts
@@ -247,7 +249,7 @@ export const ArtifactPanel = React.memo<ArtifactPanelProps>(
                 <Download className="h-4 w-4" />
               </Button>
             )}
-            {displayArtifact.kind === "html" && (
+            {appHostingEnabled && displayArtifact.kind === "html" && (
               <Button
                 variant="ghost"
                 size="sm"

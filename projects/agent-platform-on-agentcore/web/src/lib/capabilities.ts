@@ -14,6 +14,8 @@ export interface Capabilities {
   allowedModels?: string[];
   /** Whether the hosted-apps feature is on (the "앱" menu). Absent on older servers. */
   appHostingEnabled?: boolean;
+  /** Persisted thread artifacts can be opened again after a reload. */
+  artifactStorageEnabled?: boolean;
 }
 
 export async function getCapabilities(): Promise<Capabilities> {

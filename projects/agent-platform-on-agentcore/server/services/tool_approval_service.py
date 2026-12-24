@@ -106,7 +106,7 @@ class ToolApprovalService:
             self._repo.delete(_harness(harness_arn), "CONFIG")
 
     # ── a turn in progress ───────────────────────────────────────────────
-    def listen(self, session_id: str, harness_arn: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
+    def listen(self, session_id: str, harness_arn: str, *, owner_sub: str, ttl_seconds: int = LISTEN_TTL_SECONDS) -> None:
         """Say that a chat turn is running on this session, so the hook waits
         for an answer instead of refusing at once. Renewed while the turn runs;
         whether a browser is attached does not matter — the person may return.
@@ -116,16 +116,22 @@ class ToolApprovalService:
         id from another harness cannot put a card on this conversation."""
         if self.configured:
             self._repo.put({"pk": _session(session_id), "sk": "LISTENING",
-                            "harness_arn": harness_arn or "",
+                            "harness_arn": harness_arn or "", "owner_sub": owner_sub,
                             "expires_at": self._now() + ttl_seconds})
 
     def stop_listening(self, session_id: str) -> None:
         if self.configured:
             self._repo.delete(_session(session_id), "LISTENING")
 
-    def pending(self, session_id: str, harness_arn: str) -> List[Dict[str, Any]]:
+    def pending(self, session_id: str, harness_arn: str, verified_only: bool = True) -> List[Dict[str, Any]]:
         """Open questions on the session from this harness, as the chat card
-        needs them. A row naming another harness (or none) is not shown."""
+        needs them. A row naming another harness (or none) is not shown.
+
+        A question counts only once the turn's stream has carried a tool call
+        with its id (`verify`): the hook can be invoked by whoever holds a
+        harness role, so a row alone is not proof the harness asked. Only the
+        stream itself reads the unverified ones (`verified_only=False`), to
+        decide which to verify."""
         if not self.configured:
             return []
         now = self._now()
@@ -134,6 +140,8 @@ class ToolApprovalService:
             if row.get("status") != "PENDING" or int(row.get("deadline") or 0) <= now:
                 continue
             if not harness_arn or row.get("harness_arn") != harness_arn:
+                continue
+            if verified_only and row.get("verified") is not True:
                 continue
             out.append({
                 "toolCallId": row["sk"][len("CALL#"):],
@@ -144,6 +152,15 @@ class ToolApprovalService:
                 "expiresAt": int(row.get("deadline") or 0),
             })
         return out
+
+    def verify(self, session_id: str, tool_call_id: str, owner_sub: str) -> bool:
+        """The turn's stream carried a tool call with this id: mark its open
+        question as the harness's own. False when there is no open question
+        (never asked, or answered meanwhile); never creates one."""
+        if not self.configured:
+            return False
+        return self._repo.set_status_if(_session(session_id), f"CALL#{tool_call_id}",
+                                        "PENDING", "PENDING", {"verified": True, "owner_sub": owner_sub})
 
     def outcome(self, session_id: str, tool_call_id: str) -> Optional[str]:
         """`allowed` | `allowed_for_thread` | `denied` | `expired`, or None
@@ -164,7 +181,9 @@ class ToolApprovalService:
             raise ValueError(f"unknown decision: {decision}")
         pk, sk = _session(session_id), f"CALL#{tool_call_id}"
         row = self._repo.get(pk, sk)
-        if not row:
+        # A question the turn's stream never announced was not shown to anyone,
+        # so nobody can be answering it: the same as no question at all.
+        if not actor_sub or not row or row.get("verified") is not True or row.get("owner_sub") != actor_sub:
             raise NoSuchCall(tool_call_id)
         if row.get("status") == "PENDING" and self._now() >= int(row.get("deadline") or 0):
             # The hook has stopped waiting, so no answer can run or stop this
@@ -186,7 +205,7 @@ class ToolApprovalService:
             # in fact refused or had lapsed.
             # Bound to the harness that asked, like the question itself.
             self._repo.put({"pk": pk, "sk": f"GRANT#{row.get('tool_name') or ''}",
-                            "harness_arn": row.get("harness_arn") or "",
+                            "harness_arn": row.get("harness_arn") or "", "owner_sub": actor_sub,
                             "expires_at": self._now() + GRANT_TTL_SECONDS})
         return _outcome({"status": new, **extra}) or "denied"
 

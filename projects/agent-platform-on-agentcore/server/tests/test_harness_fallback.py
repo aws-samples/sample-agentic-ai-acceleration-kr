@@ -40,7 +40,7 @@ def test_compose_skips_registration_when_off(monkeypatch):
     svc = hs.HarnessService(execution_role_arn="arn:role")
     calls = {"spawn": 0}
     monkeypatch.setattr(svc, "create_harness",
-                        lambda req: hs._to_harness_summary({"harnessId": "h1", "arn": "arn:h"}))
+                        lambda req, read_record=None: hs._to_harness_summary({"harnessId": "h1", "arn": "arn:h"}))
     monkeypatch.setattr(svc, "_spawn_registration",
                         lambda *a, **k: calls.__setitem__("spawn", calls["spawn"] + 1))
     svc.compose_and_register(ComposeHarnessRequest(name="hx"))

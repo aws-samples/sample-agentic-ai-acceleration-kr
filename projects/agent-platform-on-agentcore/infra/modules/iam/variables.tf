@@ -164,3 +164,27 @@ variable "tool_approvals_table_arn" {
   description = "Tool confirmation table ARN (modules/tool_approval): the server writes a harness's confirm patterns and the caller's decisions there."
   type        = string
 }
+
+variable "turn_passes_table_arn" {
+  description = "Turn pass table ARN (modules/identity_gate): the server writes who is in the chat for each running turn, and removes it when the turn ends. Empty = the identity gate is off."
+  type        = string
+  default     = ""
+}
+
+variable "attach_turn_passes" {
+  description = "Whether turn_passes_table_arn is set. Separate from the ARN because a new table's ARN is unknown until apply."
+  type        = bool
+  default     = false
+}
+
+variable "protect_platform_gateways" {
+  description = "Deny the server UpdateGateway/DeleteGateway on gateway_arn and protected_gateway_ids. A plain bool so `count` is known at plan time; needs gateway_arn."
+  type        = bool
+  default     = false
+}
+
+variable "protected_gateway_ids" {
+  description = "Ids of further gateways the server must never update or delete (the built-in tools gateways, deployed outside Terraform)."
+  type        = list(string)
+  default     = []
+}

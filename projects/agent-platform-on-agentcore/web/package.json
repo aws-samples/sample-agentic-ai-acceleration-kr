@@ -71,5 +71,9 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.75.0"
   },
+  "resolutions": {
+    "pptx-preview/echarts": "6.1.0",
+    "pptx-preview/uuid": "11.1.1"
+  },
   "packageManager": "yarn@1.22.22"
 }

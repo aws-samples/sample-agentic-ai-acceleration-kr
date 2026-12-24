@@ -52,8 +52,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
     setError(null);
     setRunning(true);
 
-    // Throwaway thread: created by the first (only) turn, deleted below.
-    const threadId = randomId();
+    let threadId: string | undefined;
     const config = applyAgentConfig(
       { recursion_limit: 100 },
       {
@@ -66,12 +65,14 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
     );
 
     try {
+      threadId = (await apiClient.createThread()).thread_id;
+      if (abort.signal.aborted) return;
       const stream = await apiClient.streamThread(threadId, {
         values: {
           messages: [{ id: randomId(), type: "human", content: text }],
         },
         config,
-      });
+      }, abort.signal);
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -129,7 +130,7 @@ export function RecordTryout({ record, onChat }: RecordTryoutProps) {
       setRunning(false);
       setActiveTool(null);
       // Best-effort: an orphaned throwaway thread is cosmetic.
-      apiClient.deleteThread(threadId).catch(() => {});
+      if (threadId) void apiClient.deleteThread(threadId).catch(() => {});
     }
   }, [apiClient, input, running, record]);
 

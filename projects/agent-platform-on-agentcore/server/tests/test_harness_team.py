@@ -31,8 +31,8 @@ def service(teams=None):
     control = RecordingControl()
     svc = HarnessService(registry=object(), region="us-east-1", execution_role_arn=DEFAULT_ROLE)
     svc._control = control
-    svc._resolve_mcp_tools = lambda ids: []
-    svc._resolve_skills = lambda record_ids, paths: []
+    svc._resolve_mcp_tools = lambda ids, read_record=None: []
+    svc._resolve_skills = lambda record_ids, paths, read_record=None: []
     svc.teams = teams
     return svc, control
 
@@ -101,7 +101,7 @@ class Records:
         from types import SimpleNamespace
 
         team = self.teams[record_id]
-        return SimpleNamespace(custom_metadata={"team": team} if team else None)
+        return SimpleNamespace(status="APPROVED", custom_metadata={"team": team} if team else None)
 
 
 def composed(svc, req, caller):
@@ -161,3 +161,11 @@ def test_team_gateway_names_become_harness_patterns():
     svc, control = service(t)
     svc.create_harness(ComposeHarnessRequest(name="fin_bot", team="finance"))
     assert control.params["allowedTools"] == ["@builtin", "@*/bap-platform-tools___calculate"]
+
+
+def test_membership_of_two_teams_cannot_publish_one_teams_record_to_the_other():
+    svc, control = service(teams_with_finance_tools())
+    svc.registry = Records({"private": "finance"})
+    with pytest.raises(ValueError, match="not available"):
+        composed(svc, ComposeHarnessRequest(name="bot", team="hr", mcp_record_ids=["private"]), member("finance", "hr"))
+    assert control.params is None

@@ -119,3 +119,13 @@ def test_cost_limit_round_trips_clears_on_null_and_is_separate_from_the_alert():
 
 def test_a_team_row_without_a_limit_has_none():
     assert TeamService(repository=seed(Table(), ROLES)).get("hr").daily_cost_limit_usd is None
+
+
+def test_policy_lookup_propagates_outages_after_an_empty_successful_read():
+    table = Table()
+    svc = TeamService(repository=table)
+    assert not svc.enabled
+    table.fail = True
+    assert svc.enabled
+    with pytest.raises(RuntimeError):
+        svc.list_for_authorization()

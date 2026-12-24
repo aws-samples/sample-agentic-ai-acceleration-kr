@@ -163,16 +163,17 @@ function HomePageContent() {
   // An open thread is pinned to one agent and the server refuses a turn from any
   // other, so the thread decides — both which agent is invoked and whose name
   // the header shows. Only a new chat follows the sidebar selection.
+  const { defaultAgent, defaultLoading } = useDefaultAgent();
   const { agent, problem, loading } = useThreadAgent(
     threadId,
-    config?.selectedAgent,
+    config?.selectedAgent ?? defaultAgent ?? undefined,
     apiClient
   );
 
   /**
    * The agent to keep the chat mounted with while a pin is resolving.
    *
-   * The first turn of a new chat creates its thread mid-stream, and the id lands
+   * The first turn of a new chat reports its allocated thread id, which lands
    * in the URL — which sets this hook resolving and, with a bare `if (loading)`
    * below, unmounted the whole chat subtree while the agent was still answering.
    * That threw away the live stream along with everything the run had rendered;
@@ -194,7 +195,6 @@ function HomePageContent() {
 
   // The default agent stands in when nothing is selected, so a first visit can
   // start talking. Shared with the switcher, which names it for the same reason.
-  const { defaultAgent, defaultLoading } = useDefaultAgent();
   // A thread's pin always wins. In a new chat the selection wins, and no
   // selection at all falls back to the default agent.
   const effectiveAgent: SelectedAgent | null = threadId

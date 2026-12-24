@@ -362,7 +362,7 @@ variable "oidc_admin_groups" {
 }
 
 variable "oidc_admin_emails" {
-  description = "Entra sign-in emails that get the admin role regardless of group."
+  description = "Admin mailboxes matched against the signed email claim only when email_verified is true. Use oidc_admin_groups for issuers without that claim."
   type        = list(string)
   default     = []
 }
@@ -391,6 +391,41 @@ variable "policy_mode" {
   type        = string
   description = "Gateway policy mode when enable_gateway_policy: ENFORCE (deny) by default, or LOG_ONLY (observe, record decisions only). Start a stack in LOG_ONLY only to watch which calls would be denied before enforcing."
   default     = "ENFORCE"
+}
+
+variable "identity_gate_mode" {
+  type        = string
+  description = "Identity gate: every gateway tool call is checked against the person in the chat (modules/identity_gate). off = not deployed. log_only = every call is judged and recorded but goes on; the record says what enforce would refuse. enforce = a call without a valid pass for the person is refused. Start in log_only, read the would_deny records, then enforce. The built-in tools gateway takes the same value through its own deploy.py (--identity-gate-mode)."
+  default     = "log_only"
+
+  validation {
+    condition     = contains(["off", "log_only", "enforce"], var.identity_gate_mode)
+    error_message = "identity_gate_mode must be off, log_only or enforce."
+  }
+}
+
+variable "identity_gate_service_role_names" {
+  type        = list(string)
+  description = "Names of IAM roles that may call a gateway with no person behind the call (a scheduled job, for example). Recorded as `service`. Empty: every call needs a person."
+  default     = []
+}
+
+variable "identity_gate_log_retention_days" {
+  type        = number
+  description = "Days the identity gate keeps its per-call record (who, which tool, allowed or not)."
+  default     = 90
+}
+
+variable "identity_gate_platform_gateway_ids" {
+  type        = list(string)
+  description = "Gateways every agent may reach besides the Lambda tool gateway: the built-in tools gateway (infra/builtin_tools_gateway/deploy.py prints its id). Without it, a runtime whose MCP_GATEWAY_URL is that gateway has every tool call recorded as gateway_not_allowed, and refused under enforce."
+  default     = []
+}
+
+variable "identity_gate_runtime_role_name" {
+  type        = string
+  description = "Name of the IAM role the runtime agents run as, which a runtime turn's tool calls must arrive under. Empty = <project>-agent-runtime (modules/agent_runtime_role). Set it when the runtimes were deployed with another role, e.g. the toolkit's AmazonBedrockAgentCoreSDKRuntime-*."
+  default     = ""
 }
 
 variable "team_shared_actions" {

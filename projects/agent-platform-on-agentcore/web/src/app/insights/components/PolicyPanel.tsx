@@ -7,6 +7,7 @@ import {
   denialMatrix,
   teamDailyRows,
   teamSeries,
+  denialReasonLabel,
   toolLabel,
   UNATTRIBUTED_KEY,
 } from "@/app/insights/teamInsights.mjs";
@@ -234,6 +235,7 @@ function Policy({ data, agents }: { data: TeamInsights; agents: AgentUsageRow[] 
                       <th className="whitespace-nowrap px-2 py-1 text-left font-medium">사용자</th>
                       <th className="whitespace-nowrap px-2 py-1 text-left font-medium">에이전트</th>
                       <th className="whitespace-nowrap px-2 py-1 text-left font-medium">툴</th>
+                      <th className="whitespace-nowrap px-2 py-1 text-left font-medium">사유</th>
                       <th className="whitespace-nowrap px-2 py-1 text-right font-medium">대화</th>
                     </tr>
                   </thead>
@@ -252,6 +254,9 @@ function Policy({ data, agents }: { data: TeamInsights; agents: AgentUsageRow[] 
                           </td>
                           <td className="px-2 py-1 font-mono text-xxs" title={e.tool_name}>
                             {toolLabel(e.tool_name)}
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1" title={e.reason || undefined}>
+                            {denialReasonLabel(e.kind, e.reason)}
                           </td>
                           <td className="whitespace-nowrap px-2 py-1 text-right">
                             {e.thread_id ? (

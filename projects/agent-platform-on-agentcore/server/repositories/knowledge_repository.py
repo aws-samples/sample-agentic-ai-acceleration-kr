@@ -160,7 +160,7 @@ class KnowledgeRepository(DynamoDBRepository):
     def all_gateway_arns(self) -> Set[str]:
         """Gateway ARNs owned by knowledge bases, for the registry-sync exclusion."""
         arns: Set[str] = set()
-        params: Dict[str, Any] = {"ProjectionExpression": "gateway_arn"}
+        params: Dict[str, Any] = {"ProjectionExpression": "gateway_arn", "ConsistentRead": True}
         while True:
             response = self.table.scan(**params)
             for item in response.get("Items", []):
@@ -173,10 +173,10 @@ class KnowledgeRepository(DynamoDBRepository):
             params["ExclusiveStartKey"] = token
         return arns
 
-    def all_records(self) -> List[KnowledgeBaseRecord]:
-        """Every knowledge base, whoever owns it, for admin-only rollups."""
+    def all_records(self, *, consistent: bool = False) -> List[KnowledgeBaseRecord]:
+        """Every knowledge base, whoever owns it, for rollups and gateway authorization."""
         records: List[KnowledgeBaseRecord] = []
-        params: Dict[str, Any] = {}
+        params: Dict[str, Any] = {"ConsistentRead": consistent}
         while True:
             response = self.table.scan(**params)
             records.extend(_to_model(item) for item in response.get("Items", []))

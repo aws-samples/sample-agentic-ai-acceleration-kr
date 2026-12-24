@@ -1332,3 +1332,34 @@ def test_a_knowledge_base_still_provisioning_has_unknown_counts_and_no_aws_call(
 
     assert stats.documents is None
     assert stats.agents == []
+
+
+# --- which knowledge gateways a person may reach (turn passes) -----------------
+
+def _seed_gateway(repository, kb_key, gateway_id, **kwargs):
+    seed(repository, kb_key=kb_key, **kwargs)
+    repository.update(kb_key, gateway_id=gateway_id)
+
+
+def test_gateway_access_follows_the_read_rule():
+    service, repository, _ = build()
+    repository.all_records = lambda *, consistent: [r.model_copy() for r in repository.items.values()]
+    _seed_gateway(repository, "kb_mine", "gw-mine", owner=ALICE)
+    _seed_gateway(repository, "kb_shared", "gw-shared", owner=BOB, shared=True)
+    _seed_gateway(repository, "kb_theirs", "gw-theirs", owner=BOB)
+    every = {"gw-mine", "gw-shared", "gw-theirs"}
+    assert service.gateway_access(ALICE) == (every, {"gw-mine", "gw-shared"})
+    assert service.gateway_access(ADMIN) == (every, every)
+    assert service.gateway_access(BOB) == (every, {"gw-shared", "gw-theirs"})
+
+
+def test_gateway_access_skips_a_knowledge_base_without_a_gateway_yet():
+    service, repository, _ = build()
+    repository.all_records = lambda *, consistent: [r.model_copy() for r in repository.items.values()]
+    _seed_gateway(repository, "kb_new", "", owner=ALICE)
+    assert service.gateway_access(ALICE) == (set(), set())
+
+
+def test_gateway_access_without_the_feature_knows_no_gateways():
+    service = KnowledgeService(repository=None, provisioner=None, bucket="", region="us-east-1")
+    assert service.gateway_access(ALICE) == (set(), set())

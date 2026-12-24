@@ -1276,6 +1276,17 @@ class RegistryService:
                 details[summary.record_id] = detail
         return details
 
+    def published_summaries(self, records: List[RegistryRecordSummary]) -> List[RegistryRecordSummary]:
+        """Show members the published labels and bindings while an edit awaits approval."""
+        edited = {r.record_id for r in records if r.discoverable and r.status != "APPROVED" and not is_deprecated(r)}
+        if not edited:
+            return records
+        approved = self.batch_get_discoverable(list(edited))
+        return [
+            _to_summary(approved[r.record_id], discoverable=True) if r.record_id in edited else r
+            for r in records if r.record_id not in edited or r.record_id in approved
+        ]
+
     def approved_revision(self, record_id: str) -> Optional[RegistryRecordDetail]:
         """The discoverable (approved) revision of a record, or None."""
         self._require_configured()
@@ -1300,12 +1311,14 @@ class RegistryService:
         this server drop it at once. Each caller gets its own copy.
         """
         record = CHATTABLE.get(
-            (self.registry_id, self.region, record_id), lambda: self._read_chattable(record_id)
+            (self.registry_id, self.region, record_id), lambda: self.current_chattable_record(record_id)
         )
         return record.model_copy(deep=True)
 
-    def _read_chattable(self, record_id: str) -> RegistryRecordDetail:
+    def current_chattable_record(self, record_id: str) -> RegistryRecordDetail:
         latest = self.get_record(record_id)
+        if (latest.status or "").upper() == "DEPRECATED":
+            return latest.model_copy(update={"discoverable": False})
         if (latest.status or "").upper() == "APPROVED":
             return latest.model_copy(update={"discoverable": True})
         try:

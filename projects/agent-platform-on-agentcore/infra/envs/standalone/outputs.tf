@@ -181,3 +181,21 @@ output "app_hosting_signing_secret_arn" {
   description = "Set this as APP_HOSTING_SIGNING_SECRET_ARN for local server runs. The key stays in Secrets Manager."
   value       = var.enable_app_hosting ? module.app_hosting[0].signing_secret_arn : ""
 }
+
+output "identity_gate_mode" {
+  value = var.identity_gate_mode
+}
+
+output "identity_gate_table_name" {
+  description = "Turn pass table. Give it to infra/builtin_tools_gateway/deploy.py as --pass-table."
+  value       = local.identity_gate_table_name
+}
+
+output "identity_gate_lambda_arn" {
+  value = local.identity_gate_lambda_arn
+}
+
+output "identity_gate_log_group" {
+  description = "One JSON line per gateway tool call: the person, the tool and the decision."
+  value       = local.identity_gate_on ? module.identity_gate[0].log_group_name : ""
+}

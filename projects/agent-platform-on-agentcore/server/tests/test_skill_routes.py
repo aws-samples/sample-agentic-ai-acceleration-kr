@@ -111,7 +111,8 @@ class StubBundles:
     def inspect(self, filename, body):
         return self.real.inspect(filename, body)
 
-    def publish(self, staged):
+    def publish(self, staged, *, revision):
+        assert revision is True
         self.published.append(sorted(staged.files))
         return SkillSource(
             uri=self.real.uri_for(staged.info.name),

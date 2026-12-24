@@ -37,7 +37,7 @@ def _to_dynamo(item: Dict[str, Any]) -> Dict[str, Any]:
 class TeamRepository(DynamoDBRepository):
     def list_teams(self) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
-        kwargs: Dict[str, Any] = {"KeyConditionExpression": Key("pk").eq(TEAM_PK)}
+        kwargs: Dict[str, Any] = {"KeyConditionExpression": Key("pk").eq(TEAM_PK), "ConsistentRead": True}
         while True:
             resp = self.table.query(**kwargs)
             items.extend(self._strip(i) for i in resp.get("Items") or [])

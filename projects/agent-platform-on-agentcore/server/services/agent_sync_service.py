@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
+from agents.agent_config import AgentConfig
+from core.auth import AuthUser
 from models.registry import (
     CreateRecordRequest,
     DeployedTarget,
@@ -32,6 +34,7 @@ from models.registry import (
 )
 from core.config import PLATFORM
 from services.harness_service import HarnessService
+from services.team_access import filter_visible
 from services.registry_service import (
     RegistryService,
     fan_out,
@@ -112,17 +115,12 @@ class AgentSyncService:
         """Gateway ARNs owned by knowledge bases, which are not registry targets.
 
         A knowledge base's gateway is private plumbing: registering it would put
-        one user's documents into the catalog every harness composer reads. Fails
-        open — a listing that shows a few extra rows is better than a registry
-        page that will not load.
+        one user's documents into the catalog every harness composer reads.
+        An unreadable ownership index cannot establish which gateways are public.
         """
         if not self.knowledge:
             return set()
-        try:
-            return self.knowledge.all_gateway_arns()
-        except Exception as exc:
-            logger.warning("Could not read knowledge-base gateways: %s", exc)
-            return set()
+        return self.knowledge.all_gateway_arns()
 
     def composable_gateways(self) -> List[Any]:
         """Deployed gateways a composer may pick, with knowledge bases removed.
@@ -138,27 +136,25 @@ class AgentSyncService:
             if gateway.gateway_arn not in knowledge_gateways
         ]
 
-    def list_deployed_targets(self) -> List[DeployedTarget]:
-        """Everything deployed to AgentCore, annotated with its registry status."""
+    def list_deployed_targets(self, caller: Optional[AuthUser] = None) -> List[DeployedTarget]:
+        """Registration status for the admin import view or a member's harnesses."""
         # Two indexes: live records decide `registered`, while the deprecated-only
         # view explains *why* a live deployment has no active record. Deprecation
         # is terminal in AWS, so re-registering means creating a new record — which
         # a bulk sync must not do on its own. Both are built from one registry
         # scan, alongside the deployment listings.
-        (
-            agent_records, harnesses, runtimes, gateways, gateway_records,
-            retired_gateways,
-        ) = fan_out(
-            lambda call: call(),
-            [
-                self.registry.agent_records,
-                self.harness.list_harnesses,
-                self.registry.list_agent_runtimes,
-                self.registry.list_gateways,
-                self.registry.gateway_arns,
-                self.registry.retired_gateway_names,
-            ],
-        )
+        member = caller is not None and not caller.is_admin
+        readers = [self.registry.agent_records, self.harness.list_harnesses]
+        if member:
+            agent_records, harnesses = fan_out(lambda call: call(), readers)
+            agent_records = filter_visible(self.registry.published_summaries(agent_records), caller, teams_enabled=self.harness._teams_enabled())
+            harnesses = self.harness.visible_harnesses(harnesses, caller)
+        else:
+            agent_records, harnesses, runtimes, gateways, gateway_records, retired_gateways = fan_out(
+                lambda call: call(),
+                [*readers, self.registry.list_agent_runtimes, self.registry.list_gateways,
+                 self.registry.gateway_arns, self.registry.retired_gateway_names],
+            )
 
         records: Dict[str, Any] = {}
         deprecated: Dict[str, Any] = {}
@@ -209,6 +205,9 @@ class AgentSyncService:
                     **binding(None, harness.harness_arn, harness.runtime_arn),
                 )
             )
+
+        if member:
+            return targets
 
         for runtime in runtimes:
             if is_harness_managed_runtime(runtime, companion_runtimes):
@@ -280,7 +279,7 @@ class AgentSyncService:
         # Only what a sync could act on needs an ownership answer (one tag read
         # each, in parallel); registered or blocked targets keep foreign=False.
         candidates = [t for t in targets if not t.registered and not t.reason]
-        for target, ours in zip(candidates, fan_out(self._ours, candidates)):
+        for target, ours in zip(candidates, fan_out(lambda t: self._ours(t.kind, t.name, t.arn), candidates)):
             target.foreign = not ours
         return targets
 
@@ -393,6 +392,8 @@ class AgentSyncService:
             h for h in harnesses
             if (h.status or "").upper() in _READY_STATUSES and h.runtime_arn
         ]
+        owned = fan_out(lambda h: self._ours(TARGET_HARNESS, h.harness_name, h.harness_arn), ready)
+        ready = [h for h, ours in zip(ready, owned) if ours]
         for h, (known, team) in zip(ready, fan_out(self._harness_team, ready)):
             records.append(
                 RegistryRecordSummary(
@@ -410,12 +411,12 @@ class AgentSyncService:
                     visibility_known=known,
                 )
             )
-        for r in runtimes:
-            if is_harness_managed_runtime(r, companion):
-                continue
-            if (r.status or "").upper() not in _READY_STATUSES:
-                continue
-            if (r.server_protocol or "").upper() == _MCP_PROTOCOL:
+        ready_runtimes = [r for r in runtimes if not is_harness_managed_runtime(r, companion)
+                          and (r.status or "").upper() in _READY_STATUSES
+                          and (r.server_protocol or "").upper() != _MCP_PROTOCOL]
+        owned = fan_out(lambda r: self._ours(TARGET_RUNTIME, r.name, r.agent_runtime_arn), ready_runtimes)
+        for r, ours in zip(ready_runtimes, owned):
+            if not ours:
                 continue
             records.append(
                 RegistryRecordSummary(
@@ -448,7 +449,7 @@ class AgentSyncService:
             logger.warning("Could not read tags of harness %s: %s", harness.harness_arn, exc)
             return False, None
 
-    def _ours(self, target: DeployedTarget) -> bool:
+    def _ours(self, kind: str, name: str, arn: str) -> bool:
         """Whether a deployed target belongs to this platform deployment.
 
         A blanket sync used to register every runtime in the region: on a shared
@@ -457,13 +458,17 @@ class AgentSyncService:
         tooling uses, or the `Platform` tag. A tag that cannot be read counts as
         not ours — the target is still listed and can be registered by name.
         """
-        prefix = {TARGET_RUNTIME: f"{PLATFORM}_", TARGET_GATEWAY: f"{PLATFORM}-"}.get(target.kind)
-        if prefix and target.name.startswith(prefix):
+        if not arn:
+            return False
+        if kind == TARGET_RUNTIME and arn == AgentConfig.get_agent_runtime_arn():
+            return True
+        prefix = {TARGET_RUNTIME: f"{PLATFORM}_", TARGET_GATEWAY: f"{PLATFORM}-"}.get(kind)
+        if prefix and name.startswith(prefix):
             return True
         try:
-            return self.harness.platform_of(target.arn) == PLATFORM
+            return self.harness.platform_of(arn) == PLATFORM
         except Exception as exc:  # noqa: BLE001 — unknown ownership fails closed
-            logger.warning("Could not read tags of %s: %s", target.arn, exc)
+            logger.warning("Could not read tags of %s: %s", arn, exc)
             return False
 
     def sync(self, req: SyncAgentsRequest, owner: Optional[str] = None) -> SyncAgentsResponse:

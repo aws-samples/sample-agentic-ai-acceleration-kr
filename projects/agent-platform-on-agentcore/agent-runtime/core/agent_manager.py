@@ -24,6 +24,8 @@ class AgentManager:
         self.session_scope: Optional[str] = None
         self.actor_id: Optional[str] = None
         self.model_id: Optional[str] = None
+        # The pass key the cached runner's gateway connection presents.
+        self.pass_key: Optional[str] = None
 
     def initialize(
         self,
@@ -34,9 +36,13 @@ class AgentManager:
         actor_id: Optional[str] = None,
         session_id: Optional[str] = None,
         skip_recall: bool = False,
+        pass_key: Optional[str] = None,
     ) -> bool:
         """Build the agent runner selected by config.agent_module."""
         try:
+            # Before the builder runs: it loads the gateway tools, and that
+            # connection has to carry this session's key.
+            self.mcp_manager.pass_key = pass_key
             agent_module = getattr(self.config, "agent_module", "default")
             self.logger.info(f"Initializing agent module: {agent_module}")
 
@@ -54,6 +60,7 @@ class AgentManager:
             self.session_scope = session_scope
             self.actor_id = actor_id
             self.model_id = model_id
+            self.pass_key = pass_key
             self.logger.info(f"Agent module '{agent_module}' initialized successfully")
             return True
 
@@ -111,6 +118,7 @@ class AgentManager:
         actor_id: Optional[str] = None,
         session_id: Optional[str] = None,
         skip_recall: bool = False,
+        pass_key: Optional[str] = None,
     ) -> bool:
         """Ensure the runner is initialized; reinitialize if a system_prompt is given."""
         # A per-request system_prompt override forces a rebuild.
@@ -126,6 +134,13 @@ class AgentManager:
                 f"Session scope changed ({self.session_scope} -> {session_scope}), "
                 "reinitializing agent..."
             )
+            self.runner = None
+
+        # The gateway connection carries the pass key as a header, like the
+        # scope. A session's key normally never changes; if it does, the old
+        # connection would be refused at the gate. The key itself is not logged.
+        if self.is_initialized() and pass_key != self.pass_key:
+            self.logger.info("Pass key changed, reinitializing agent...")
             self.runner = None
 
         # A cached runner carries the previous caller's memory hook, which would
@@ -155,4 +170,5 @@ class AgentManager:
             actor_id=actor_id,
             session_id=session_id,
             skip_recall=skip_recall,
+            pass_key=pass_key,
         )

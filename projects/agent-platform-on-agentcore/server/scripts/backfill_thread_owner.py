@@ -61,7 +61,7 @@ def claim(table, thread_id, owner_sub):
             Key={"thread_id": thread_id},
             UpdateExpression="SET owner_sub = :owner",
             ConditionExpression=(
-                "attribute_not_exists(owner_sub) OR owner_sub = :empty"
+                "attribute_exists(thread_id) AND (attribute_not_exists(owner_sub) OR owner_sub = :empty)"
             ),
             ExpressionAttributeValues={":owner": owner_sub, ":empty": ""},
         )

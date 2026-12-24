@@ -39,6 +39,7 @@ def _no_registry(monkeypatch):
     """Any registry call from a bucket route is a bug — make it explode."""
     def boom(*a, **k):
         raise AssertionError("bucket skill route touched the registry")
+    monkeypatch.setattr(reg, "registry_enabled", lambda: False)
     monkeypatch.setattr(reg._service, "create_record", boom)
     monkeypatch.setattr(reg._service, "get_record", boom)
     monkeypatch.setattr(reg._service, "list_records", boom)
@@ -77,7 +78,7 @@ def test_list_bucket_skills(monkeypatch):
         reg._skills, "list_skills",
         lambda: [DiscoveredSkill(name="weather", description="forecasts", uri=URI)],
     )
-    out = reg.list_bucket_skills(_=None)
+    out = reg.list_bucket_skills(user=None)
     assert out["count"] == 1
     assert out["skills"][0].uri == URI
 

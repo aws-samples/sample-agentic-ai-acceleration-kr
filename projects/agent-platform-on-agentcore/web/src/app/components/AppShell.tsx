@@ -36,6 +36,8 @@ import { cn } from "@/lib/utils";
 const NAV_COLLAPSED_KEY = "app-nav-collapsed";
 
 interface AppShellContextValue {
+  appHostingEnabled: boolean;
+  artifactStorageEnabled: boolean;
   /** Current persisted config, or null if not yet configured. */
   config: StandaloneConfig | null;
   /** Persist a new config and update shell state. */
@@ -152,6 +154,7 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
   const [hiddenMenus, setHiddenMenus] = useState<MenuKey[] | null>(null);
   // The "앱" menu exists only where the server runs hosted apps.
   const [appHostingEnabled, setAppHostingEnabled] = useState(false);
+  const [artifactStorageEnabled, setArtifactStorageEnabled] = useState(false);
 
   // The thread list registers its refetch here so the chat can trigger it
   // through context. A ref keeps `revalidateThreads` stable, so handing it to
@@ -187,11 +190,14 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
     let live = true;
     getCapabilities()
       .then((caps) => {
-        if (live) setAppHostingEnabled(caps.appHostingEnabled === true);
+        if (!live) return;
+        setAppHostingEnabled(caps.appHostingEnabled === true);
+        // Older servers support the listing but do not advertise the flag.
+        setArtifactStorageEnabled(caps.artifactStorageEnabled !== false);
       })
       .catch(() => {
-        // Without the flag the menu stays hidden, which is the safe default.
-        if (live) setAppHostingEnabled(false);
+        // Preserve the listing on servers where capability discovery fails.
+        if (live) setArtifactStorageEnabled(true);
       });
     return () => {
       live = false;
@@ -252,6 +258,8 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
   );
 
   const contextValue: AppShellContextValue = {
+    appHostingEnabled,
+    artifactStorageEnabled,
     config,
     saveConfig: handleSaveConfig,
     revalidateThreads,

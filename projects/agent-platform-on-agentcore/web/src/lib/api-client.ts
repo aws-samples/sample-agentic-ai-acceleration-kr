@@ -92,7 +92,7 @@ export class ApiClient {
   }
 
   async createThread(threadData?: Record<string, any>) {
-    return this.request(`/threads`, {
+    return this.request<{ thread_id: string }>(`/threads`, {
       method: "POST",
       body: JSON.stringify(threadData || {}),
     });

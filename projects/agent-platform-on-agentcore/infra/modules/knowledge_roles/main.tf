@@ -150,6 +150,17 @@ data "aws_iam_policy_document" "kb_gateway" {
     ]
     resources = ["*"]
   }
+
+  # The gateway invokes its REQUEST interceptor (the identity gate) with this role.
+  dynamic "statement" {
+    for_each = var.attach_identity_gate ? [1] : []
+    content {
+      sid       = "RequestInterceptor"
+      effect    = "Allow"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [var.identity_gate_lambda_arn]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "kb_gateway" {

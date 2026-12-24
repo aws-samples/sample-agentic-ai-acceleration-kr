@@ -89,3 +89,95 @@ def test_a_denial_streamed_over_several_deltas_is_recorded_once():
     asyncio.run(scenario())
     assert [is_policy_denial(t) for t in deltas] == [True, True, True]
     assert len(usage.denials) == 1 and usage.denials[0]["tool_name"] == "calculate"
+
+
+# --- identity gate refusals --------------------------------------------------------
+
+from services.policy_denial import identity_denial  # noqa: E402
+
+GATE_TEXT = "[identity-gate:tool_not_allowed] 권한 확인: 이 사용자의 팀에 허용되지 않은 도구입니다."
+
+
+def test_a_gate_refusal_is_recognised_by_its_tag():
+    assert identity_denial(GATE_TEXT) == "tool_not_allowed"
+    assert identity_denial({"content": [{"text": "[identity-gate:no_pass] 권한 확인: ..."}]}) == "no_pass"
+    assert identity_denial([{"text": "Tool execution failed: " + GATE_TEXT}]) == "tool_not_allowed"
+
+
+def test_a_cedar_refusal_and_an_ordinary_error_are_not_gate_refusals():
+    assert identity_denial(DENIAL) is None
+    assert identity_denial({"error": "Cannot divide by zero."}) is None
+    assert identity_denial(None) is None and identity_denial("") is None
+    # And the gate's own text is not mistaken for a Cedar denial.
+    assert not is_policy_denial(GATE_TEXT)
+
+
+def test_an_unknown_code_in_the_tag_is_not_trusted():
+    assert identity_denial("[identity-gate:<script>] x") is None
+    assert identity_denial("[identity-gate:made_up] x") is None
+
+
+def _stream_denials(result, status="error"):
+    import asyncio
+
+    from models.common import StreamRequest
+    from services.streaming_service import StreamingService
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_failed_tool_calls_are_marked import STOP, TOOL_TURN, VALUES, ScriptedClient, StubThreadService
+
+    class Usage:
+        configured = True
+
+        def __init__(self):
+            self.denials = []
+
+        def record_turn(self, **kwargs):
+            pass
+
+        def record_policy_denial(self, **kwargs):
+            self.denials.append(kwargs)
+
+    events = TOOL_TURN + [
+        {"event": {"toolResult": {"toolUseId": "tu-1", "result": result, "status": status}}},
+        {"event": {"toolResult": {"toolUseId": "tu-1", "result": result, "status": status}}},
+        STOP,
+    ]
+    usage = Usage()
+    client = ScriptedClient(events)
+    service = StreamingService(thread_service=StubThreadService(), agentcore_client=client, usage_service=usage)
+    service._get_agent_client = lambda config=None: client
+
+    async def scenario():
+        response = await service.stream_thread_execution("t-1", StreamRequest(values=VALUES))
+        async for _ in response.body_iterator:
+            pass
+
+    asyncio.run(scenario())
+    return usage.denials
+
+
+def test_a_gate_refusal_in_the_stream_is_recorded_once_with_its_reason():
+    (denial,) = _stream_denials([{"text": GATE_TEXT}])
+    assert (denial["kind"], denial["reason"], denial["tool_name"]) == ("identity", "tool_not_allowed", "calculate")
+
+
+def test_a_gate_refusal_is_recorded_whatever_status_the_agent_gave_the_result():
+    (denial,) = _stream_denials([{"text": GATE_TEXT}], status="success")
+    assert denial["kind"] == "identity"
+
+
+def test_a_cedar_refusal_is_still_recorded_as_a_policy_denial():
+    (denial,) = _stream_denials(DENIAL)
+    assert denial.get("kind", "policy") == "policy" and not denial.get("reason")
+
+
+# --- deferred minors ----------------------------------------------------------
+
+def test_a_tag_quoted_inside_other_text_is_not_a_refusal():
+    """A web page or a document that mentions the tag is not the gate speaking."""
+    page = "Docs: when refused, the tool returns\n[identity-gate:no_pass] 권한 확인: ... as its error."
+    assert identity_denial(page) is None
+    assert identity_denial({"content": [{"text": "검색 결과 1\n" + GATE_TEXT}]}) is None
+    assert identity_denial("[identity-gate:no_pass] something else") is None
+    # A short error prefix on the same line is still the gate.
+    assert identity_denial("Error: " + GATE_TEXT) == "tool_not_allowed"
