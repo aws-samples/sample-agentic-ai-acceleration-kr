@@ -131,6 +131,23 @@ def content_type_for(kind: str, filename: Optional[str] = None) -> str:
     return KIND_CONTENT_TYPES.get(kind, "text/plain; charset=utf-8")
 
 
+# Types a browser runs script from when it opens one as a page.
+_ACTIVE_CONTENT_TYPES = {"text/html", "text/xml", "application/xml"}
+
+
+def shared_content_type(content_type: str) -> str:
+    """The type to serve through a share link, with active documents made inert.
+
+    A share link opens on the S3 origin, outside the panel's sandboxed iframe and
+    its CSP, so agent-written HTML or SVG would run there unrestricted. As plain
+    text it opens as source. The `+xml` suffix covers SVG and XHTML.
+    """
+    base = content_type.split(";", 1)[0].strip().lower()
+    if base in _ACTIVE_CONTENT_TYPES or base.endswith("+xml"):
+        return "text/plain; charset=utf-8"
+    return content_type
+
+
 class ArtifactVersion(BaseModel):
     artifact_id: str
     version: int

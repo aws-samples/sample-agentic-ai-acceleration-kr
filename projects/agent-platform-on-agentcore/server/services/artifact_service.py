@@ -9,7 +9,7 @@ import hashlib
 import logging
 import unicodedata
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -25,12 +25,16 @@ from models.artifact import (
     extension_for,
     is_binary_kind,
     normalize_kind,
+    shared_content_type,
 )
 from repositories.artifact_repository import ArtifactRepository
 
 logger = logging.getLogger(__name__)
 
 ARTIFACT_PREFIX = "artifacts"
+
+# A share link cannot be revoked and needs no sign-in, so it is kept short.
+SHARE_URL_MAX_SECONDS = 3600
 
 
 class ArtifactNotText(Exception):
@@ -110,6 +114,7 @@ class ArtifactService:
         self.bucket = bucket if bucket is not None else ARTIFACTS_BUCKET
         self.region = region or AWS_REGION
         self._s3 = None
+        self._credentials = None
 
     @property
     def s3(self):
@@ -121,8 +126,13 @@ class ArtifactService:
             # measured against the deployed stack. Under SigV4 only `host` is
             # signed, which is what makes "apply the real content type on read"
             # safe.
-            self._s3 = boto3.client(
-                "s3", region_name=self.region, config=Config(signature_version="s3v4")
+            #
+            # Its own session, so `_credentials` is the object the client signs
+            # with and share_url can read when that expires.
+            session = boto3.Session(region_name=self.region)
+            self._credentials = session.get_credentials()
+            self._s3 = session.client(
+                "s3", config=Config(signature_version="s3v4")
             )
         return self._s3
 
@@ -361,26 +371,50 @@ class ArtifactService:
             content=body.decode("utf-8"),
         )
 
+    def _credential_seconds_left(self) -> Optional[int]:
+        """Lifetime left on the signing credentials, None when they do not expire.
+
+        botocore has no public accessor for the expiry. Should the private name
+        go away this returns None and the link keeps its requested lifetime.
+        """
+        if self._credentials is None:
+            return None
+        # Refreshes first when they are close to expiring.
+        self._credentials.get_frozen_credentials()
+        expiry = getattr(self._credentials, "_expiry_time", None)
+        if expiry is None:
+            return None
+        return int((expiry - datetime.now(timezone.utc)).total_seconds())
+
     def share_url(
         self,
         artifact_id: str,
         version: int,
-        expires_in: int = 604800,
+        expires_in: int = SHARE_URL_MAX_SECONDS,
         download: bool = False,
     ) -> Tuple[str, int]:
         """Presigned GET URL for one artifact version.
 
-        S3 caps presigned URL lifetime at 7 days for sigv4, which is also the
-        default here.
+        A presigned URL dies with the credentials that signed it, and a task
+        role's are temporary. The lifetime is capped to what they have left, so
+        the value returned is the one the link really has.
         """
         self._require_configured()
         record = self._require_version(artifact_id, version)
-        expires_in = max(60, min(expires_in, 604800))
-        params = {"Bucket": self.bucket, "Key": record.s3_key}
-        if record.content_type:
-            # The object was stored with a placeholder type (the sandbox's PUT is
-            # not signed for one), so the real type is applied on read.
-            params["ResponseContentType"] = record.content_type
+        s3 = self.s3  # built first: it is what loads the credentials
+        expires_in = max(60, min(expires_in, SHARE_URL_MAX_SECONDS))
+        seconds_left = self._credential_seconds_left()
+        if seconds_left is not None:
+            expires_in = max(1, min(expires_in, seconds_left))
+        params = {
+            "Bucket": self.bucket,
+            "Key": record.s3_key,
+            # Always set: a swept file was stored with a placeholder type, and an
+            # HTML artifact with one that would run.
+            "ResponseContentType": shared_content_type(
+                record.content_type or content_type_for(record.kind, record.filename)
+            ),
+        }
         if download:
             filename = record.filename or (
                 f"{record.title or artifact_id}."
@@ -389,7 +423,7 @@ class ArtifactService:
             params["ResponseContentDisposition"] = content_disposition(
                 filename, artifact_id
             )
-        url = self.s3.generate_presigned_url(
+        url = s3.generate_presigned_url(
             "get_object", Params=params, ExpiresIn=expires_in
         )
         return url, expires_in

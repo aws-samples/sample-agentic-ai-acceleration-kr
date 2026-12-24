@@ -7,12 +7,18 @@ degradation behaviour rather than boto3 itself.
 import asyncio
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 
 import pytest
+from botocore.credentials import RefreshableCredentials
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from models.artifact import ArtifactVersion  # noqa: E402
+from models.artifact import (  # noqa: E402
+    EXTENSION_CONTENT_TYPES,
+    ArtifactVersion,
+    shared_content_type,
+)
 from services.artifact_service import (  # noqa: E402
     ArtifactNotFound,
     ArtifactService,
@@ -221,14 +227,75 @@ def test_missing_version_raises_not_found():
         service.content(artifact["artifactId"], 99)
 
 
-def test_share_url_clamps_expiry_to_seven_days():
+def test_share_url_clamps_expiry_to_an_hour():
     service = build_service()
     artifact = persist(service, artifact_event())["event"]["artifact"]
 
     url, ttl = service.share_url(artifact["artifactId"], 1, expires_in=999999)
 
-    assert ttl == 604800
+    assert ttl == 3600
     assert url.startswith("https://s3.example/")
+
+
+class ExpiringCredentials:
+    """The slice of botocore's RefreshableCredentials that share_url reads."""
+
+    def __init__(self, seconds):
+        self._expiry_time = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+
+    def get_frozen_credentials(self):
+        return None
+
+
+def test_share_url_never_outlives_the_signing_credentials():
+    service = build_service()
+    service._credentials = ExpiringCredentials(900)
+    artifact = persist(service, artifact_event())["event"]["artifact"]
+
+    _url, ttl = service.share_url(artifact["artifactId"], 1)
+
+    assert 890 <= ttl <= 900
+    assert service._s3.presigned[-1][2] == ttl
+
+
+def test_botocore_still_exposes_the_expiry_share_url_reads():
+    """The attribute is private; a rename would silently restore the wrong TTL."""
+    expiry = datetime.now(timezone.utc) + timedelta(hours=2)
+    credentials = RefreshableCredentials("a", "s", "t", expiry, lambda: None, "test")
+    service = build_service()
+    service._credentials = credentials
+
+    assert 7190 <= service._credential_seconds_left() <= 7200
+
+
+@pytest.mark.parametrize("kind", ["html", "svg"])
+@pytest.mark.parametrize("download", [False, True])
+def test_shared_active_documents_are_served_as_plain_text(kind, download):
+    service = build_service()
+    artifact = persist(service, artifact_event(kind=kind))["event"]["artifact"]
+
+    service.share_url(artifact["artifactId"], 1, download=download)
+
+    _op, params, _ttl = service._s3.presigned[-1]
+    assert params["ResponseContentType"] == "text/plain; charset=utf-8"
+
+
+@pytest.mark.parametrize(
+    "content_type, active",
+    [
+        ("text/html", True),
+        ("Text/HTML; charset=utf-8", True),
+        ("image/svg+xml", True),
+        ("application/xhtml+xml", True),
+        ("application/xml", True),
+        ("application/pdf", False),
+        ("image/png", False),
+        (EXTENSION_CONTENT_TYPES["docx"], False),
+    ],
+)
+def test_shared_content_type(content_type, active):
+    expected = "text/plain; charset=utf-8" if active else content_type
+    assert shared_content_type(content_type) == expected
 
 
 def test_share_url_download_sets_content_disposition():
