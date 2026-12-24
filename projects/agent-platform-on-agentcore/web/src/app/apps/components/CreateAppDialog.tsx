@@ -1,7 +1,7 @@
 "use client";
 
 import { LoaderCircle } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createApp, type AppView } from "@/lib/apps";
+import { createApp, validateBundle, type AppView, type ArtifactRef } from "@/lib/apps";
 import { BundlePicker, type BundleSelection } from "./BundlePicker";
 import { addressHint, appIdProblem, reportBlocks } from "../appsLogic.mjs";
 
@@ -21,15 +21,26 @@ import { addressHint, appIdProblem, reportBlocks } from "../appsLogic.mjs";
  * Upload a new app. The file is checked as soon as it is chosen, so the form can
  * say what would be refused before the upload starts; creating stores it and
  * hands the rest of the work to the server.
+ *
+ * `preset` is a file handed in by the caller (an artifact from a conversation)
+ * together with where it came from. The source is sent only while that file is
+ * still the one chosen: picking another file makes it an ordinary upload.
  */
+export interface AppPreset {
+  file: File;
+  source: ArtifactRef;
+}
+
 export function CreateAppDialog({
   open,
   onOpenChange,
   onCreated,
+  preset,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (app: AppView) => void;
+  preset?: AppPreset;
 }) {
   const [appId, setAppId] = useState("");
   const [title, setTitle] = useState("");
@@ -56,6 +67,27 @@ export function CreateAppDialog({
     }
   };
 
+  // Check the handed-in file the way a picked one is checked.
+  const presetFile = preset?.file;
+  useEffect(() => {
+    if (!open || !presetFile) return;
+    let cancelled = false;
+    setError(null);
+    validateBundle(presetFile)
+      .then((report) => {
+        if (!cancelled) choose({ file: presetFile, report });
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // `choose` only fills fields that are still empty; rerunning it on every
+    // keystroke would be wrong.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, presetFile]);
+
   const reset = () => {
     setAppId("");
     setTitle("");
@@ -74,6 +106,7 @@ export function CreateAppDialog({
         title: title.trim(),
         description: description.trim(),
         file: selection.file,
+        source: preset && selection.file === preset.file ? preset.source : undefined,
       });
       reset();
       onOpenChange(false);

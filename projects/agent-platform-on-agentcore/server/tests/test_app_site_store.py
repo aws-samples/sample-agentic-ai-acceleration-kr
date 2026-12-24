@@ -317,3 +317,33 @@ def test_a_page_that_opens_without_cookies_is_a_failure():
     def broken(url, cookie=""):
         raise OSError("no route")
     assert not make_store(fetch=broken).closed_to_strangers(HOST)[0]     # unknown is not closed
+
+
+def test_the_whole_page_is_read_however_large_a_bundle_may_make_it():
+    """A page over 1 MB was cut short, so its hash never matched what was
+    published and a good deployment was reported as the old content."""
+    import http.server
+    import threading
+
+    from services.app_bundle_service import MAX_FILE_BYTES
+
+    page = b"x" * MAX_FILE_BYTES
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, body = app_site_store._http_get(f"http://127.0.0.1:{server.server_port}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and body == page

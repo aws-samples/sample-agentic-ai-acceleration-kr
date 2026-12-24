@@ -161,6 +161,7 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/apps/validate", False),
     Route("GET", "/api/apps/{app_id}", False),
     Route("GET", "/api/apps/{app_id}/thumbnail/{n}", False),
+    Route("GET", "/api/apps/{app_id}/versions/{n}/files", False),
     Route("DELETE", "/api/apps/{app_id}", False),
     Route("POST", "/api/apps/{app_id}/versions", False),
     Route("POST", "/api/apps/{app_id}/publish", False),

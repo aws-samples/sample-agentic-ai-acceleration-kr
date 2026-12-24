@@ -181,3 +181,74 @@ def test_entering_without_a_good_ticket_sets_nothing(client):
     create(client)
     response = client(OWNER).get("/api/apps/gate/enter", params={"ticket": "forged.ticket"}, follow_redirects=False)
     assert response.status_code == 403 and "set-cookie" not in response.headers
+
+
+# ── what a version was made from ─────────────────────────────────────────────
+class _Artifacts:
+    """One artifact, `art1` v2, produced in thread `th1`."""
+
+    def _require_version(self, artifact_id, version):
+        from models.artifact import ArtifactVersion
+        from services.artifact_service import ArtifactNotFound
+        if (artifact_id, version) != ("art1", 2):
+            raise ArtifactNotFound("no such artifact")
+        return ArtifactVersion(artifact_id="art1", version=2, thread_id="th1", title="분기 보고서",
+                               kind="html", s3_key="k", size_bytes=1, created_at="2026-12-14T00:00:00+00:00")
+
+
+class _Threads:
+    """`th1` belongs to OWNER."""
+
+    def require_owned(self, thread_id, sub, is_admin=False):
+        from services.thread_service import ThreadForbidden
+        if sub != OWNER.sub and not is_admin:
+            raise ThreadForbidden("not yours")
+
+
+@pytest.fixture
+def artifacts(monkeypatch):
+    monkeypatch.setattr(apps_routes, "artifact_service", _Artifacts())
+    monkeypatch.setattr(apps_routes, "thread_service", _Threads())
+
+
+def test_a_version_remembers_the_name_of_the_file_it_was_made_from(client):
+    version = create(client).json()["versions"][0]
+    assert version["filename"] == "demo.zip" and version["source"] is None
+    page = {"file": ("../보고서 최종.html", b"<!doctype html><title>t</title>", "text/html")}
+    added = client(OWNER).post("/api/apps/demo/versions", files=page)
+    assert added.json()["versions"][0]["filename"] == "보고서 최종.html"     # the name, not a path
+
+
+def test_the_files_in_a_version_are_listed_for_those_who_manage_it(client):
+    files = {"file": ("demo.zip", bundle({"assets/app.js": b"let a=1"}), "application/zip")}
+    client(OWNER).post("/api/apps", data={"app_id": "demo", "title": "Demo"}, files=files)
+    listed = client(OWNER).get("/api/apps/demo/versions/1/files")
+    assert listed.status_code == 200
+    assert [f["path"] for f in listed.json()] == ["assets/app.js", "index.html"]
+    assert listed.json()[0]["size"] == 7
+    assert client(OWNER).get("/api/apps/demo/versions/9/files").status_code == 404
+    assert client(OUTSIDER).get("/api/apps/demo/versions/1/files").status_code == 404
+    client(OWNER).post("/api/apps/demo/publish", json={"visibility": "team", "team": "hr"})
+    assert client(MEMBER).get("/api/apps/demo/versions/1/files").status_code == 403
+
+
+def test_a_version_made_from_an_artifact_says_which_conversation(client, artifacts):
+    made = client(OWNER).post("/api/apps", files=ZIP, data={
+        "app_id": "demo", "title": "Demo", "artifact_id": "art1", "artifact_version": "2"})
+    assert made.status_code == 200
+    # The thread and title come from the artifact's record, not from the caller.
+    assert made.json()["versions"][0]["source"] == {
+        "artifact_id": "art1", "artifact_version": 2, "thread_id": "th1", "title": "분기 보고서"}
+    added = client(OWNER).post("/api/apps/demo/versions", files=ZIP,
+                               data={"artifact_id": "art1", "artifact_version": "2"})
+    assert added.json()["versions"][0]["source"]["thread_id"] == "th1"
+
+
+def test_an_artifact_that_is_not_yours_cannot_be_named_as_the_source(client, artifacts):
+    stolen = client(OUTSIDER).post("/api/apps", files=ZIP, data={
+        "app_id": "demo", "title": "Demo", "artifact_id": "art1", "artifact_version": "2"})
+    assert stolen.status_code == 403
+    missing = client(OWNER).post("/api/apps", files=ZIP, data={
+        "app_id": "demo", "title": "Demo", "artifact_id": "nope", "artifact_version": "1"})
+    assert missing.status_code == 404
+    assert client(OWNER).get("/api/apps/demo").status_code == 404        # nothing was created

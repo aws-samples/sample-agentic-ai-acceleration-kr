@@ -53,7 +53,9 @@ from models.hosted_app import (
     HostedApp,
     PublishBody,
     PublishRequest,
+    VersionSource,
     app_id_problem,
+    upload_name,
 )
 from models.knowledge import now_iso
 from repositories.app_repository import Conflict
@@ -523,6 +525,23 @@ class AppHostingService:
             ContentType="application/zip", Metadata={"sha256": bundle.sha256},
         )
 
+    def version_files(self, user: AuthUser, app_id: str, n: int) -> List[Dict[str, Any]]:
+        """The files version `n` is made of, as stored: [{"path", "size"}].
+        Read from the bundle, so versions from before anything was recorded
+        about their contents are answered too."""
+        app = self.get_for(app_id, user, manage=True)
+        if app.version(n) is None:
+            raise AppNotFound(f"버전 {n} 이 없습니다.")
+        try:
+            body = self.s3.get_object(Bucket=self.bucket, Key=self._key(app_id, n))["Body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                raise AppNotFound(f"버전 {n} 의 보관본이 없습니다.") from exc
+            raise
+        entries = zipfile.ZipFile(io.BytesIO(body)).infolist()
+        return [{"path": e.filename, "size": e.file_size}
+                for e in sorted(entries, key=lambda e: e.filename) if not e.is_dir()]
+
     def _bundle(self, app: HostedApp, n: int) -> bytes:
         """The stored bundle for version `n`, only if it is still what was validated."""
         version = app.version(n)
@@ -535,7 +554,8 @@ class AppHostingService:
             raise DeployError(f"보관된 번들(v{n})에 보안 정책이 빠져 있습니다. 배포하지 않습니다.")
         return body
 
-    def _new_version(self, app: HostedApp, user: AuthUser, bundle: app_bundle_service.ValidatedBundle) -> AppVersion:
+    def _new_version(self, app: HostedApp, user: AuthUser, bundle: app_bundle_service.ValidatedBundle,
+                     filename: str = "", source: Optional[VersionSource] = None) -> AppVersion:
         version = AppVersion(
             n=app.latest_version + 1,
             sha256=bundle.sha256,
@@ -545,6 +565,8 @@ class AppHostingService:
             uploaded_by=user.sub,
             uploaded_by_email=self._label(user),
             uploaded_at=now_iso(),
+            filename=upload_name(filename),
+            source=source,
             warnings=bundle.report.warnings,
             external_refs=bundle.report.external_refs,
         )
@@ -580,7 +602,7 @@ class AppHostingService:
 
     # ── operations ───────────────────────────────────────────────────────────
     def create(self, user: AuthUser, app_id: str, title: str, description: str,
-               body: bytes, filename: str) -> HostedApp:
+               body: bytes, filename: str, source: Optional[VersionSource] = None) -> HostedApp:
         self._require()
         app_id = (app_id or "").strip().lower()
         problem = app_id_problem(app_id)
@@ -604,7 +626,7 @@ class AppHostingService:
             status=STATUS_PROVISIONING,
             step="queued",
         )
-        version = self._new_version(app, user, bundle)
+        version = self._new_version(app, user, bundle, filename, source)
         app.versions = [version]
         app.preview_version = version.n
         try:
@@ -622,12 +644,13 @@ class AppHostingService:
         })
         return app
 
-    def add_version(self, user: AuthUser, app_id: str, body: bytes, filename: str) -> HostedApp:
+    def add_version(self, user: AuthUser, app_id: str, body: bytes, filename: str,
+                    source: Optional[VersionSource] = None) -> HostedApp:
         app = self.get_for(app_id, user, manage=True)
         report, bundle = app_bundle_service.validate(body, filename)
         if bundle is None:
             raise AppInvalid("번들 검사를 통과하지 못했습니다: " + " / ".join(report.errors[:5]))
-        version = self._new_version(app, user, bundle)
+        version = self._new_version(app, user, bundle, filename, source)
 
         def mutate(a: HostedApp) -> None:
             a.versions.append(version)
