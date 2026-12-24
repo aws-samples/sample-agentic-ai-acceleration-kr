@@ -28,6 +28,7 @@ from models.artifact import (
     ArtifactVersion,
 )
 from services.artifact_service import (
+    SHARE_URL_MAX_SECONDS,
     ArtifactNotFound,
     ArtifactNotText,
     ArtifactsNotConfigured,
@@ -115,7 +116,7 @@ def get_artifact_content(
 def share_artifact(
     artifact_id: str,
     version: int,
-    expires_in: int = Query(604800, ge=60, le=604800),
+    expires_in: int = Query(SHARE_URL_MAX_SECONDS, ge=60, le=SHARE_URL_MAX_SECONDS),
     download: bool = Query(False),
     user: AuthUser = Depends(current_user),
 ):

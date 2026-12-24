@@ -560,7 +560,8 @@ Runtime 과 Harness 는 각자의 실행 역할로 SigV4 서명해 호출합니�
   대역(`alb_ingress_cidrs`)은 기본값이 없어 설치할 때 정해야 하며, WAF 는 기본으로 켜집니다.
   서버는 배포 환경(ECS)에서 인증 우회 플래그가 켜져 있으면 기동하지 않습니다.
 - **데이터 보호** — DynamoDB 테이블은 PITR 과 삭제 보호가 켜져 있고, artifact 공유는
-  만료되는 presigned URL 로만 합니다.
+  최대 1시간 뒤 만료되는 presigned URL 로만 합니다. 공유 링크의 HTML·SVG 는 실행되지 않고
+  소스로 열립니다.
 
 > [!IMPORTANT]
 > 평문 HTTP 배포는 `allow_insecure_http = true` 를 직접 써야만 가능합니다. 신뢰하는 망의
