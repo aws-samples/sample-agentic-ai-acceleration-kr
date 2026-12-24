@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { ExternalLink, RefreshCw, TriangleExclamationPoint, LoaderCircle, Trash } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -187,11 +187,16 @@ export function ManageSheet({
         <SheetContent className="overflow-y-auto sm:max-w-xl">
           <SheetHeader>
             <SheetTitle>{title}</SheetTitle>
-            <SheetDescription className="font-mono text-xs">{appId}</SheetDescription>
+            <SheetDescription className="text-xs">
+              <span className="font-mono">{appId}</span>
+              {/* Who published it moved here from the card: it matters when
+                  managing an app, not when picking one to open. */}
+              {app?.owner_email && <> · 게시 {app.owner_email}</>}
+            </SheetDescription>
           </SheetHeader>
 
           {loadError && (
-            <Notice tone="error" icon={AlertTriangle}>
+            <Notice tone="error" icon={TriangleExclamationPoint}>
               {loadError}
             </Notice>
           )}
@@ -200,7 +205,7 @@ export function ManageSheet({
           {app && (
             <div className="grid gap-5">
               {actionError && (
-                <Notice tone="error" icon={AlertTriangle}>
+                <Notice tone="error" icon={TriangleExclamationPoint}>
                   {actionError}
                 </Notice>
               )}
@@ -237,7 +242,7 @@ export function ManageSheet({
                       disabled={busy !== null || app.status === "provisioning"}
                       onClick={() => setDeleteOpen(true)}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash className="size-3.5" />
                       앱 삭제
                     </Button>
                   </div>
@@ -266,7 +271,7 @@ export function ManageSheet({
               취소
             </Button>
             <Button variant="destructive" disabled={busy !== null} onClick={removeApp}>
-              {busy === "delete" && <Loader2 className="size-4 animate-spin" />}
+              {busy === "delete" && <LoaderCircle className="size-4 animate-spin" />}
               삭제
             </Button>
           </DialogFooter>
@@ -301,11 +306,11 @@ function StatusSection({
       {app.status === "error" && (
         <Notice
           tone="error"
-          icon={AlertTriangle}
+          icon={TriangleExclamationPoint}
           action={
             <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>
               {retrying ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <LoaderCircle className="size-3.5 animate-spin" />
               ) : (
                 <RefreshCw className="size-3.5" />
               )}
@@ -321,7 +326,7 @@ function StatusSection({
       )}
 
       {app.status === "suspended" && (
-        <Notice tone="warning" icon={AlertTriangle}>
+        <Notice tone="warning" icon={TriangleExclamationPoint}>
           관리자가 중지했습니다.{app.suspended_reason ? ` ${app.suspended_reason}` : ""}
         </Notice>
       )}
@@ -411,7 +416,7 @@ function PublishSection({
 
   return (
     <section className="grid gap-3 border-t border-border pt-4">
-      <h3 className="text-xs font-semibold">공개 범위</h3>
+      <h3 className="text-base font-semibold">공개 범위</h3>
 
       <p className="text-xs text-muted-foreground">
         공개본 {app.published_version ? `v${app.published_version}` : "없음"} · 미리보기{" "}
@@ -447,7 +452,7 @@ function PublishSection({
               className={cn(
                 "rounded-md border px-2.5 py-2 text-left text-xs transition-colors duration-150",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                active ? "border-primary bg-primary/5 font-medium" : "hover:bg-muted/50"
+                active ? "border-primary bg-primary-tint/50 font-medium" : "hover:bg-muted/50"
               )}
             >
               {option.label}
@@ -554,7 +559,7 @@ function VersionsSection({
 
   return (
     <section className="grid gap-3 border-t border-border pt-4">
-      <h3 className="text-xs font-semibold">버전</h3>
+      <h3 className="text-base font-semibold">버전</h3>
 
       {versions.length === 0 ? (
         <p className="text-xs text-muted-foreground">아직 올린 버전이 없습니다.</p>
@@ -587,7 +592,7 @@ function VersionsSection({
 
       {app.can_manage && (
         <div className="grid gap-3 rounded-md border border-dashed p-3">
-          <h4 className="text-xs font-medium">새 버전 올리기</h4>
+          <h4 className="text-sm font-semibold">새 버전 올리기</h4>
           <BundlePicker
             selection={selection}
             onSelect={onSelect}
@@ -599,7 +604,7 @@ function VersionsSection({
               disabled={busy || !selection || reportBlocks(selection.report)}
               onClick={onUpload}
             >
-              {uploading && <Loader2 className="size-3.5 animate-spin" />}
+              {uploading && <LoaderCircle className="size-3.5 animate-spin" />}
               올리기
             </Button>
           </div>

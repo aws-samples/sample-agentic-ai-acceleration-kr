@@ -1,7 +1,7 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -45,6 +45,16 @@ export function CreateAppDialog({
     title.trim().length > 0 &&
     selection !== null &&
     !reportBlocks(selection.report);
+
+  // AI-made pages usually name themselves; fill in only what is still empty.
+  const choose = (next: BundleSelection | null) => {
+    setSelection(next);
+    if (!next?.report.ok) return;
+    if (!title.trim() && next.report.page_title) setTitle(next.report.page_title);
+    if (!description.trim() && next.report.page_description) {
+      setDescription(next.report.page_description);
+    }
+  };
 
   const reset = () => {
     setAppId("");
@@ -134,7 +144,7 @@ export function CreateAppDialog({
             <Label>파일</Label>
             <BundlePicker
               selection={selection}
-              onSelect={setSelection}
+              onSelect={choose}
               disabled={saving}
             />
           </div>
@@ -151,7 +161,7 @@ export function CreateAppDialog({
             취소
           </Button>
           <Button disabled={!canSubmit} onClick={submit}>
-            {saving && <Loader2 className="size-4 animate-spin" />}
+            {saving && <LoaderCircle className="size-4 animate-spin" />}
             올리기
           </Button>
         </DialogFooter>

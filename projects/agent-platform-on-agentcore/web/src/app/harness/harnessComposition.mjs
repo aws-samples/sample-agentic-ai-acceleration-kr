@@ -117,3 +117,29 @@ function normalisePrefix(uri) {
 function normaliseUrl(url) {
   return String(url).replace(/\/+$/, "");
 }
+
+/**
+ * The `confirm_tools` field of a compose or update request, from the form's
+ * comma-separated text.
+ *
+ * Creating: sent only when something is marked. Editing: always sent, because
+ * the server reads an absent field as "leave confirmation as it is" and an
+ * empty list as "remove it" — an edit that clears the box must remove it.
+ * Never sent where confirmation is not deployed (the server refuses it there).
+ *
+ * @param {string} text
+ * @param {"create" | "update"} mode
+ * @param {boolean} [available]
+ * @param {boolean} [known] false when an edit could not load what is marked:
+ *   sending the (empty) box would then remove a confirmation nobody saw.
+ * @returns {string[] | undefined}
+ */
+export function confirmToolsField(text, mode, available = true, known = true) {
+  if (!available || !known) return undefined;
+  const patterns = String(text ?? "")
+    .split(/[,\n]/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  if (mode === "create" && patterns.length === 0) return undefined;
+  return patterns;
+}

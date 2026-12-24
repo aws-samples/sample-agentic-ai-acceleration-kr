@@ -44,7 +44,28 @@ def test_required_tab_matches_the_rule():
     assert required == {
         "admin_email", "admin_password", "user_email", "user_password",
         "bedrock_model_id",
+        # Who may reach the platform, and whether it is encrypted, are decided
+        # at install time rather than inherited from a default.
+        "alb_ingress_cidrs", "certificate_arn", "public_host", "allow_insecure_http",
     }
+
+
+def test_ingress_ranges_must_be_cidr_blocks():
+    cidrs = VARS["alb_ingress_cidrs"]
+    assert values.validate(cidrs, "") is not None
+    assert values.validate(cidrs, "office") is not None
+    assert values.validate(cidrs, "203.0.113.0/24, 10.0.0.0") is not None
+    assert values.validate(cidrs, "203.0.113.0/24, 198.51.100.7/32") is None
+    assert values.validate(cidrs, "0.0.0.0/0") is None
+
+
+def test_a_deployment_without_a_certificate_has_to_say_so():
+    """Terraform refuses the same thing at plan time, minutes later."""
+    assert values.cross_errors({"certificate_arn": "", "allow_insecure_http": "false"})
+    assert not values.cross_errors({"certificate_arn": "", "allow_insecure_http": "true"})
+    assert not values.cross_errors({"certificate_arn": "arn:aws:acm:x", "allow_insecure_http": "false"})
+    # A form that does not carry the fields has nothing to say about them.
+    assert not values.cross_errors({"admin_email": "a@b.co"})
 
 
 # ── validation ──────────────────────────────────────────────────────────────
@@ -171,3 +192,13 @@ def test_reset_after_destroy_does_not_add_allow_destroy(tmp_path, monkeypatch):
     path = _tfvars(tmp_path, monkeypatch, 'project = "bap"\n')
     assert values.reset_after_destroy(ENV) is None
     assert path.read_text() == 'project = "bap"\n'
+
+
+def test_a_number_may_be_a_fraction():
+    """guardrail_grounding_threshold is 0.7, not 0 or 1."""
+    threshold = VARS["guardrail_grounding_threshold"]
+    assert values.validate(threshold, "0.7") is None
+    assert values.validate(threshold, "0") is None
+    assert values.validate(threshold, "high") is not None
+    assert values.number("0.7") == 0.7 and values.number("2000") == 2000
+    assert isinstance(values.number("2000"), int)

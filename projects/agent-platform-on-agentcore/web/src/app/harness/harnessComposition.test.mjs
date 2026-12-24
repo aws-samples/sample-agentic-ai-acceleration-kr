@@ -111,3 +111,28 @@ test("one record reached two ways is selected once", () => {
   );
   assert.deepEqual(c.mcpIds, ["mcp-gw"]);
 });
+
+test("confirm tools: a new agent with none marked sends nothing", async () => {
+  const { confirmToolsField } = await import("./harnessComposition.mjs");
+  assert.equal(confirmToolsField("", "create"), undefined);
+  assert.equal(confirmToolsField("  ,  ", "create"), undefined);
+  assert.deepEqual(confirmToolsField("@builtin, shell ,", "create"), ["@builtin", "shell"]);
+});
+
+test("confirm tools: an edit always sends the list, so emptying it removes the confirmation", async () => {
+  const { confirmToolsField } = await import("./harnessComposition.mjs");
+  assert.deepEqual(confirmToolsField("", "update"), []);
+  assert.deepEqual(confirmToolsField("@builtin", "update"), ["@builtin"]);
+});
+
+test("confirm tools: where confirmation is not deployed the field is never sent", async () => {
+  const { confirmToolsField } = await import("./harnessComposition.mjs");
+  assert.equal(confirmToolsField("@builtin", "create", false), undefined);
+  assert.equal(confirmToolsField("", "update", false), undefined);
+});
+
+test("confirm tools: an edit that could not load what is marked leaves it alone", async () => {
+  const { confirmToolsField } = await import("./harnessComposition.mjs");
+  assert.equal(confirmToolsField("", "update", true, false), undefined);
+  assert.deepEqual(confirmToolsField("", "update", true, true), []);
+});

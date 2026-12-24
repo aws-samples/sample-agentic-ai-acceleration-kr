@@ -428,6 +428,8 @@ async def test_settings_save_does_not_undo_destroy_reset(
         'admin_password = "ExamplePass1!"\n'
         'user_email = "user@example.com"\n'
         'user_password = "ExamplePass1!"\n'
+        'alb_ingress_cidrs = ["203.0.113.0/24"]\n'
+        'allow_insecure_http = true\n'
         'server_image = "old-server:v1"\n'
         'web_image = "old-web:v1"\n'
         'allow_destroy = true\n'
@@ -503,6 +505,8 @@ async def test_settings_refuses_the_admin_email_as_the_user_email(
         'admin_password = "ExamplePass1!"\n'
         'user_email = "user@example.com"\n'
         'user_password = "ExamplePass1!"\n'
+        'alb_ingress_cidrs = ["203.0.113.0/24"]\n'
+        'allow_insecure_http = true\n'
     )
     monkeypatch.setattr(values, "_tfvars_path", lambda env: path)
     monkeypatch.setattr(files, "is_git_ignored", lambda path: True)

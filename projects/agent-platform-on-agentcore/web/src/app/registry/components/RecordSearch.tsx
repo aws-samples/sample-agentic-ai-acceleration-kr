@@ -76,21 +76,21 @@ export function RecordSearch({
     <>
       {/* Search and filters share one row: they are one control surface, and
           stacking them cost a third of the vertical space above the results. */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[16rem] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            className="pl-9"
-            placeholder="무엇이 필요한지 자연어로 적어보세요 — 예: PDF에서 표를 뽑아내는 툴"
+            className="h-9 bg-muted/60 pl-10 hover:bg-muted focus-visible:bg-card"
+            placeholder="필요한 기능을 자연어로 적어보세요 — 예: PDF에서 표를 뽑아내는 도구"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
           />
         </div>
 
-        {/* Segmented toggles, not buttons. As `default`/`outline` Buttons these
-            read as four actions competing with Register; a joined group reads as
-            one multi-select filter. */}
-        <div className="flex shrink-0 items-center rounded-md border border-border bg-muted p-0.5">
+        {/* Filter toggles, not buttons. As `default`/`outline` Buttons these
+            read as four actions competing with Register; a row of toggles that
+            fill in when on reads as one multi-select filter. */}
+        <div className="flex shrink-0 items-center gap-1.5">
           {TYPE_OPTIONS.map(({ type, label, icon: Icon }) => {
             const active = selectedTypes.includes(type);
             return (
@@ -100,12 +100,12 @@ export function RecordSearch({
                 onClick={() => toggle(type)}
                 aria-pressed={active}
                 className={cn(
-                  "inline-flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium",
+                  "inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium",
                   "transition-colors duration-150 ease-snap",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                   active
-                    ? "bg-primary text-primary-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
+                    ? "border-foreground/25 bg-accent text-foreground"
+                    : "border-border-strong text-foreground/80 hover:bg-accent"
                 )}
               >
                 <Icon className="size-3.5" />
@@ -123,7 +123,7 @@ export function RecordSearch({
           >
             <SelectTrigger
               aria-label={`${field.name} 필터`}
-              className="h-7 w-auto min-w-[7rem] shrink-0 gap-1.5 px-2.5 text-xs"
+              className="h-9 w-auto min-w-[7rem] shrink-0 gap-1.5 px-3 text-xs"
             >
               <SelectValue placeholder={field.name} />
             </SelectTrigger>
@@ -165,7 +165,7 @@ export function RecordSearch({
                 관련도순
               </Badge>
               <span>
-                승인(Approved)된 레코드만 · 최대 {SEARCH_LIMIT}개 · 승인 직후에는
+                승인된 레코드만 · 최대 {SEARCH_LIMIT}개 · 승인 직후에는
                 색인 반영이 몇 초~몇 분 지연될 수 있습니다
               </span>
               {activeMeta > 0 && <span>· 메타데이터 필터 {activeMeta}개</span>}

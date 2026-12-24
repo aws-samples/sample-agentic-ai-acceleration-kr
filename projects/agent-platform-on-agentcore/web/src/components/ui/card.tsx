@@ -3,10 +3,9 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * Surfaces separate by hairline and background step, not by drop shadow — the
- * previous `rounded-xl … shadow` cards read as floating tiles. Padding is 1rem
- * (was 1.5rem): at three columns the old value spent more width on air than on
- * content.
+ * Surfaces separate by a hairline, not by drop shadow, on an 8px corner. Padding
+ * is 1.25rem: enough air that a card reads as a grouped object rather than a
+ * table cell.
  */
 const Card = React.forwardRef<
   HTMLDivElement,
@@ -29,7 +28,7 @@ const CardHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("flex flex-col gap-1 p-4", className)}
+    className={cn("flex flex-col gap-1.5 p-5", className)}
     {...props}
   />
 ));
@@ -41,7 +40,7 @@ const CardTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("text-sm font-semibold leading-tight tracking-tight", className)}
+    className={cn("text-base font-semibold leading-tight tracking-tight", className)}
     {...props}
   />
 ));

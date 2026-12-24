@@ -1,19 +1,25 @@
-fastapi>=0.121.0
-uvicorn[standard]>=0.38.0
-pydantic>=2.12.0
-python-multipart>=0.0.20
-boto3>=1.44.19
+fastapi>=0.168.0
+uvicorn[standard]>=0.56.0
+pydantic>=2.14.4
+python-multipart>=0.0.34
+boto3>=1.44.23
 # [crt]: the CloudFront KeyValueStore data plane signs with SigV4A (app hosting).
-botocore[crt]>=1.44.19
-python-dotenv>=1.2.0
-pyyaml>=6.0
-strands-agents>=1.21.0
-strands-agents-tools>=0.2.6
-httpx>=0.28.0
-pyjwt[crypto]>=2.12.0
-mcp>=1.23.0,<2
+botocore[crt]>=1.44.23
+python-dotenv>=1.2.4
+pyyaml>=6.0.4
+strands-agents>=1.69.0
+strands-agents-tools>=0.9.0
+httpx>=0.29.0
+pyjwt[crypto]>=2.15.1
+# Capped below 3: a future major must not be pulled in silently. mcp 2.x already
+# renamed the transport API (streamable_http_client, httpx2), and an uncapped mcp
+# pulled a new major into a CodeBuild on 2026-09-13 and every runtime died at import.
+mcp>=2.3.0,<3
 # Light previews for binary artifacts produced inside a harness sandbox. Both are
 # pure-Python and read-only here, so they add no build step.
-python-docx==1.1.2
+python-docx==1.2.0
 openpyxl==3.1.5
 python-pptx==1.0.2
+# CDP client for the app thumbnails (services/app_thumbnailer.py). It drives an
+# AgentCore Browser session remotely; no browser is installed in the image.
+playwright>=1.66.0

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertTriangle, FileText, Loader2, Upload } from "lucide-react";
+import { Upload, TriangleExclamationPoint, FileText, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/app/components/PageHeader";
 import {
@@ -91,7 +91,7 @@ export function BundlePicker({
           onClick={() => input.current?.click()}
         >
           {checking ? (
-            <Loader2 className="size-3.5 animate-spin" />
+            <LoaderCircle className="size-3.5 animate-spin" />
           ) : (
             <Upload className="size-3.5" />
           )}
@@ -106,7 +106,7 @@ export function BundlePicker({
       </div>
 
       {problem && (
-        <Notice tone="error" icon={AlertTriangle}>
+        <Notice tone="error" icon={TriangleExclamationPoint}>
           {problem}
         </Notice>
       )}
@@ -156,7 +156,7 @@ export function ReportView({ report }: { report: BundleReport }) {
           <p className="text-muted-foreground">
             외부 주소의 리소스는 보안 정책 때문에 로드되지 않습니다.
           </p>
-          <ul className="grid gap-0.5 font-mono text-[11px] text-muted-foreground">
+          <ul className="grid gap-0.5 font-mono text-xxs text-muted-foreground">
             {report.external_refs.map((ref, i) => (
               // Shown as text, never as links: these come from the bundle.
               <li key={i} className="break-all">

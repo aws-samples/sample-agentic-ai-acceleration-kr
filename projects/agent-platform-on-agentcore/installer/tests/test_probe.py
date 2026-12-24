@@ -160,7 +160,33 @@ def test_tfvars_complete_done_when_all_required_present(tmp_path, monkeypatch):
         'admin_email = "a@b.c"\nadmin_password = "x"\n'
         'user_email = "u@b.c"\nuser_password = "y"\n'
         'bedrock_model_id = "anthropic.claude-3-5-sonnet-20241022-v2:0"\n'
+        'alb_ingress_cidrs = ["203.0.113.0/24"]\n'
+        'certificate_arn = "arn:aws:acm:ap-northeast-1:111122223333:certificate/abc"\n'
     )
+    monkeypatch.setattr(probe, "_tfvars_path", lambda e: tfvars)
+    assert run(probe.tfvars_complete(ENV, FakeShell({}))).state is State.DONE
+
+
+_REQUIRED_TFVARS = (
+    'admin_email = "a@b.c"\nadmin_password = "x"\n'
+    'user_email = "u@b.c"\nuser_password = "y"\n'
+    'alb_ingress_cidrs = ["203.0.113.0/24"]\n'
+)
+
+
+def test_tfvars_without_a_certificate_are_not_complete(tmp_path, monkeypatch):
+    """The plan would be refused (terraform_data.transport_security); say so first."""
+    tfvars = tmp_path / "terraform.tfvars"
+    tfvars.write_text(_REQUIRED_TFVARS)
+    monkeypatch.setattr(probe, "_tfvars_path", lambda e: tfvars)
+    outcome = run(probe.tfvars_complete(ENV, FakeShell({})))
+    assert outcome.state is State.PENDING
+    assert "certificate_arn" in outcome.detail
+
+
+def test_tfvars_that_accept_plain_http_are_complete(tmp_path, monkeypatch):
+    tfvars = tmp_path / "terraform.tfvars"
+    tfvars.write_text(_REQUIRED_TFVARS + "allow_insecure_http = true\n")
     monkeypatch.setattr(probe, "_tfvars_path", lambda e: tfvars)
     assert run(probe.tfvars_complete(ENV, FakeShell({}))).state is State.DONE
 

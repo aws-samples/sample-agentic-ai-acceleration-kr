@@ -16,7 +16,11 @@ export default tseslint.config(
       "react-hooks": reactHooks,
     },
     rules: {
-      ...reactHooks.configs.recommended.rules,
+      // Only the two rules v5's `recommended` carried. v7's `recommended` also
+      // turns on the React Compiler rules (set-state-in-effect, refs, purity,
+      // ...), which flag ~90 existing patterns; those are a separate cleanup.
+      "react-hooks/rules-of-hooks": reactHooks.configs.recommended.rules["react-hooks/rules-of-hooks"],
+      "react-hooks/exhaustive-deps": reactHooks.configs.recommended.rules["react-hooks/exhaustive-deps"],
       "@typescript-eslint/no-explicit-any": 0,
       "@typescript-eslint/no-unused-vars": [
         "error",

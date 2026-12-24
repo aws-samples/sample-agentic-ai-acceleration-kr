@@ -1,14 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  BarChart3,
-  CloudDownload,
-  RefreshCw,
-} from "lucide-react";
+import { RefreshCw, TriangleExclamationPoint, ChartColumn, CloudDownload } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   EmptyState,
   LoadingState,
@@ -232,13 +228,13 @@ export default function InsightsPage() {
     notices.push({
       id: "usage-table",
       tone: "info",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children:
         "이 환경에는 사용량 테이블(USAGE_TABLE)이 설정되어 있지 않아 턴이 기록되지 않습니다. infra 의 usage 테이블을 배포하고 서버 환경변수를 채우면 이 페이지가 채워집니다.",
     });
   }
   if (error) {
-    notices.push({ id: "error", tone: "error", icon: AlertTriangle, children: error });
+    notices.push({ id: "error", tone: "error", icon: TriangleExclamationPoint, children: error });
   }
   // A month partition the server could not read. The figures below are short by
   // whatever it held, and nothing else on the page can show that — this is the one
@@ -247,7 +243,7 @@ export default function InsightsPage() {
     notices.push({
       id: "usage-partial",
       tone: "warning",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children:
         "사용량 테이블의 일부 파티션을 읽지 못했습니다. 아래 턴·토큰·비용은 읽힌 만큼만 더한 값이라 실제보다 작습니다 — 새로고침하면 대개 복구됩니다.",
     });
@@ -256,7 +252,7 @@ export default function InsightsPage() {
     notices.push({
       id: "cloudwatch",
       tone: "warning",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children:
         "CloudWatch 지표를 읽지 못했습니다. 지연시간·오류율은 비어 있고, 사용량·비용 값은 그대로입니다.",
     });
@@ -269,7 +265,7 @@ export default function InsightsPage() {
     notices.push({
       id: "collector-stale",
       tone: "warning",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children: Number.isFinite(minutes)
         ? `수집기가 ${minutes}분째 돌지 않았습니다. Runtime 비용이 그 시점에 멈춰 있습니다.`
         : "수집기가 아직 한 번도 돌지 않았습니다. 서버의 COLLECTOR_ENABLED 와 CloudWatch 권한을 확인하세요.",
@@ -279,7 +275,7 @@ export default function InsightsPage() {
     notices.push({
       id: "rate-mismatch",
       tone: "error",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children: `가격표 ${summary.cost.rate_card.version} 와 AWS 청구서 가격이 ${summary.cost.rate_card.mismatches.length}건 다릅니다 (${summary.cost.rate_card.mismatches
         .map((m) => `${m.family} ${m.routing} ${m.tier}`)
         .join(", ")}). 같은 값이 이틀 연속 청구되면 그 날짜부터의 가격으로 자동 반영되고 해당 턴의 비용이 다시 계산됩니다. Settings 의 모델 토큰 가격에서 지금 등록할 수도 있습니다.`,
@@ -289,7 +285,7 @@ export default function InsightsPage() {
     notices.push({
       id: "rate-unregistered",
       tone: "warning",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children: `가격표에 없는 모델의 턴 ${summary.cost.model.unpriced_turns.toLocaleString("ko-KR")}개는 모델 비용에서 빠져 있습니다: ${summary.cost.model.unregistered_models.join(", ")}. AWS 청구서에 이 모델이 이틀 연속 같은 가격으로 잡히면 자동으로 가격을 등록하고 비용을 채웁니다 (첫 사용 후 2~3일). Settings 의 모델 토큰 가격에서 지금 등록할 수도 있습니다.`,
     });
   }
@@ -297,7 +293,7 @@ export default function InsightsPage() {
     notices.push({
       id: "usage-logs-off",
       tone: "info",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children:
         "런타임 세션 로그(USAGE_LOGS)가 아직 들어오지 않아 사용자별 Runtime 비용은 비어 있습니다. 에이전트별 Runtime 비용은 정상입니다.",
     });
@@ -306,7 +302,7 @@ export default function InsightsPage() {
     notices.push({
       id: "billing-lag",
       tone: "info",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children:
         "AWS 청구서(Cost Explorer) 스냅샷이 아직 없습니다. 청구는 24~48시간 뒤에 반영되며, 그때부터 AgentCore 청구 비용이 채워집니다.",
     });
@@ -317,7 +313,7 @@ export default function InsightsPage() {
       notices.push({
         id: "cost-spike",
         tone: "warning",
-        icon: AlertTriangle,
+        icon: TriangleExclamationPoint,
         children: `일별 비용(모델+Runtime)이 직전일 중앙값의 2배를 넘은 날이 ${spikes.length}일 있습니다(${spikes
           .map((s) => s.date)
           .join(", ")}). 에이전트별·모델별 비용에서 원인을 확인하세요.`,
@@ -328,7 +324,7 @@ export default function InsightsPage() {
     notices.push({
       id: "layout-local",
       tone: "info",
-      icon: AlertTriangle,
+      icon: TriangleExclamationPoint,
       children: "이 브라우저에만 저장됩니다.",
     });
   }
@@ -347,25 +343,35 @@ export default function InsightsPage() {
   return (
     <>
       <PageHeader
-        icon={BarChart3}
-        title="Insights"
+        icon={ChartColumn}
+        title="인사이트"
         hint="등록된 에이전트의 통계를 확인합니다"
         actions={
           <>
-            {WINDOWS.map((window) => (
-              <Button
-                key={window}
-                variant={days === window ? "default" : "ghost"}
-                size="sm"
-                onClick={() => setDays(window)}
-              >
-                {window}일
-              </Button>
-            ))}
-            <span className="text-xxs text-muted-foreground">
+            {/* One toolbar: the range is a segmented switch, and every control
+                after it is an outline button of the same height. */}
+            <Tabs
+              value={String(days)}
+              onValueChange={(value) => setDays(Number(value))}
+            >
+              <TabsList>
+                {WINDOWS.map((window) => (
+                  <TabsTrigger key={window} value={String(window)}>
+                    {window}일
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <span className="text-xs tabular-nums text-muted-foreground">
               {stampLabel(lastAt, now)}
             </span>
-            <Button variant="ghost" size="sm" onClick={() => void load()}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="px-2"
+              onClick={() => void load()}
+              aria-label="새로고침"
+            >
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
             </Button>
             {/* The one control on this page that spends money, so it is a button
@@ -373,7 +379,7 @@ export default function InsightsPage() {
                 chose. Its label says which source, not "새로고침", because the
                 refresh beside it is free and this is not. */}
             <Button
-              variant={telemetry ? "ghost" : "outline"}
+              variant="outline"
               size="sm"
               disabled={vendedLoading}
               onClick={() => void loadTelemetry()}
@@ -397,7 +403,7 @@ export default function InsightsPage() {
 
         {forbidden ? (
           <EmptyState
-            icon={BarChart3}
+            icon={ChartColumn}
             title="관리자 전용 페이지입니다"
             description="Insights 는 조직 전체 에이전트의 사용량과 비용을 모은 페이지라 관리자만 볼 수 있습니다. 본인 사용량은 프로필에서 확인하세요."
           />
@@ -405,7 +411,7 @@ export default function InsightsPage() {
           <LoadingState label="집계를 읽고 있습니다" />
         ) : summary && summary.agents.length === 0 ? (
           <EmptyState
-            icon={BarChart3}
+            icon={ChartColumn}
             title="아직 기록된 턴이 없습니다"
             description="에이전트와 한 번 대화하면 이 페이지가 채워집니다."
           />

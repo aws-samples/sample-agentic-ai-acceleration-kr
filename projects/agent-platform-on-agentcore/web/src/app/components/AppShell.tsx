@@ -10,7 +10,13 @@ import {
   type ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
-import { AppWindow, BarChart3, Building2, Settings } from "lucide-react";
+import { ChevronsUpDown, LogOut as LogOutIcon } from "lucide-react";
+import { NAV_ENTRIES } from "@/lib/navigation";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { getConfig, saveConfig, StandaloneConfig } from "@/lib/config";
 import { getCapabilities } from "@/lib/capabilities";
 import { fetchNavVisibility, type MenuKey } from "@/lib/settings";
@@ -22,27 +28,10 @@ import {
 import { LoginScreen } from "@/app/components/LoginScreen";
 import { ClientProvider } from "@/providers/ClientProvider";
 import { AuthProvider, useAuth } from "@/providers/AuthProvider";
-import {
-  AppSidebar,
-  MessagesSquare,
-  Library,
-  Blocks,
-  LogOut,
-  BookOpen,
-  type NavItem,
-} from "@/app/components/AppSidebar";
-import { Button } from "@/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
-  ThemeToggle,
-  ThemeToggleButton,
-} from "@/app/components/ThemeToggle";
+import { AppSidebar, type NavItem } from "@/app/components/AppSidebar";
+import { ThemeToggle } from "@/app/components/ThemeToggle";
 import type { Role } from "@/lib/auth";
+import { cn } from "@/lib/utils";
 
 const NAV_COLLAPSED_KEY = "app-nav-collapsed";
 
@@ -71,88 +60,82 @@ export function useAppShell(): AppShellContextValue {
   return ctx;
 }
 
-/** Theme control + user info + logout, rendered in the sidebar footer. */
+/**
+ * The account button at the foot of the sidebar.
+ *
+ * One row — avatar, identity, role — that opens a menu holding the theme and
+ * sign-out. Those are set once and rarely touched, so they do not need their
+ * own permanent rows on the rail.
+ */
 function UserFooter({ collapsed }: { collapsed: boolean }) {
   const { user, logout } = useAuth();
   if (!user) return null;
 
-  const initial = (user.email || user.username || "?").charAt(0).toUpperCase();
+  const identity = user.email || user.username;
+  const initial = (identity || "?").charAt(0).toUpperCase();
+  const isAdmin = user.role === "admin";
 
-  if (collapsed) {
-    return (
-      <TooltipProvider delayDuration={0}>
-        <div className="flex flex-col items-center gap-1">
-          {/* Cycles light → dark → system; the segmented group needs more width
-              than the collapsed rail has. */}
-          <ThemeToggleButton />
-          <span className="flex size-6 items-center justify-center rounded-full bg-primary/[0.12] text-[10px] font-semibold text-primary">
-            {initial}
-          </span>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-6"
-            onClick={logout}
-            aria-label="로그아웃"
-          >
-            <LogOut className="size-4" />
-          </Button>
-        </div>
-      </TooltipProvider>
-    );
-  }
+  const avatar = (
+    <span className="flex size-7 flex-shrink-0 items-center justify-center rounded-full bg-primary-tint text-xs font-semibold text-primary ring-1 ring-primary/15">
+      {initial}
+    </span>
+  );
 
-  // A single row: avatar, identity, logout. Stacking a full-width logout button
-  // under the identity spent three times the height on the sidebar's least-used
-  // control. The theme group sits on its own row above, where it can show that
-  // "system" is a third option rather than hiding it behind a cycle.
   return (
-    <TooltipProvider delayDuration={0}>
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-2 px-1">
-          <span className="caps-label-xs text-muted-foreground">테마</span>
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label="계정 메뉴"
+          className={cn(
+            "flex w-full items-center gap-3 rounded-md p-1.5 pr-2.5 text-left transition-colors duration-150 hover:bg-foreground/[0.06]",
+            "outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+            collapsed && "justify-center"
+          )}
+        >
+          {avatar}
+          {!collapsed && (
+            <>
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="truncate text-xs font-medium text-foreground">
+                  {identity}
+                </span>
+                <span className="text-xxs text-muted-foreground">
+                  {isAdmin ? "관리자" : "사용자"}
+                </span>
+              </span>
+              <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
+            </>
+          )}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="w-64 p-2">
+        <div className="flex items-center gap-2.5 px-2 py-2">
+          {avatar}
+          <span className="flex min-w-0 flex-col leading-tight">
+            <span className="truncate text-sm font-medium">{identity}</span>
+            <span className="text-xxs text-muted-foreground">
+              {isAdmin ? "관리자" : "사용자"}
+              {user.teams && user.teams.length > 0 ? ` · ${user.teams.join(", ")}` : ""}
+            </span>
+          </span>
+        </div>
+        <div className="my-1 border-t border-border" />
+        <div className="flex items-center justify-between px-2 py-1.5">
+          <span className="text-xs text-muted-foreground">테마</span>
           <ThemeToggle />
         </div>
-        <div className="flex items-center gap-2 px-1">
-          <span className="flex size-6 flex-shrink-0 items-center justify-center rounded-full bg-primary/[0.12] text-[10px] font-semibold text-primary">
-            {initial}
-          </span>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            {/* A span, not a <p>: the global `p { margin-bottom }` prose rule is
-                cancelled by `p:last-child`, and the admin badge that follows
-                this element takes that exemption away. The stray 12px then
-                inflated the flex row and left the identity sitting 6px above
-                the avatar and logout button beside it. */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="truncate text-xs font-medium text-muted-foreground">
-                  {user.email || user.username}
-                </span>
-              </TooltipTrigger>
-              {/* Truncation is the only way a long address fits a 256px rail,
-                  so the full value has to stay reachable somewhere. */}
-              <TooltipContent side="top">
-                {user.email || user.username}
-              </TooltipContent>
-            </Tooltip>
-            {user.role === "admin" && (
-              <span className="flex-shrink-0 rounded border border-primary/25 bg-primary/10 px-1 text-[9px] font-semibold uppercase tracking-wide text-primary">
-                {user.role}
-              </span>
-            )}
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={logout}
-            aria-label="로그아웃"
-            className="size-6 flex-shrink-0"
-          >
-            <LogOut className="size-4" />
-          </Button>
-        </div>
-      </div>
-    </TooltipProvider>
+        <div className="my-1 border-t border-border" />
+        <button
+          type="button"
+          onClick={logout}
+          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-foreground/80 hover:bg-accent hover:text-foreground"
+        >
+          <LogOutIcon className="size-4" />
+          로그아웃
+        </button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -193,7 +176,10 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
     setConfig(getConfig());
 
     if (typeof window !== "undefined") {
-      setNavCollapsed(localStorage.getItem(NAV_COLLAPSED_KEY) === "1");
+      // No saved choice yet: start collapsed on a narrow window, where a 256px
+      // rail would take a third of a laptop-split or tablet screen.
+      const saved = localStorage.getItem(NAV_COLLAPSED_KEY);
+      setNavCollapsed(saved === null ? window.innerWidth < 1024 : saved === "1");
     }
   }, []);
 
@@ -243,48 +229,11 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
     setConfig(newConfig);
   };
 
-  const navItems: NavItem[] = [
-    { key: "chats", label: "Chats", icon: MessagesSquare, href: "/" },
-    { key: "knowledge", label: "Knowledge", icon: BookOpen, href: "/knowledge" },
-    { key: "registry", label: "Registry", icon: Library, href: "/registry" },
-    { key: "harness", label: "Agent Harness", icon: Blocks, href: "/harness" },
-    // Hosted apps: people publish their static web apps here. The server says
-    // whether this deployment has the feature; absent means off.
-    ...(appHostingEnabled
-      ? [{ key: "apps", label: "앱", icon: AppWindow, href: "/apps" }]
-      : []),
-    {
-      key: "insights",
-      label: "Insights",
-      icon: BarChart3,
-      href: "/insights",
-      // Org-wide fleet usage and spend. The server gates /summary·/telemetry·
-      // /composition on admin too; this only hides the door a plain user cannot
-      // walk through anyway.
-      roles: ["admin"],
-    },
-    {
-      key: "org",
-      label: "Organization",
-      icon: Building2,
-      href: "/org",
-      // Teams the server provisions and the people in the pool. Admin-only on
-      // the server too; not in MENU_KEYS because a plain user never sees it.
-      roles: ["admin"],
-    },
-    {
-      key: "settings",
-      label: "Settings",
-      icon: Settings,
-      href: "/settings",
-      // Platform-wide configuration an admin edits: which menus plain users
-      // see, the model rate card, the MCP inspector. The rate card lived as an
-      // Insights widget and the inspector as its own "MCP Tools" door; a form
-      // among figures read as one more chart, and a top-level menu for a tool
-      // an admin opens a few times a month was a door nobody walked through.
-      roles: ["admin"],
-    },
-  ];
+  // The menu table lives in lib/navigation, shared with the page header's
+  // breadcrumb. Only the hosted-apps entry depends on the deployment.
+  const navItems: NavItem[] = NAV_ENTRIES.filter(
+    (entry) => entry.key !== "apps" || appHostingEnabled
+  ).map((entry) => ({ ...entry }));
 
   // Filter by role: items with `roles` require the current role to be included.
   // Then by the admin's menu setting, for plain users only — an admin sees
@@ -314,7 +263,10 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
         {/* Above the sidebar because the filter's two halves are on either side
             of it: the trigger in the header, the filtering in the list. */}
         <ThreadFilterProvider>
-          <div className="flex h-screen overflow-hidden">
+          {/* The frame and the panel: the rail sits on a dimmed frame and the
+              route is one inset panel on it, so navigation recedes and the
+              content leads. The seam is the margin, not a rule. */}
+          <div className="flex h-screen overflow-hidden bg-sidebar">
             <AppSidebar
               collapsed={navCollapsed}
               onToggleCollapsed={toggleNavCollapsed}
@@ -327,7 +279,7 @@ function AuthenticatedShell({ children }: { children: ReactNode }) {
                 ) : undefined
               }
             />
-            <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <main className="my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-background shadow-xs">
               {children}
             </main>
           </div>

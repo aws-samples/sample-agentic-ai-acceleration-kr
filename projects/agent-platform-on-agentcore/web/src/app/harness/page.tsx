@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +28,7 @@ import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -39,22 +41,7 @@ import {
 import { BEDROCK_MODELS } from "@/lib/models";
 import { useAuth } from "@/providers/AuthProvider";
 import { fetchTeams } from "@/lib/settings";
-import {
-  AlertTriangle,
-  Blocks,
-  BookOpen,
-  Bot,
-  Check,
-  Cpu,
-  Library,
-  Loader2,
-  Pencil,
-  Sparkles,
-  Terminal,
-  Trash2,
-  Wrench,
-  X,
-} from "lucide-react";
+import { Blocks, Bot, Check, Pencil, Terminal, Wrench, X, TriangleExclamationPoint, BookOpen, LoaderCircle, Sparkles, Trash } from "lucide-react";
 import { useAppShell, useRequireRole } from "@/app/components/AppShell";
 import {
   composeHarness,
@@ -68,9 +55,16 @@ import {
   type ComposableRecord,
   type HarnessCatalog,
   type HarnessSummary,
+  type LlmEndpoint,
   type TruncationSettings,
 } from "@/lib/harness";
-import { compositionFromHarness } from "./harnessComposition.mjs";
+import { compositionFromHarness, confirmToolsField } from "./harnessComposition.mjs";
+import {
+  EndpointModelFields,
+  ModelSourceToggle,
+  PROVIDER_LABELS,
+  type ModelSource,
+} from "./ModelBackend";
 import {
   listDeployedTargets,
   syncDeployedAgents,
@@ -93,12 +87,12 @@ type AttachableKnowledgeBase = KnowledgeBaseRecord & { gateway_arn: string };
 
 const BUILTIN_LABELS: Record<string, { label: string; description: string }> = {
   agentcore_browser: {
-    label: "Browser",
-    description: "Managed web browsing and automation",
+    label: "브라우저",
+    description: "관리형 웹 브라우징과 자동화",
   },
   agentcore_code_interpreter: {
     label: "Code Interpreter",
-    description: "Sandboxed Python / JS execution",
+    description: "샌드박스에서 Python·JS 실행",
   },
 };
 
@@ -135,7 +129,7 @@ function SelectRow({
         disabled
           ? "cursor-not-allowed opacity-50"
           : selected
-            ? "bg-primary-tint"
+            ? "bg-accent"
             : "hover:bg-muted"
       )}
     >
@@ -152,8 +146,8 @@ function SelectRow({
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            "block truncate text-xs",
-            selected ? "font-semibold text-primary" : "font-medium"
+            "block truncate text-sm",
+            selected ? "font-semibold text-foreground" : "font-medium text-foreground/85"
           )}
         >
           {title}
@@ -270,7 +264,7 @@ function Section({
     <div className="space-y-1.5">
       <div className="flex items-center gap-1.5">
         <Icon className="size-3.5 text-muted-foreground" />
-        <Label className="caps-label-xs text-foreground">{title}</Label>
+        <Label className="text-sm font-semibold text-foreground">{title}</Label>
         {selectedCount != null && selectedCount > 0 && (
           <Badge shape="count" variant="secondary">
             {selectedCount}
@@ -293,12 +287,14 @@ function modelGroups(extraId?: string): Array<{
 }> {
   const groups = new Map<string, Array<{ id: string; label: string }>>();
   for (const model of BEDROCK_MODELS) {
+    // A superseded model is offered only to the harness that already runs it.
+    if (model.legacy && model.id !== extraId) continue;
     const list = groups.get(model.provider) ?? [];
     list.push({ id: model.id, label: model.label });
     groups.set(model.provider, list);
   }
   if (extraId && !BEDROCK_MODELS.some((m) => m.id === extraId)) {
-    groups.set("Other", [{ id: extraId, label: extraId }]);
+    groups.set("기타", [{ id: extraId, label: extraId }]);
   }
   return Array.from(groups, ([provider, models]) => ({ provider, models }));
 }
@@ -327,7 +323,7 @@ async function waitForHarness(harnessId: string): Promise<HarnessSummary> {
     }
     await sleep(3000);
   }
-  throw new Error("Harness 작업이 3분 내에 끝나지 않았습니다. 목록에서 상태를 확인하세요.");
+  throw new Error("하네스 작업이 3분 안에 끝나지 않았습니다. 목록에서 상태를 확인하세요.");
 }
 
 const TRUNCATION_STRATEGIES: Array<{
@@ -337,15 +333,15 @@ const TRUNCATION_STRATEGIES: Array<{
 }> = [
   {
     value: "sliding_window",
-    label: "Sliding window",
+    label: "슬라이딩 윈도우",
     hint: "최근 N개 메시지만 유지 (AWS 기본 150)",
   },
   {
     value: "summarization",
-    label: "Summarization",
+    label: "요약",
     hint: "오래된 턴을 요약으로 압축",
   },
-  { value: "none", label: "None", hint: "잘라내지 않음" },
+  { value: "none", label: "없음", hint: "잘라내지 않음" },
 ];
 
 /** "" or a non-number leaves the field unset; the server applies its default. */
@@ -374,6 +370,98 @@ async function waitForRegistration(
   return null;
 }
 
+const WIZARD_STEPS = [
+  { label: "기본 정보", hint: "이름·모델·프롬프트" },
+  { label: "도구·스킬", hint: "MCP·스킬·지식 베이스" },
+  { label: "고급 설정", hint: "한도·팀·메모리" },
+  { label: "검토", hint: "확인 후 만들기" },
+] as const;
+
+/**
+ * The composer is one long form broken into steps, so a first-time author sees
+ * one decision at a time. Steps already reached (or every step, when editing)
+ * stay clickable, so the wizard never traps someone who wants to jump back.
+ */
+function WizardSteps({
+  current,
+  reached,
+  onSelect,
+}: {
+  current: number;
+  reached: number;
+  onSelect: (step: number) => void;
+}) {
+  return (
+    <ol className="grid grid-cols-4 gap-2">
+      {WIZARD_STEPS.map((step, i) => {
+        const done = i < current;
+        const active = i === current;
+        const open = i <= reached;
+        return (
+          <li key={step.label}>
+            <button
+              type="button"
+              disabled={!open}
+              onClick={() => onSelect(i)}
+              aria-current={active ? "step" : undefined}
+              className={cn(
+                "flex w-full items-center gap-3 border-t-2 pt-3 text-left transition-colors",
+                active ? "border-primary" : done ? "border-foreground/30" : "border-border",
+                open ? "cursor-pointer" : "cursor-not-allowed"
+              )}
+            >
+              <span
+                className={cn(
+                  "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums",
+                  active
+                    ? "bg-primary text-primary-foreground"
+                    : done
+                      ? "bg-foreground/80 text-background"
+                      : "border border-border-strong text-muted-foreground"
+                )}
+              >
+                {done ? <Check className="size-3.5" /> : i + 1}
+              </span>
+              <span className="min-w-0">
+                <span
+                  className={cn(
+                    "block truncate text-sm",
+                    active ? "font-semibold text-foreground" : "font-medium text-foreground/75"
+                  )}
+                >
+                  {step.label}
+                </span>
+                <span className="block truncate text-xxs text-muted-foreground">{step.hint}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** One line of the review step: a label and what was chosen for it. */
+function ReviewRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[9rem_minmax(0,1fr)] gap-4 py-3 text-sm">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+function reviewList(names: string[]): React.ReactNode {
+  if (names.length === 0) return <span className="text-muted-foreground">없음</span>;
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {names.map((n) => (
+        <Badge key={n} shape="tag" variant="secondary">{n}</Badge>
+      ))}
+    </span>
+  );
+}
+
 export default function HarnessPage() {
   const router = useRouter();
   const { config, saveConfig } = useAppShell();
@@ -400,7 +488,11 @@ export default function HarnessPage() {
   const [registryByArn, setRegistryByArn] = useState<Record<string, DeployedTarget>>({});
   const [registering, setRegistering] = useState<string | null>(null);
   const [registryEnabled, setRegistryEnabled] = useState(true);
-  const [loading, setLoading] = useState(true);
+  // Only the catalogue's first load is waited on, and only by what needs it
+  // (tool step, review, submit). Reloads after a save keep the form on screen.
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  // The `?edit=` deep link needs the list as well as the catalogue.
+  const [harnessesLoaded, setHarnessesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -411,6 +503,12 @@ export default function HarnessPage() {
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [modelId, setModelId] = useState("");
+  // Bedrock, or a registered LLM endpoint. The endpoint's model id is kept
+  // apart from the Bedrock pick so switching back and forth loses neither.
+  const [modelSource, setModelSource] = useState<ModelSource>("bedrock");
+  const [endpointName, setEndpointName] = useState("");
+  const [endpointModelId, setEndpointModelId] = useState("");
+  const [llmEndpoints, setLlmEndpoints] = useState<LlmEndpoint[]>([]);
   const [mcpIds, setMcpIds] = useState<string[]>([]);
   const [skillIds, setSkillIds] = useState<string[]>([]);
   // Bucket skills, selected by S3 uri: the registry-off skill picker (registry-on
@@ -428,6 +526,11 @@ export default function HarnessPage() {
   const [maxIterations, setMaxIterations] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState("");
   const [allowedTools, setAllowedTools] = useState("");
+  // Tools that ask the person in the chat before they run (comma-separated,
+  // same pattern syntax as the allow-list).
+  const [confirmTools, setConfirmTools] = useState("");
+  // False when the server could not read what is marked on the harness being edited.
+  const [confirmKnown, setConfirmKnown] = useState(true);
   const [truncationStrategy, setTruncationStrategy] =
     useState<TruncationSettings["strategy"]>("sliding_window");
   const [truncationCount, setTruncationCount] = useState("");
@@ -441,43 +544,60 @@ export default function HarnessPage() {
   // Sources on the harness that no catalogue row explains any more. Saving
   // replaces the tool list, so these would be lost — say so before it happens.
   const [unmatched, setUnmatched] = useState<string[]>([]);
+  // Wizard position, and the furthest step opened so far (clickable in the bar).
+  const [step, setStep] = useState(0);
+  const [reached, setReached] = useState(0);
+  const goTo = (next: number) => {
+    setStep(next);
+    setReached((r) => Math.max(r, next));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
   const load = useCallback(async () => {
-    setLoading(true);
     setError(null);
-    try {
-      const [caps, cat, list, deployed, knowledge] = await Promise.all([
-        getCapabilities(),
-        getHarnessCatalog(),
-        listHarnesses().catch(() => [] as HarnessSummary[]),
-        // Registry annotation is supplementary; the page works without it.
-        listDeployedTargets().catch(() => ({
-          targets: [] as DeployedTarget[],
-          unregistered: 0,
-        })),
-        // Knowledge bases are optional too: the feature may not be provisioned,
-        // in which case the section below simply has nothing to offer.
-        listKnowledgeBases("READY").catch(() => [] as KnowledgeBaseRecord[]),
-      ]);
-      setRegistryEnabled(caps.registryEnabled);
-      setCatalog(cat);
-      setHarnesses(list);
-      setKnowledgeBases(
-        knowledge.filter((kb): kb is AttachableKnowledgeBase => !!kb.gateway_arn)
-      );
-      setRegistryByArn(
-        Object.fromEntries(
-          deployed.targets
-            .filter((t) => t.kind === "harness")
-            .map((t) => [t.arn, t])
-        )
-      );
-      setModelId((prev) => prev || cat.default_model_id);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
+    const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+    // Each response is applied as it lands rather than behind one Promise.all:
+    // the catalogue alone took ~1.3 s and held back the whole page with it.
+    await Promise.all([
+      getCapabilities()
+        .then((caps) => setRegistryEnabled(caps.registryEnabled))
+        .catch(fail),
+      getHarnessCatalog()
+        .then((cat) => {
+          setCatalog(cat);
+          setModelId((prev) => prev || cat.default_model_id);
+          setLlmEndpoints(cat.llm_endpoints ?? []);
+        })
+        .catch(fail)
+        .finally(() => setCatalogLoading(false)),
+      listHarnesses()
+        .catch(() => [] as HarnessSummary[])
+        .then((list) => {
+          setHarnesses(list);
+          setHarnessesLoaded(true);
+        }),
+      // Registry annotation is supplementary; the page works without it.
+      listDeployedTargets()
+        .catch(() => ({ targets: [] as DeployedTarget[], unregistered: 0 }))
+        .then((deployed) =>
+          setRegistryByArn(
+            Object.fromEntries(
+              deployed.targets
+                .filter((t) => t.kind === "harness")
+                .map((t) => [t.arn, t])
+            )
+          )
+        ),
+      // Knowledge bases are optional too: the feature may not be provisioned,
+      // in which case the section below simply has nothing to offer.
+      listKnowledgeBases("READY")
+        .catch(() => [] as KnowledgeBaseRecord[])
+        .then((knowledge) =>
+          setKnowledgeBases(
+            knowledge.filter((kb): kb is AttachableKnowledgeBase => !!kb.gateway_arn)
+          )
+        ),
+    ]);
   }, []);
 
   useEffect(() => {
@@ -486,11 +606,16 @@ export default function HarnessPage() {
 
   const resetForm = useCallback(() => {
     setEditing(null);
+    setStep(0);
+    setReached(0);
     setUnmatched([]);
     setName("");
     setDescription("");
     setSystemPrompt("");
     setModelId(catalog?.default_model_id ?? "");
+    setModelSource("bedrock");
+    setEndpointName("");
+    setEndpointModelId("");
     setMcpIds([]);
     setSkillIds([]);
     setSkillBucketUris([]);
@@ -501,10 +626,19 @@ export default function HarnessPage() {
     setMaxIterations("");
     setTimeoutSeconds("");
     setAllowedTools("");
+    setConfirmTools("");
+    setConfirmKnown(true);
     setTruncationStrategy("sliding_window");
     setTruncationCount("");
     setMemoryExpiryDays("");
   }, [catalog?.default_model_id]);
+
+  // An edit opened from the registry's 구성 수정 goes back there when it ends,
+  // saved or not; one opened from the header's 확인 필요 stays on this page.
+  const closeEdit = () => {
+    resetForm();
+    if (editLink.current) router.push("/registry");
+  };
 
   /** Load a harness into the form. The listing row lacks the detail fields, so
    *  this fetches the full record first. */
@@ -517,10 +651,17 @@ export default function HarnessPage() {
       const detail = await getHarness(harness.harness_id);
       const composition = compositionFromHarness(detail, catalog, knowledgeBases);
       setEditing(detail);
+      // Editing starts at the top, but every step is already filled in.
+      setStep(0);
+      setReached(WIZARD_STEPS.length - 1);
       setName(detail.harness_name);
       setDescription("");
       setSystemPrompt(detail.system_prompt ?? "");
-      setModelId(detail.model_id ?? catalog.default_model_id);
+      const onEndpoint = !!detail.model_provider && detail.model_provider !== "bedrock";
+      setModelSource(onEndpoint ? "endpoint" : "bedrock");
+      setEndpointName(onEndpoint ? detail.model_endpoint ?? "" : "");
+      setEndpointModelId(onEndpoint ? detail.model_id ?? "" : "");
+      setModelId(onEndpoint ? catalog.default_model_id : detail.model_id ?? catalog.default_model_id);
       setMcpIds(composition.mcpIds);
       setSkillIds(composition.skillIds);
       setSkillBucketUris(composition.skillBucketUris);
@@ -531,6 +672,8 @@ export default function HarnessPage() {
       setMaxIterations(detail.max_iterations ? String(detail.max_iterations) : "");
       setTimeoutSeconds(detail.timeout_seconds ? String(detail.timeout_seconds) : "");
       setAllowedTools((detail.allowed_tools ?? []).join(", "));
+      setConfirmTools((detail.confirm_tools ?? []).join(", "));
+      setConfirmKnown(detail.confirm_tools !== null);
       setTruncationStrategy(detail.truncation?.strategy ?? "sliding_window");
       setTruncationCount(
         detail.truncation?.messages_count ? String(detail.truncation.messages_count) : ""
@@ -551,6 +694,12 @@ export default function HarnessPage() {
   };
 
   const nameValid = editing ? true : HARNESS_NAME_PATTERN.test(name.trim());
+  const onEndpoint = modelSource === "endpoint";
+  const selectedEndpoint = llmEndpoints.find((e) => e.name === endpointName);
+  // What the request names: the endpoint's model with the endpoint, or Bedrock's.
+  const effectiveModelId = (onEndpoint ? endpointModelId : modelId).trim();
+  const modelValid = !onEndpoint || (!!selectedEndpoint && !!effectiveModelId);
+  const stepOneValid = nameValid && modelValid;
 
   const truncation: TruncationSettings = {
     strategy: truncationStrategy,
@@ -570,7 +719,8 @@ export default function HarnessPage() {
       // the model block is sent, and the cap lives inside that block.
       await updateHarness(editing.harness_id, {
         system_prompt: systemPrompt.trim(),
-        model_id: modelId.trim() || undefined,
+        model_id: effectiveModelId || undefined,
+        model_endpoint: onEndpoint ? endpointName : undefined,
         max_tokens: optionalInt(maxTokens),
         mcp_record_ids: mcpIds,
         skill_record_ids: skillIds,
@@ -579,6 +729,7 @@ export default function HarnessPage() {
         builtin_tools: builtins,
         gateway_arns: gatewayArns,
         allowed_tools: splitList(allowedTools),
+        confirm_tools: confirmToolsField(confirmTools, "update", Boolean(catalog?.tool_confirmation), confirmKnown),
         max_iterations: optionalInt(maxIterations),
         timeout_seconds: optionalInt(timeoutSeconds),
         truncation,
@@ -589,14 +740,16 @@ export default function HarnessPage() {
       if (harness.status !== "READY") {
         setError(
           harness.failure_reason ||
-            `Harness 수정이 실패했습니다 (status: ${harness.status ?? "unknown"}).`
+            `하네스 수정이 실패했습니다 (status: ${harness.status ?? "unknown"}).`
         );
       } else {
-        setNotice(
-          `${harness.harness_name} 을 수정했습니다 (version ${harness.version ?? "?"}). ` +
+        toast.success(
+          `${harness.harness_name} 을 수정했습니다 (버전 ${harness.version ?? "?"}). ` +
             "이 에이전트에 묶인 대화는 다음 턴부터 새 정의를 씁니다."
         );
-        resetForm();
+        await load();
+        closeEdit();
+        return;
       }
       await load();
     } catch (e) {
@@ -620,13 +773,15 @@ export default function HarnessPage() {
         team: team || undefined,
         description: description.trim() || undefined,
         system_prompt: systemPrompt.trim() || undefined,
-        model_id: modelId.trim() || undefined,
+        model_id: effectiveModelId || undefined,
+        model_endpoint: onEndpoint ? endpointName : undefined,
         mcp_record_ids: mcpIds,
         skill_record_ids: skillIds,
         skill_bucket_uris: skillBucketUris,
         builtin_tools: builtins,
         gateway_arns: gatewayArns,
         allowed_tools: splitList(allowedTools).length ? splitList(allowedTools) : undefined,
+        confirm_tools: confirmToolsField(confirmTools, "create", Boolean(catalog?.tool_confirmation)),
         max_tokens: optionalInt(maxTokens),
         max_iterations: optionalInt(maxIterations),
         timeout_seconds: optionalInt(timeoutSeconds),
@@ -634,22 +789,22 @@ export default function HarnessPage() {
         memory_event_expiry_days: optionalInt(memoryExpiryDays),
       });
 
-      setSavingPhase("에이전트를 프로비저닝하는 중…");
+      setSavingPhase("에이전트를 준비하는 중…");
       const harness = await waitForHarness(result.harness.harness_id);
       if (harness.status !== "READY") {
         setError(
           harness.failure_reason ||
-            `Harness 생성이 실패했습니다 (status: ${harness.status ?? "unknown"}).`
+            `하네스 생성이 실패했습니다 (status: ${harness.status ?? "unknown"}).`
         );
         await load();
         return;
       }
 
-      setSavingPhase("Registry에 등록하는 중…");
+      setSavingPhase("레지스트리에 등록하는 중…");
       const target = await waitForRegistration(harness.harness_arn);
       if (!target?.record_id) {
         setNotice(
-          "Harness는 생성됐지만 Registry 등록이 아직 끝나지 않았습니다. " +
+          "하네스는 생성됐지만 레지스트리 등록이 아직 끝나지 않았습니다. " +
             "잠시 후 목록에서 등록 상태를 확인하세요."
         );
         await load();
@@ -683,7 +838,7 @@ export default function HarnessPage() {
       const { deprecated_records: deprecated } = await deleteHarness(harnessId);
       if (deprecated.length > 0) {
         setNotice(
-          `Harness를 삭제하고 연결된 Registry 레코드 ${deprecated.length}건을 DEPRECATED 처리했습니다.`
+          `하네스를 삭제하고 연결된 레지스트리 레코드 ${deprecated.length}건을 사용 중단 처리했습니다.`
         );
       }
       await load();
@@ -702,7 +857,7 @@ export default function HarnessPage() {
       if (result.failed.length > 0) {
         setError(result.failed.map((f) => `${f.name}: ${f.error}`).join("\n"));
       } else if (result.registered.length > 0) {
-        setNotice(`${harness.harness_name}을 Registry에 등록했습니다.`);
+        setNotice(`${harness.harness_name}을 레지스트리에 등록했습니다.`);
       }
       await load();
     } catch (e) {
@@ -715,39 +870,153 @@ export default function HarnessPage() {
   const composableCount = (records: ComposableRecord[]) =>
     records.filter((r) => r.composable).length;
 
+  // The registry lists every working harness agent; these are the ones it
+  // cannot show — still provisioning, failed, or never registered — offered
+  // from the page header. An absent
+  // registry entry means the registry couldn't be read, not that it's missing.
+  const needsLook = harnesses.filter((h) => {
+    const target = registryByArn[h.harness_arn];
+    return h.status !== "READY" || (target ? !target.registered : false);
+  });
+
+  // `/harness?edit=<id>` — the registry's 구성 수정 — opens that harness in
+  // the wizard once the catalogue and list are in.
+  const editLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!harnessesLoaded || !catalog || editLink.current !== null) return;
+    const id = new URLSearchParams(window.location.search).get("edit") ?? "";
+    editLink.current = id;
+    const target = id ? harnesses.find((h) => h.harness_id === id) : undefined;
+    if (target) void startEdit(target);
+    // startEdit is recreated each render; the ref makes this run once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [harnessesLoaded, catalog, harnesses]);
+
   return (
     <>
       <PageHeader
         icon={Blocks}
-        title="Agent Harness"
-        hint="Registry 구성요소를 조합해 에이전트를 만들고, 만든 뒤에도 고칩니다"
+        title="에이전트 하네스"
+        hint="레지스트리 구성요소를 조합해 에이전트를 만듭니다"
         actions={
-          <Button variant="outline" size="sm" onClick={() => router.push("/registry")}>
-            <Library className="size-3.5" />
-            Registry
-          </Button>
+          // Page-level status, so it sits in the header rather than inside
+          // the wizard: the harnesses the registry cannot show.
+          !editing && needsLook.length > 0 ? (
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <StatusDot variant="warning" className="size-2" />
+                  확인 필요
+                  <span className="tabular-nums text-muted-foreground">{needsLook.length}</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-[26rem] p-0">
+                <div className="border-b border-border px-4 py-3">
+                  <p className="text-sm font-semibold">확인이 필요한 하네스</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    만드는 중이거나, 실패했거나, 등록되지 않아 레지스트리에 보이지 않는 하네스입니다.
+                  </p>
+                </div>
+                <ul className="m-0 max-h-96 list-none divide-y divide-border overflow-auto p-0">
+                  {needsLook.map((harness) => {
+                    const target = registryByArn[harness.harness_arn];
+                    const missing = target ? !target.registered : false;
+                    const variant = statusVariant(harness.status);
+                    return (
+                      <li key={harness.harness_id} className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+                            {harness.harness_name}
+                          </span>
+                          {harness.status && harness.status !== "READY" ? (
+                            <Badge shape="chip" variant={variant} title={harness.status}>
+                              <StatusDot variant={variant} />
+                              {humanizeStatus(harness.status)}
+                            </Badge>
+                          ) : (
+                            missing && (
+                              <Badge shape="tag" variant={target?.retired ? "secondary" : "warning"}>
+                                {target?.retired ? "레지스트리 사용 중단" : "레지스트리 미등록"}
+                              </Badge>
+                            )
+                          )}
+                        </div>
+                        {harness.failure_reason && (
+                          <p className="mt-1 text-xs leading-normal text-destructive">
+                            {harness.failure_reason}
+                          </p>
+                        )}
+                        {isAdmin && (
+                          <div className="mt-2 flex items-center justify-end gap-1">
+                            {/* Manual registration goes through the
+                                account-wide registry sync, which is admin-only;
+                                it covers a background registration that failed. */}
+                            {missing && !target?.reason && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={registering === harness.harness_arn}
+                                onClick={() => registerHarness(harness)}
+                              >
+                                {registering === harness.harness_arn && (
+                                  <LoaderCircle className="size-3.5 animate-spin" />
+                                )}
+                                {target?.retired ? "새 레코드로 재등록" : "레지스트리에 등록"}
+                              </Button>
+                            )}
+                            {harness.status === "READY" && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={saving || loadingEdit !== null || !catalog}
+                                onClick={() => startEdit(harness)}
+                              >
+                                {loadingEdit === harness.harness_id ? (
+                                  <LoaderCircle className="size-3.5 animate-spin" />
+                                ) : (
+                                  <Pencil className="size-3.5" />
+                                )}
+                                수정
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => removeHarness(harness.harness_id)}
+                            >
+                              <Trash className="size-3.5" />
+                              삭제
+                            </Button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </PopoverContent>
+            </Popover>
+          ) : undefined
         }
       />
 
       <PageBody>
         {error && (
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {error}
           </Notice>
         )}
 
         {notice && (
-          <Notice tone="warning" icon={AlertTriangle}>
+          <Notice tone="warning" icon={TriangleExclamationPoint}>
             {notice}
           </Notice>
         )}
 
-        {loading ? (
-          <LoadingState label="카탈로그를 불러오는 중…" />
-        ) : !catalog?.configured ? (
+        {catalog && !catalog.configured ? (
           <EmptyState
-            icon={AlertTriangle}
-            title="Harness 실행 역할이 설정되지 않았습니다"
+            icon={TriangleExclamationPoint}
+            title="하네스 실행 역할이 설정되지 않았습니다"
             description={
               <>
                 <code>infra/modules/iam</code>을 배포하고{" "}
@@ -756,26 +1025,18 @@ export default function HarnessPage() {
             }
           />
         ) : (
-          <div className="grid gap-3 lg:grid-cols-3">
-            <div className="space-y-3 lg:col-span-2">
+          (
+            <div className="mx-auto w-full max-w-4xl space-y-5">
               {editing && (
-                <Notice tone="warning" icon={Pencil}>
-                  <span className="flex flex-wrap items-center justify-between gap-2">
-                    <span>
-                      <strong>{editing.harness_name}</strong> 을 수정하고 있습니다
-                      {editing.version ? ` (현재 version ${editing.version})` : ""}.
-                      저장하면 새 버전이 만들어지고 DEFAULT 엔드포인트가 그쪽으로 옮겨집니다.
-                    </span>
-                    <Button variant="outline" size="sm" onClick={resetForm}>
-                      <X className="size-3.5" />
-                      취소
-                    </Button>
-                  </span>
+                <Notice tone="info" icon={Pencil}>
+                  <strong>{editing.harness_name}</strong> 을 수정하고 있습니다
+                  {editing.version ? ` (현재 버전 ${editing.version})` : ""}. 저장하면 새 버전이
+                  만들어지고 DEFAULT 엔드포인트가 그쪽으로 옮겨집니다.
                 </Notice>
               )}
 
               {editing && unmatched.length > 0 && (
-                <Notice tone="error" icon={AlertTriangle}>
+                <Notice tone="error" icon={TriangleExclamationPoint}>
                   다음 구성요소는 카탈로그에서 찾을 수 없어 저장 시 제거됩니다:
                   <ul className="mt-1 list-disc pl-4 font-mono text-xxs">
                     {unmatched.map((item) => (
@@ -785,18 +1046,21 @@ export default function HarnessPage() {
                 </Notice>
               )}
 
+              <WizardSteps current={step} reached={reached} onSelect={goTo} />
+
+              {step === 0 && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Identity</CardTitle>
+                  <CardTitle>기본 정보</CardTitle>
                   <CardDescription>
                     {editing
-                      ? "이름은 바꿀 수 없고, 설명은 Registry 레코드에서 관리합니다."
-                      : "조합한 에이전트는 Registry의 Agents 탭에 등록됩니다."}
+                      ? "이름은 바꿀 수 없고, 설명은 레지스트리 레코드에서 관리합니다."
+                      : "조합한 에이전트는 레지스트리의 에이전트 탭에 등록됩니다."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="grid gap-2">
-                    <Label htmlFor="h-name">Name</Label>
+                    <Label htmlFor="h-name">이름</Label>
                     <Input
                       id="h-name"
                       value={name}
@@ -826,7 +1090,7 @@ export default function HarnessPage() {
 
                   {!editing && (
                     <div className="grid gap-2">
-                      <Label htmlFor="h-desc">Description</Label>
+                      <Label htmlFor="h-desc">설명</Label>
                       <Input
                         id="h-desc"
                         value={description}
@@ -836,13 +1100,31 @@ export default function HarnessPage() {
                   )}
 
                   <div className="grid gap-2">
-                    <Label htmlFor="h-model">Model</Label>
+                    <Label>모델 백엔드</Label>
+                    <ModelSourceToggle value={modelSource} onChange={setModelSource} />
+                  </div>
+
+                  {onEndpoint && catalogLoading ? (
+                    <LoadingState label="엔드포인트를 불러오는 중…" />
+                  ) : onEndpoint ? (
+                    <EndpointModelFields
+                      endpoints={llmEndpoints}
+                      endpointName={endpointName}
+                      onEndpointName={setEndpointName}
+                      modelId={endpointModelId}
+                      onModelId={setEndpointModelId}
+                      isAdmin={isAdmin}
+                      onEndpointsChanged={setLlmEndpoints}
+                    />
+                  ) : (
+                  <div className="grid gap-2">
+                    <Label htmlFor="h-model">모델</Label>
                     <Select value={modelId} onValueChange={setModelId}>
                       <SelectTrigger id="h-model">
-                        <SelectValue placeholder="Select model" />
+                        <SelectValue placeholder="모델 선택" />
                       </SelectTrigger>
                       <SelectContent>
-                        {modelGroups(catalog.default_model_id).map((group) => (
+                        {modelGroups(catalog?.default_model_id).map((group) => (
                           <SelectGroup key={group.provider}>
                             <SelectLabel>{group.provider}</SelectLabel>
                             {group.models.map((model) => (
@@ -858,25 +1140,36 @@ export default function HarnessPage() {
                       {modelId}
                     </p>
                   </div>
+                  )}
 
                   <div className="grid gap-2">
-                    <Label htmlFor="h-prompt">System prompt</Label>
+                    <Label htmlFor="h-prompt">시스템 프롬프트</Label>
                     <Textarea
                       id="h-prompt"
                       rows={4}
                       value={systemPrompt}
                       onChange={(e) => setSystemPrompt(e.target.value)}
-                      placeholder="You are a helpful assistant."
+                      placeholder="당신은 도움이 되는 어시스턴트입니다."
                     />
                   </div>
                 </CardContent>
               </Card>
+              )}
 
+              {(step === 1 || step === 3) && !catalog && catalogLoading && (
+                <Card>
+                  <CardContent className="py-10">
+                    <LoadingState label="카탈로그를 불러오는 중…" />
+                  </CardContent>
+                </Card>
+              )}
+
+              {step === 1 && catalog && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Tools & skills</CardTitle>
+                  <CardTitle>도구·스킬</CardTitle>
                   <CardDescription>
-                    Registry에 등록된 MCP 서버와 스킬을 조합합니다. shell과
+                    레지스트리에 등록된 MCP 서버와 스킬을 조합합니다. shell과
                     file_operations는 기본 제공됩니다.
                   </CardDescription>
                 </CardHeader>
@@ -884,7 +1177,7 @@ export default function HarnessPage() {
                   {registryEnabled && (
                     <Section
                       icon={Wrench}
-                      title={`MCP servers (${composableCount(catalog.mcp_servers)} available)`}
+                      title={`MCP 서버 (선택 가능 ${composableCount(catalog.mcp_servers)})`}
                       hint="엔드포인트가 등록된 레코드만 선택할 수 있습니다."
                       selectedCount={mcpIds.length}
                     >
@@ -910,8 +1203,8 @@ export default function HarnessPage() {
                   {registryEnabled && (
                     <Section
                       icon={Sparkles}
-                      title={`Registry skills (${composableCount(catalog.skills)} available)`}
-                      hint="선택한 SKILL.md는 harness가 읽을 수 있도록 S3에 게시됩니다."
+                      title={`레지스트리 스킬 (선택 가능 ${composableCount(catalog.skills)})`}
+                      hint="선택한 SKILL.md는 하네스가 읽을 수 있도록 S3에 게시됩니다."
                       selectedCount={skillIds.length}
                     >
                       {catalog.skills.length === 0 ? (
@@ -941,11 +1234,11 @@ export default function HarnessPage() {
                   {(!registryEnabled || skillBucketUris.length > 0) && (
                     <Section
                       icon={Sparkles}
-                      title={`Skills (${catalog.bucket_skills.length} available)`}
+                      title={`스킬 버킷 (${catalog.bucket_skills.length}개)`}
                       hint={
                         registryEnabled
-                          ? "이 harness 에 직접 붙어 있는 업로드 번들입니다."
-                          : "스킬 버킷에 업로드된 번들을 harness 에 붙입니다."
+                          ? "이 하네스에 직접 붙은 업로드 번들입니다."
+                          : "스킬 버킷의 업로드 번들을 하네스에 붙입니다."
                       }
                       selectedCount={skillBucketUris.length}
                     >
@@ -971,19 +1264,19 @@ export default function HarnessPage() {
 
                   <Section
                     icon={BookOpen}
-                    title={`Knowledge bases (${knowledgeBases.length} available)`}
-                    hint="선택한 Knowledge Base는 Retrieve MCP 도구로 붙습니다. READY 상태만 표시됩니다."
+                    title={`지식 베이스 (선택 가능 ${knowledgeBases.length})`}
+                    hint="선택한 지식 베이스는 Retrieve MCP 도구로 붙습니다. 준비된 것만 나옵니다."
                     selectedCount={gatewayArns.length}
                   >
                     {knowledgeBases.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
-                        사용할 수 있는 Knowledge Base가 없습니다.{" "}
+                        사용할 수 있는 지식 베이스가 없습니다.{" "}
                         <button
                           type="button"
                           className="font-medium text-primary underline underline-offset-2"
                           onClick={() => router.push("/knowledge")}
                         >
-                          Knowledge 페이지에서 만들기
+                          지식 베이스 페이지에서 만들기
                         </button>
                       </p>
                     ) : (
@@ -1007,8 +1300,8 @@ export default function HarnessPage() {
                   {gatewayArns.some((arn) => !knowledgeBases.some((kb) => kb.gateway_arn === arn)) && (
                     <Section
                       icon={Wrench}
-                      title="Attached gateways"
-                      hint="Knowledge Base 가 아닌 AgentCore 게이트웨이. 저장 시 그대로 유지됩니다."
+                      title="연결된 게이트웨이"
+                      hint="지식 베이스가 아닌 AgentCore 게이트웨이입니다. 저장 시 그대로 유지됩니다."
                     >
                       <SelectRowGroup>
                         {gatewayArns
@@ -1040,7 +1333,7 @@ export default function HarnessPage() {
 
                   <Section
                     icon={Terminal}
-                    title="Built-in tools"
+                    title="내장 툴"
                     selectedCount={builtins.length}
                   >
                     <SelectList
@@ -1055,19 +1348,21 @@ export default function HarnessPage() {
                   </Section>
                 </CardContent>
               </Card>
+              )}
 
+              {step === 2 && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Advanced</CardTitle>
+                  <CardTitle>고급 설정</CardTitle>
                   <CardDescription>
                     비워 두면 서버 기본값을 씁니다. 모든 값은 나중에 수정할 수 있습니다
                     {editing ? "" : " (메모리 보존 기간만 생성 시에 정해집니다)"}.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-4 sm:grid-cols-3">
                     <div className="grid gap-2">
-                      <Label htmlFor="h-max-tokens">Max output tokens</Label>
+                      <Label htmlFor="h-max-tokens">최대 출력 토큰</Label>
                       <Input
                         id="h-max-tokens"
                         type="number"
@@ -1082,7 +1377,7 @@ export default function HarnessPage() {
                       </p>
                     </div>
                     <div className="grid gap-2">
-                      <Label htmlFor="h-max-iter">Max iterations</Label>
+                      <Label htmlFor="h-max-iter">최대 반복 횟수</Label>
                       <Input
                         id="h-max-iter"
                         type="number"
@@ -1097,7 +1392,7 @@ export default function HarnessPage() {
                       </p>
                     </div>
                     <div className="grid gap-2">
-                      <Label htmlFor="h-timeout">Timeout (s)</Label>
+                      <Label htmlFor="h-timeout">제한 시간 (초)</Label>
                       <Input
                         id="h-timeout"
                         type="number"
@@ -1118,12 +1413,12 @@ export default function HarnessPage() {
                       <Label htmlFor="h-team">팀</Label>
                       <select
                         id="h-team"
-                        className="h-9 rounded-md border bg-background pl-2 pr-8 text-sm"
+                        className="h-9 rounded-md border border-input bg-card py-0 pl-3 pr-8 text-sm shadow-xs"
                         value={team}
                         onChange={(e) => setTeam(e.target.value)}
                         disabled={!!editing}
                       >
-                        {(isAdmin || myTeams.length === 0) && <option value="">shared (기본 역할)</option>}
+                        {(isAdmin || myTeams.length === 0) && <option value="">공용 (기본 역할)</option>}
                         {/* A member of several teams must pick one; without this the
                             browser shows the first team while the form sends "". */}
                         {!isAdmin && myTeams.length > 1 && (
@@ -1134,13 +1429,13 @@ export default function HarnessPage() {
                         ))}
                       </select>
                       <p className="text-xxs leading-normal text-muted-foreground">
-                        이 팀의 실행 역할로 동작합니다. 팀 설정에 허용 툴 목록이 있으면 그 목록이 적용되고(관리자만 덮어쓸 수 있음), 없으면 Allowed tools 를 씁니다. 여러 팀에 속해 있으면 하나를 골라야 합니다.
+                        이 팀의 실행 역할로 동작합니다. 팀 허용 툴 목록이 있으면 그 목록이 우선합니다(관리자만 덮어쓸 수 있음).
                       </p>
                     </div>
                   )}
 
                   <div className="grid gap-2">
-                    <Label htmlFor="h-allowed">Allowed tools</Label>
+                    <Label htmlFor="h-allowed">허용 툴</Label>
                     <Input
                       id="h-allowed"
                       value={allowedTools}
@@ -1152,9 +1447,27 @@ export default function HarnessPage() {
                     </p>
                   </div>
 
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  {catalog?.tool_confirmation && (
                     <div className="grid gap-2">
-                      <Label htmlFor="h-trunc">Context truncation</Label>
+                      <Label htmlFor="h-confirm">실행 전 확인 툴</Label>
+                      <Input
+                        id="h-confirm"
+                        value={confirmTools}
+                        onChange={(e) => setConfirmTools(e.target.value)}
+                        placeholder="예: @builtin, *___send_mail"
+                        disabled={!confirmKnown}
+                      />
+                      <p className="text-xxs leading-normal text-muted-foreground">
+                        {confirmKnown
+                          ? "이 툴은 대화 중인 사용자가 허용해야 실행되며, 답을 기다리는 시간도 제한 시간에 포함됩니다."
+                          : "지금 설정을 읽지 못했습니다. 저장해도 기존 설정은 그대로 유지됩니다."}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="grid gap-2">
+                      <Label htmlFor="h-trunc">컨텍스트 잘라내기</Label>
                       <Select
                         value={truncationStrategy}
                         onValueChange={(v) =>
@@ -1178,7 +1491,7 @@ export default function HarnessPage() {
                     </div>
                     {truncationStrategy === "sliding_window" && (
                       <div className="grid gap-2">
-                        <Label htmlFor="h-trunc-count">Window (messages)</Label>
+                        <Label htmlFor="h-trunc-count">윈도우 (메시지 수)</Label>
                         <Input
                           id="h-trunc-count"
                           type="number"
@@ -1193,7 +1506,7 @@ export default function HarnessPage() {
                   </div>
 
                   <div className="grid gap-2 sm:max-w-xs">
-                    <Label htmlFor="h-mem-expiry">Memory retention (days)</Label>
+                    <Label htmlFor="h-mem-expiry">메모리 보존 기간 (일)</Label>
                     <Input
                       id="h-mem-expiry"
                       type="number"
@@ -1207,183 +1520,116 @@ export default function HarnessPage() {
                     <p className="text-xxs leading-normal text-muted-foreground">
                       {editing
                         ? "생성 시에 정해진 값입니다. 바꾸면 대화 메모리가 재생성될 수 있어 수정에서는 보내지 않습니다."
-                        : "AgentCore Memory가 대화 이벤트를 보관하는 기간. AWS 기본은 30일이라 365로 고정해 둡니다."}
+                        : "AgentCore Memory가 대화 이벤트를 보관하는 기간입니다. AWS 기본은 30일이라 365로 고정해 둡니다."}
                     </p>
                   </div>
                 </CardContent>
               </Card>
+              )}
 
-              <div className="flex gap-2">
+              {step === 3 && catalog && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>검토</CardTitle>
+                    <CardDescription>
+                      {editing
+                        ? "저장하면 새 버전이 배포되고, 이 에이전트의 대화는 다음 턴부터 새 정의를 씁니다."
+                        : "만들면 레지스트리에 등록되고 바로 대화에 연결됩니다."}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <dl className="divide-y divide-border border-y border-border">
+                      <ReviewRow label="이름">
+                        <span className="font-semibold">{name.trim() || "—"}</span>
+                        {description.trim() && (
+                          <span className="mt-0.5 block text-xs text-muted-foreground">{description.trim()}</span>
+                        )}
+                      </ReviewRow>
+                      <ReviewRow label="모델">
+                        {onEndpoint ? (
+                          <>
+                            <span className="font-mono">{effectiveModelId || "—"}</span>
+                            <span className="mt-0.5 block text-xs text-muted-foreground">
+                              {endpointName}
+                              {selectedEndpoint ? ` · ${PROVIDER_LABELS[selectedEndpoint.provider]} · ${selectedEndpoint.api_base}` : ""}
+                            </span>
+                          </>
+                        ) : (
+                          BEDROCK_MODELS.find((m) => m.id === modelId)?.label ?? (modelId || "—")
+                        )}
+                      </ReviewRow>
+                      <ReviewRow label="시스템 프롬프트">
+                        {systemPrompt.trim() ? (
+                          <span className="line-clamp-3 whitespace-pre-wrap">{systemPrompt.trim()}</span>
+                        ) : (
+                          <span className="text-muted-foreground">기본값</span>
+                        )}
+                      </ReviewRow>
+                      {registryEnabled && (
+                        <ReviewRow label="MCP 서버">
+                          {reviewList(catalog.mcp_servers.filter((r) => mcpIds.includes(r.record_id)).map((r) => r.name))}
+                        </ReviewRow>
+                      )}
+                      <ReviewRow label="스킬">
+                        {reviewList([
+                          ...catalog.skills.filter((r) => skillIds.includes(r.record_id)).map((r) => r.name),
+                          ...catalog.bucket_skills.filter((b) => skillBucketUris.includes(b.uri)).map((b) => b.name),
+                        ])}
+                      </ReviewRow>
+                      <ReviewRow label="지식 베이스">
+                        {reviewList(knowledgeBases.filter((kb) => gatewayArns.includes(kb.gateway_arn)).map((kb) => kb.name))}
+                      </ReviewRow>
+                      <ReviewRow label="내장 툴">
+                        {reviewList(builtins.map((t) => BUILTIN_LABELS[t]?.label || t))}
+                      </ReviewRow>
+                      <ReviewRow label="고급 설정">
+                        {[
+                          maxTokens && `최대 출력 ${maxTokens}`,
+                          maxIterations && `반복 ${maxIterations}회`,
+                          timeoutSeconds && `제한 ${timeoutSeconds}초`,
+                          allowedTools.trim() && `허용 툴 ${splitList(allowedTools).length}개`,
+                          confirmTools.trim() && `실행 전 확인 ${splitList(confirmTools).length}개`,
+                          team && `팀 ${team}`,
+                          memoryExpiryDays && `메모리 ${memoryExpiryDays}일`,
+                        ].filter(Boolean).join(" · ") || <span className="text-muted-foreground">서버 기본값</span>}
+                      </ReviewRow>
+                    </dl>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Pinned to the bottom of the scroll area: the tools step is a
+                  long list, and the way forward should never scroll away.
+                  Offset by PageBody's py-6, which sticky insets respect. */}
+              <div className="sticky -bottom-6 z-10 -mx-1 -mb-6 flex items-center gap-2 border-t border-border bg-background/95 px-1 pb-6 pt-3 backdrop-blur">
                 {editing && (
-                  <Button
-                    size="lg"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={resetForm}
-                  >
+                  <Button variant="ghost" disabled={saving} onClick={closeEdit}>
                     취소
                   </Button>
                 )}
-                <Button
-                  size="lg"
-                  className="flex-1"
-                  disabled={saving || !nameValid}
-                  onClick={submit}
-                >
-                  {saving && <Loader2 className="size-4 animate-spin" />}
-                  {saving
-                    ? savingPhase ?? (editing ? "Harness를 수정하는 중…" : "Harness를 생성하는 중…")
-                    : editing
-                      ? "Save changes"
-                      : "Create agent"}
-                </Button>
+                <div className="flex-1" />
+                {step > 0 && (
+                  <Button variant="outline" disabled={saving} onClick={() => goTo(step - 1)}>
+                    이전
+                  </Button>
+                )}
+                {step < WIZARD_STEPS.length - 1 ? (
+                  <Button disabled={step === 0 && !stepOneValid} onClick={() => goTo(step + 1)}>
+                    다음
+                  </Button>
+                ) : (
+                  <Button disabled={saving || !stepOneValid || !catalog} onClick={submit}>
+                    {saving && <LoaderCircle className="size-4 animate-spin" />}
+                    {saving
+                      ? savingPhase ?? (editing ? "하네스를 수정하는 중…" : "하네스를 생성하는 중…")
+                      : editing
+                        ? "변경 사항 저장"
+                        : "에이전트 만들기"}
+                  </Button>
+                )}
               </div>
             </div>
-
-            <div>
-              {/* Sticks while the long composer form scrolls past it. */}
-              <Card className="lg:sticky lg:top-0">
-                <CardHeader className="flex-row items-center justify-between gap-2">
-                  <CardTitle>Existing harnesses</CardTitle>
-                  <Badge shape="count" variant="secondary">
-                    {harnesses.length}
-                  </Badge>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  {harnesses.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      아직 생성된 harness가 없습니다.
-                    </p>
-                  ) : (
-                    harnesses.map((harness) => {
-                      const target = registryByArn[harness.harness_arn];
-                      // Absent target means the registry couldn't be read at all;
-                      // don't claim it is missing in that case.
-                      const missing = target ? !target.registered : false;
-                      const variant = statusVariant(harness.status);
-                      return (
-                        <div
-                          key={harness.harness_id}
-                          className="group rounded-md border border-border p-2.5 transition-colors hover:border-border-strong"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="min-w-0 flex-1 truncate text-xs font-semibold">
-                              {harness.harness_name}
-                            </span>
-                            <span className="-mr-1 -mt-0.5 flex shrink-0 items-center">
-                              {/* Editing is open to whoever may compose (same
-                                  gate as create); only READY harnesses can be
-                                  updated — AWS rejects a change mid-transition. */}
-                              {/* Edit is admin-only, matching PUT /api/harnesses: a harness has no owner,
-                                  so recomposing one changes an agent other people already use. */}
-                              {isAdmin && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`${harness.harness_name} 수정`}
-                                  disabled={
-                                    harness.status !== "READY" ||
-                                    saving ||
-                                    loadingEdit !== null
-                                  }
-                                  className={cn(
-                                    "text-muted-foreground transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100",
-                                    editing?.harness_id === harness.harness_id
-                                      ? "text-primary opacity-100"
-                                      : "opacity-0"
-                                  )}
-                                  onClick={() => startEdit(harness)}
-                                >
-                                  {loadingEdit === harness.harness_id ? (
-                                    <Loader2 className="size-3.5 animate-spin" />
-                                  ) : (
-                                    <Pencil className="size-3.5" />
-                                  )}
-                                </Button>
-                              )}
-                              {isAdmin && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon-sm"
-                                  aria-label={`${harness.harness_name} 삭제`}
-                                  className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100"
-                                  onClick={() => removeHarness(harness.harness_id)}
-                                >
-                                  <Trash2 className="size-3.5" />
-                                </Button>
-                              )}
-                            </span>
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {harness.status && (
-                              <Badge
-                                shape="chip"
-                                variant={variant}
-                                title={harness.status}
-                              >
-                                <StatusDot variant={variant} />
-                                {humanizeStatus(harness.status)}
-                              </Badge>
-                            )}
-                            {target?.registered && (
-                              <Badge shape="tag" variant="success">
-                                Registry
-                                {target.record_status
-                                  ? ` · ${humanizeStatus(target.record_status)}`
-                                  : ""}
-                              </Badge>
-                            )}
-                            {missing && (
-                              <Badge
-                                shape="tag"
-                                variant={target?.retired ? "secondary" : "warning"}
-                              >
-                                {target?.retired
-                                  ? "Registry deprecated"
-                                  : "Registry 미등록"}
-                              </Badge>
-                            )}
-                          </div>
-                          {harness.model_id && (
-                            <p className="mt-1.5 flex items-center gap-1 truncate font-mono text-xxs text-muted-foreground">
-                              <Cpu className="size-3 shrink-0" />
-                              {harness.model_id}
-                            </p>
-                          )}
-                          {/* Manual registration goes through the account-wide
-                              registry sync, which is admin-only. A non-admin
-                              rarely needs it: their own create registers itself
-                              server-side, and this button only covers the case
-                              where that background step failed. */}
-                          {missing && !target?.reason && isAdmin && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="mt-2 w-full"
-                              disabled={registering === harness.harness_arn}
-                              onClick={() => registerHarness(harness)}
-                            >
-                              {registering === harness.harness_arn && (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              )}
-                              {target?.retired
-                                ? "새 레코드로 재등록"
-                                : "Registry에 등록"}
-                            </Button>
-                          )}
-                          {harness.failure_reason && (
-                            <p className="mt-1.5 text-xs leading-normal text-destructive">
-                              {harness.failure_reason}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </CardContent>
-              </Card>
-            </div>
-          </div>
+          )
         )}
       </PageBody>
     </>

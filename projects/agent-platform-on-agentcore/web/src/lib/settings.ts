@@ -13,9 +13,9 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 export type MenuKey = "knowledge" | "registry" | "harness" | "apps";
 
 export const MENU_LABELS: Record<MenuKey, string> = {
-  knowledge: "Knowledge",
-  registry: "Registry",
-  harness: "Agent Harness",
+  knowledge: "지식 베이스",
+  registry: "레지스트리",
+  harness: "에이전트 하네스",
   apps: "앱",
 };
 

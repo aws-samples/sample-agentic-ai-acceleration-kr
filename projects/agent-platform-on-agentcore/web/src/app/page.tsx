@@ -31,13 +31,35 @@ import { artifactParam, parseArtifactParam } from "@/lib/artifacts";
  * Chat plus the artifact panel. Lives inside ChatProvider because the panel
  * reads the artifacts the stream produced.
  */
+/**
+ * The first screen of a new conversation: who you are about to talk to and
+ * what it does, centred where the transcript will grow. An empty canvas gave no
+ * hint that the agent in the composer's picker was already listening.
+ */
+function ChatWelcome({ name, description }: { name: string; description?: string }) {
+  return (
+    <div className="flex min-h-[calc(100vh-14rem)] flex-col items-center justify-center px-6 text-center">
+      <span className="mb-4 flex size-12 items-center justify-center rounded-xl border border-border bg-card text-primary shadow-sm">
+        <Bot className="size-6" />
+      </span>
+      <h2 className="text-xl font-semibold tracking-tight">무엇을 도와드릴까요?</h2>
+      <p className="mt-2 max-w-md text-sm text-muted-foreground">
+        <span className="font-medium text-foreground">{name}</span>
+        {description ? ` · ${description}` : "와 대화를 시작합니다."}
+      </p>
+    </div>
+  );
+}
+
 function ChatWithArtifacts({
   readOnly,
   banner,
+  emptyState,
 }: {
   /** The thread can be read but not continued — see useThreadAgent. */
   readOnly?: boolean;
   banner?: React.ReactNode;
+  emptyState?: React.ReactNode;
 }) {
   const { artifacts } = useChatContext();
   const [artifactParamValue, setArtifactParam] = useQueryState("artifact");
@@ -92,7 +114,7 @@ function ChatWithArtifacts({
 
   return (
     <>
-      <ResizablePanel id="chat" className="relative flex flex-col" order={2}>
+      <ResizablePanel id="chat" className="relative flex flex-col">
         <ChatInterface
           controls={<></>}
           skeleton={
@@ -104,6 +126,7 @@ function ChatWithArtifacts({
           onOpenArtifact={openArtifact}
           readOnly={readOnly}
           banner={banner}
+          emptyState={emptyState}
         />
       </ResizablePanel>
 
@@ -112,9 +135,8 @@ function ChatWithArtifacts({
           <ResizableHandle />
           <ResizablePanel
             id="artifact"
-            order={3}
-            defaultSize={40}
-            minSize={25}
+            defaultSize="40%"
+            minSize="25%"
             className="flex flex-col"
           >
             <ArtifactPanel
@@ -182,11 +204,12 @@ function HomePageContent() {
   const newChat = (
     <Button
       size="sm"
+      variant={threadId ? "default" : "outline"}
       onClick={() => void setThreadId(null)}
       disabled={!threadId}
     >
       <SquarePen className="size-3.5" />
-      New chat
+      새 대화
     </Button>
   );
 
@@ -265,7 +288,7 @@ function HomePageContent() {
 
       <div className="flex-1 overflow-hidden">
         <ResizablePanelGroup
-          direction="horizontal"
+          orientation="horizontal"
           autoSaveId="standalone-chat"
         >
           <ChatProvider
@@ -287,6 +310,14 @@ function HomePageContent() {
             <ChatWithArtifacts
               readOnly={!!problem}
               banner={readOnlyBanner}
+              emptyState={
+                !threadId && effectiveAgent ? (
+                  <ChatWelcome
+                    name={effectiveAgent.name}
+                    description={effectiveAgent.description}
+                  />
+                ) : undefined
+              }
             />
           </ChatProvider>
         </ResizablePanelGroup>

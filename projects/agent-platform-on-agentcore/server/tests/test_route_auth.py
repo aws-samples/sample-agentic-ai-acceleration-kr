@@ -67,6 +67,8 @@ ROUTES = [
     Route("POST", "/threads/t1/stream", False, body={}),
     Route("GET", "/threads/t1/runs/stream", False),
     Route("POST", "/threads/t1/runs/cancel", False),
+    # Answering a tool confirmation card: the owner's own chat, like streaming.
+    Route("POST", "/threads/t1/tool-approvals/call1", False, body={"decision": "deny"}),
     Route("DELETE", "/threads/t1", False),
     Route("POST", "/threads/t1/attachments", False, body={}),
     Route("GET", "/threads/t1/attachments/att1", False),
@@ -90,15 +92,7 @@ ROUTES = [
     Route("POST", "/api/artifacts/a1/versions/1/share", False),
     Route("GET", "/api/artifacts/a1/versions/1/download", False),
     Route("GET", "/api/artifacts/a1/versions/1/preview", False),
-    # mcp — admin throughout. /tools and /tools/call run caller-supplied
-    # commands through _create_stdio_client.
-    Route("GET", "/api/mcp/servers", True),
-    Route("POST", "/api/mcp/tools", True, body={"mcp_servers": {}}),
-    Route("POST", "/api/mcp/tools/call", True,
-          body={"server_name": "s", "server_config": {}, "tool_name": "t",
-                "arguments": {}}),
-    Route("POST", "/api/mcp/cognito/login", True, body={"client_id": "x"}),
-    # /records/* take no server_config — the endpoint is resolved from the
+    # mcp — /records/* take no server_config — the endpoint is resolved from the
     # registry, so they could be open like /api/mcp-apps/*. Admin because a raw
     # tool call with hand-written arguments is an operator's action, and this
     # router is admin as a whole so no route here can be forgotten later.
@@ -166,6 +160,7 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/apps", False),
     Route("POST", "/api/apps/validate", False),
     Route("GET", "/api/apps/{app_id}", False),
+    Route("GET", "/api/apps/{app_id}/thumbnail/{n}", False),
     Route("DELETE", "/api/apps/{app_id}", False),
     Route("POST", "/api/apps/{app_id}/versions", False),
     Route("POST", "/api/apps/{app_id}/publish", False),
@@ -184,6 +179,8 @@ GATED_ELSEWHERE = [
     Route("GET", "/api/settings/teams", False),
     # Organization page (test_org_team_routes.py, test_org_user_routes.py,
     # test_org_misc_routes.py): every route is admin-only.
+    Route("GET", "/api/org/budget", True),
+    Route("PUT", "/api/org/budget", True, body={}),
     Route("GET", "/api/org/teams", True),
     Route("POST", "/api/org/teams", True),
     Route("GET", "/api/org/teams/{name}", True),
@@ -243,6 +240,11 @@ GATED_ELSEWHERE = [
     # agent other people already use.
     Route("PUT", "/api/harnesses/h1", True, body={}),
     Route("DELETE", "/api/harnesses/h1", True),
+    # LLM endpoints: anyone composing a harness reads the list; the endpoint
+    # decides where a stored key is sent, so adding and removing are admin.
+    Route("GET", "/api/harnesses/llm-endpoints", False),
+    Route("POST", "/api/harnesses/llm-endpoints", True, body={}),
+    Route("DELETE", "/api/harnesses/llm-endpoints/e1", True),
     Route("GET", "/api/knowledge", False),
     Route("POST", "/api/knowledge", False),
     Route("GET", "/api/knowledge/source-buckets", False),
@@ -375,9 +377,7 @@ class StubArtifactService:
 def app(monkeypatch):
     """The real routers, with everything below them stubbed out.
 
-    No AWS, no subprocess, no model call: `create_mcp_client_from_config`
-    returning None makes the MCP routes answer with their "failed to create
-    client" body without ever reaching _create_stdio_client.
+    No AWS, no subprocess, no model call.
     """
     threads = StubThreadService()
     monkeypatch.setattr(thread_routes, "thread_service", threads)
@@ -387,10 +387,6 @@ def app(monkeypatch):
     )
     monkeypatch.setattr(artifact_routes, "thread_service", threads)
     monkeypatch.setattr(artifact_routes, "artifact_service", StubArtifactService())
-    monkeypatch.setattr(
-        mcp_routes.MCPService, "create_mcp_client_from_config",
-        staticmethod(lambda name, config: None),
-    )
     # Stub the relay to avoid real network calls
     stub_relay = type('StubRelay', (), {
         'read_ui_resource': lambda self, r, u: None,

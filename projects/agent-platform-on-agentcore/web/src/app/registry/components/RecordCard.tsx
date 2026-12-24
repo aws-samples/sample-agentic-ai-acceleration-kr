@@ -60,10 +60,10 @@ export function RecordCard({
       style={{ "--i": index } as React.CSSProperties}
       className={cn(
         "group animate-rise flex flex-col overflow-hidden",
-        "transition-[border-color,background-color] duration-150 ease-snap",
+        "transition-[border-color,background-color,box-shadow] duration-150 ease-snap",
         isSelected
-          ? "border-primary/60 bg-primary-tint/50"
-          : "hover:border-border-strong hover:bg-muted/40"
+          ? "border-primary bg-primary-tint/50"
+          : "hover:border-border-strong hover:shadow-md"
       )}
     >
       {/* The whole upper block is the hit target for the detail panel, so the
@@ -71,11 +71,11 @@ export function RecordCard({
       <button
         type="button"
         onClick={() => onOpenDetail(record.record_id)}
-        className="flex flex-1 flex-col gap-1 p-4 text-left outline-none focus-visible:bg-accent/60"
+        className="flex flex-1 flex-col gap-1.5 px-5 pb-3 pt-5 text-left outline-none focus-visible:bg-accent/60"
       >
         <div className="flex items-start gap-2">
           <TypeMarker type={record.descriptor_type} className="mt-px" />
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight">
+          <span className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
             {record.name}
           </span>
           {isSelected && (
@@ -92,8 +92,22 @@ export function RecordCard({
         )}
       </button>
 
-      <div className="flex flex-col gap-2.5 px-4 pb-4">
-        <div className="flex flex-wrap items-center gap-1">
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-5 pb-4">
+          {chips.map(([key, value]) => (
+            <Badge key={key} shape="tag" variant="outline">
+              {key}: {value}
+            </Badge>
+          ))}
+        </div>
+      )}
+
+      {/* Footer strip: what the thing is on the left, what you can do with it
+          on the right. A full-width button on every agent card turned the grid
+          into a wall of identical buttons; a compact one in a fixed corner is
+          as easy to hit and lets the names carry the page. */}
+      <div className="flex min-h-12 items-center gap-1.5 border-t border-border/70 px-5 py-2.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           {record.descriptor_type && (
             <Badge shape="code" variant="outline">
               {record.descriptor_type}
@@ -101,39 +115,30 @@ export function RecordCard({
           )}
           {record.harness_arn && (
             <Badge shape="tag" variant="default">
-              Harness
+              하네스
             </Badge>
           )}
           {record.auto_detected && (
             <Badge shape="tag" variant="secondary">
-              Auto-detected
+              자동 감지
             </Badge>
           )}
           <StatusBadge status={record.status} />
-          {record.version && (
-            <Badge shape="count" variant="secondary" className="ml-auto">
-              v{record.version}
-            </Badge>
-          )}
         </div>
-        {chips.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1">
-            {chips.map(([key, value]) => (
-              <Badge key={key} shape="tag" variant="outline">
-                {key}: {value}
-              </Badge>
-            ))}
-          </div>
+        {record.version && (
+          <Badge shape="count" variant="secondary">
+            v{record.version}
+          </Badge>
         )}
         {chattable && (
           <Button
             size="sm"
-            variant={isSelected ? "outline" : "brand"}
-            className="w-full"
+            variant={isSelected ? "default" : "outline"}
+            className="h-7 px-2.5 text-xs"
             onClick={() => onChat(record)}
           >
             <MessagesSquare className="size-3.5" />
-            {isSelected ? "채팅 열기" : "이 에이전트와 채팅"}
+            {isSelected ? "채팅 열기" : "채팅"}
           </Button>
         )}
       </div>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { formatUsd } from "../teamBudget.mjs";
 import { formatMicros, shortDate } from "@/app/insights/insightsFormat.mjs";
 import { ThresholdColumns } from "@/app/insights/components/charts";
 import { fetchUserInsights, type UserInsights } from "@/lib/insights";
@@ -39,7 +40,7 @@ export function UserUsage({ sub }: { sub: string }) {
 
   const failRate = Math.round((row.failed_turns / row.turns) * 100);
   const stats: Array<[string, string, string?]> = [
-    ["모델 비용", formatMicros(row.model_cost_micros, { unpriced: row.unpriced_turns }), row.unpriced_turns > 0 ? `가격 미등록 ${row.unpriced_turns}턴 제외` : undefined],
+    ["모델 비용", (row.model_cost_micros ?? 0) > 0 ? formatUsd(row.model_cost_micros) : formatMicros(row.model_cost_micros, { unpriced: row.unpriced_turns }), row.unpriced_turns > 0 ? `가격 미등록 ${row.unpriced_turns}턴 제외` : undefined],
     ["턴", row.turns.toLocaleString("ko-KR"), `실패 ${failRate}%`],
     ["대화", (row.threads_started ?? 0).toLocaleString("ko-KR")],
     ["활동일", `${row.active_days ?? 0}일`],

@@ -323,7 +323,7 @@ function KpiCards({
   return (
     <div className="grid max-h-64 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3">
       {data.map((row, i) => (
-        <div key={i} className="rounded-md border border-border bg-background p-2.5">
+        <div key={i} className="rounded-md border border-border bg-muted/40 p-2.5">
           <div className="text-lg font-semibold tabular-nums text-foreground">
             {compactNumber(row[y])}
           </div>

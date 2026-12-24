@@ -78,7 +78,7 @@ export const MermaidDiagram = React.memo<{
     return (
       <div className="my-4">
         <div
-          className="flex justify-center overflow-x-auto rounded-lg border border-border bg-background p-4 [&_svg]:h-auto [&_svg]:max-w-full"
+          className="flex justify-center overflow-x-auto rounded-lg border border-border bg-muted/40 p-4 [&_svg]:h-auto [&_svg]:max-w-full"
           // Mermaid sanitizes its output with DOMPurify before returning it.
           dangerouslySetInnerHTML={{ __html: svg }}
         />

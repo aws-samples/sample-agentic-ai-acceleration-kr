@@ -189,9 +189,9 @@ function TeamUsage({ data }: { data: TeamInsights }) {
           title="일일 경고 대비"
           hint="팀마다 하루 비용을 막대로, 일일 경고를 점선으로 그립니다. 경고에 닿은 날은 붉게 표시됩니다."
         >
-          <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-3">
             {data.teams.map((t) => {
-              const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd);
+              const budget = budgetTone(t.today_cost_micros, t.daily_cost_alert_usd, t.daily_cost_limit_usd);
               const word = budgetLabel(budget.tone);
               return (
                 <div key={t.team} className="rounded-md border border-border p-3">
@@ -206,11 +206,11 @@ function TeamUsage({ data }: { data: TeamInsights }) {
                     {word && <ToneBadge label={word} tone={budget.tone} />}
                   </div>
                   <div className="mt-0.5 text-xxs text-muted-foreground tabular-nums">
-                    오늘 {formatBudgetCell(t.today_cost_micros, t.daily_cost_alert_usd)}
+                    오늘 {formatBudgetCell(t.today_cost_micros, t.daily_cost_alert_usd, t.daily_cost_limit_usd)}
                     {t.days_over_alert !== null && t.days_over_alert > 0 && ` · 초과 ${t.days_over_alert}일`}
-                    {t.daily_cost_alert_usd === null && " · 경고 없음"}
+                    {t.daily_cost_alert_usd === null && t.daily_cost_limit_usd === null && " · 경고 없음"}
                   </div>
-                  {t.max_day_cost_micros > 0 || t.daily_cost_alert_usd !== null ? (
+                  {t.max_day_cost_micros > 0 || t.daily_cost_alert_usd !== null || t.daily_cost_limit_usd !== null ? (
                     <ThresholdColumns
                       data={alertSeries(t, partialDay)}
                       threshold={t.daily_cost_alert_usd}

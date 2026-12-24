@@ -1,7 +1,7 @@
 """MCP Apps 릴레이 요청/응답 모델.
 
-여기에 `server_config`가 없는 것이 의도다. 기존 /api/mcp/* 는 브라우저가 보낸 설정으로
-stdio 명령을 실행하기 때문에 require_admin이다. 앱 발신 호출은 일반 사용자가
+여기에 `server_config`가 없는 것이 의도다. 브라우저가 보낸 설정으로 접속하면 임의
+명령 실행·SSRF가 열린다(그래서 MCP 인스펙터를 삭제했다). 앱 발신 호출은 일반 사용자가
 발생시키므로, 엔드포인트는 레지스트리 record_id로만 지정한다.
 """
 from typing import Any, Dict, Optional

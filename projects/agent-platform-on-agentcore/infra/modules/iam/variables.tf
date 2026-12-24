@@ -153,3 +153,14 @@ variable "app_hosting_signing_secret_arn" {
   type        = string
   default     = ""
 }
+
+variable "grounding_guardrail_arn" {
+  description = "The grounding-check guardrail the server calls with ApplyGuardrail after a knowledge-base turn. Empty skips the statement."
+  type        = string
+  default     = ""
+}
+
+variable "tool_approvals_table_arn" {
+  description = "Tool confirmation table ARN (modules/tool_approval): the server writes a harness's confirm patterns and the caller's decisions there."
+  type        = string
+}

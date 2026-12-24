@@ -6,5 +6,5 @@
 #
 #   installer/.venv/bin/pip install -r installer/requirements-dev.txt
 #   installer/.venv/bin/python -m pytest installer/tests/
-pytest>=9.1.1
-pytest-asyncio>=1.0
+pytest>=9.2.0
+pytest-asyncio>=1.5.0

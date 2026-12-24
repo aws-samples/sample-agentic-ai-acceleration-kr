@@ -1,4 +1,4 @@
-"""Bedrock Anthropic token tariff, versioned in the repository.
+"""Bedrock token tariff for the Anthropic and OpenAI models, versioned in the repository.
 
 **Why a table and not an API.** The Price List API publishes no rates for
 Sonnet 5, Opus 5.x or Opus 4.8, and for Haiku 4.5 only the regional (`standard`)
@@ -34,7 +34,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, TypedDict
 
-RATE_CARD_VERSION = "2026-10-18.1"
+RATE_CARD_VERSION = "2026-12-13.2"
 
 TIERS = ("input", "output", "cache_read", "cache_write")
 # A second card for the calls whose prompt crossed the family's long-context
@@ -113,6 +113,46 @@ MODEL_RATES: Dict[str, Dict[str, Dict[str, Decimal]]] = {
             "cache_read": _D("0.20"), "cache_write": _D("5.00"),
         },
     },
+    # Fable 5.2, added 2026-12-13 before any stack here ran it, at the list
+    # price Anthropic publishes. (Fable 5 and 5.1 are left out: superseded and
+    # never run here, so no turn needs them.) Every family above was billed on Bedrock
+    # global-standard at exactly its list price, so these are expected to hold;
+    # the bill corrects any that does not, as it would a learned rate.
+    "claude-fable-5-2": {
+        "global": {
+            "input": _D("8.00"), "output": _D("40.00"),
+            "cache_read": _D("0.20"), "cache_write": _D("10.00"),
+        },
+    },
+    # OpenAI on Bedrock, read 2026-12-13 from the Price List
+    # (`AmazonBedrockFoundationModels`, us-east-1, `…_global_standard-Units`);
+    # each regional `standard` row there is exactly x1.1, so none is listed.
+    # Cache write is the published 30-minute write. Only the newest of each
+    # line (Astra, Sol, Terra, Luna) is listed, plus 5.6, which the console
+    # offers; older GPT-6.x the stack never ran are left out. The Price List also has
+    # `long_ctx` rows, but not the prompt size they start at, so no long card
+    # is registered: a call over it is priced at these plain rates.
+    "gpt-5.6-sol": {"global": {
+        "input": _D("5.00"), "output": _D("30.00"), "cache_read": _D("0.50"), "cache_write": _D("6.25"),
+    }},
+    "gpt-5.6-terra": {"global": {
+        "input": _D("2.00"), "output": _D("12.00"), "cache_read": _D("0.20"), "cache_write": _D("2.50"),
+    }},
+    "gpt-5.6-luna": {"global": {
+        "input": _D("0.20"), "output": _D("1.20"), "cache_read": _D("0.02"), "cache_write": _D("0.25"),
+    }},
+    "gpt-6-luna": {"global": {
+        "input": _D("0.10"), "output": _D("0.50"), "cache_read": _D("0.01"), "cache_write": _D("0.125"),
+    }},
+    "gpt-6.1-terra": {"global": {
+        "input": _D("1.00"), "output": _D("5.00"), "cache_read": _D("0.05"), "cache_write": _D("1.25"),
+    }},
+    "gpt-6.2-sol": {"global": {
+        "input": _D("2.00"), "output": _D("10.00"), "cache_read": _D("0.10"), "cache_write": _D("2.50"),
+    }},
+    "gpt-6.2-astra": {"global": {
+        "input": _D("8.00"), "output": _D("40.00"), "cache_read": _D("0.40"), "cache_write": _D("10.00"),
+    }},
     "claude-haiku-5-5": {
         "global": {
             "input": _D("0.10"), "output": _D("0.50"),
@@ -132,6 +172,14 @@ RATE_SOURCES: Dict[str, str] = {
     "claude-haiku-4-5": "Price List AmazonBedrockService (regional rows) + CE global-standard rows",
     "claude-sonnet-5-5": "Cost Explorer global-standard 2026-10-06..14 (input, cache read) + bill (output, cache write); regional 2.20/11.00 from 2026-10-03",
     "claude-opus-5-5": "Bill 2026-09-23 (global); Cost Explorer regional 4.40/22.00/0.22/5.50 2026-09-23..24",
+    "claude-fable-5-2": "Anthropic list price 2026-12 (5-minute cache write); not yet seen on a bill",
+    "gpt-5.6-sol": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-5.6-terra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-5.6-luna": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-6-luna": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-6.1-terra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-6.2-sol": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13",
+    "gpt-6.2-astra": "Price List AmazonBedrockFoundationModels us-east-1 global_standard, read 2026-12-13 (6.3 Astra has a 0 TPM quota on this account, so 6.2 is the Astra offered)",
     "claude-haiku-5-5": "Cost Explorer 2026-10-08..10, plain and long-ctx global-standard lines; regional x1.1",
 }
 
@@ -180,6 +228,29 @@ _LEARNED_FAMILIES: List[str] = []
 _LATEST_DAY = "9999-12-31"
 
 
+_LINE = re.compile(r"^(?:claude-(?P<claude>[a-z]+)-(?P<cmaj>\d{1,2})(?:-(?P<cmin>\d{1,2}))?"
+                   r"|gpt-(?P<gmaj>\d{1,2})(?:\.(?P<gmin>\d{1,2}))?-(?P<gpt>[a-z]+))$")
+
+
+def latest_families() -> List[str]:
+    """The newest committed family of each model line — `claude-opus-*`,
+    `gpt-*-sol` — which is what the rate manager lists beyond the models a stack
+    uses. The older families stay on the card because turns already recorded
+    on them are repriced with it; they are just not advertised."""
+    best: Dict[str, tuple] = {}
+    for family in MODEL_RATES:
+        match = _LINE.match(family)
+        if not match:
+            continue
+        if match["claude"]:
+            line, version = f"claude-{match['claude']}", (int(match["cmaj"]), int(match["cmin"] or 0))
+        else:
+            line, version = f"gpt-{match['gpt']}", (int(match["gmaj"]), int(match["gmin"] or 0))
+        if line not in best or version > best[line][0]:
+            best[line] = (version, family)
+    return sorted(family for _, family in best.values())
+
+
 def set_learned_rates(entries: Iterable[Mapping[str, Any]]) -> None:
     """Replace the learned overlay. Entries need family, routing, tier,
     effective_from and usd_per_1m (any numeric form); anything malformed is
@@ -224,18 +295,24 @@ def routing_of(model_id: str) -> str:
     return "global" if model_id.startswith("global.") else "regional"
 
 
+_PROVIDER_MARKERS = ("anthropic.", "openai.")
+
+
 def _model_body(model_id: str) -> str:
     """`global.anthropic.claude-sonnet-5` -> `claude-sonnet-5`;
-    `anthropic.claude-haiku-4-5-20251001-v1:0` -> `claude-haiku-4-5-20251001-v1:0`."""
+    `anthropic.claude-haiku-4-5-20251001-v1:0` -> `claude-haiku-4-5-20251001-v1:0`;
+    `global.openai.gpt-5.6-sol` -> `gpt-5.6-sol`."""
     body = model_id
-    marker = "anthropic."
-    index = body.find(marker)
-    if index >= 0:
-        body = body[index + len(marker):]
+    for marker in _PROVIDER_MARKERS:
+        index = body.find(marker)
+        if index >= 0:
+            return body[index + len(marker):]
     return body
 
 
-_FAMILY_NAME = re.compile(r"^(claude-[a-z]+-\d{1,2}(?:-\d{1,2})?)(?=$|[-:])")
+# `claude-opus-5-5` / `gpt-5.6-sol`, `gpt-6.1-terra`. `gpt-oss-…` has no version
+# where this expects one and stays unmatched.
+_FAMILY_NAME = re.compile(r"^(claude-[a-z]+-\d{1,2}(?:-\d{1,2})?|gpt-\d{1,2}(?:\.\d{1,2})?-[a-z]+)(?=$|[-:])")
 
 
 def family_name_of(model_id: Optional[str]) -> Optional[str]:

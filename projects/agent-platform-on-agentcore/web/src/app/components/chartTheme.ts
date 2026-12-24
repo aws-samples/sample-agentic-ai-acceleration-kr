@@ -40,7 +40,7 @@ export const SERIES_CAP = SERIES_COLORS.length;
 /**
  * Billed dollars, page-wide. Not one of SERIES_COLORS: cost is a nature of its own,
  * not a categorical series, and it must not read as the turns blue that `chart-1`
- * (the old default) gave it. A dedicated violet keeps every cost mark — the daily
+ * (the old default) gave it. A dedicated orchid keeps every cost mark — the daily
  * column chart and the per-agent bars — on one hue that no metric uses.
  */
 export const COST_COLOR = "hsl(var(--chart-cost))";
@@ -60,13 +60,13 @@ export const COST_COLOR = "hsl(var(--chart-cost))";
  *   different hue — and the same orange in the KPI tile, the trend chart and the
  *   composition "툴 호출" list. Kept far from turns' blue on purpose; an earlier cut
  *   put it on indigo (chart-7) and it read as the same colour as turns.
- * - **tokens** (terracotta): token volume. `input_tokens` leads the token family;
+ * - **tokens** (teal): token volume. `input_tokens` leads the token family;
  *   the per-user "tokens" list borrows it. `output_tokens` is the one place a second
- *   token hue (teal) is needed, because input and output share one stacked chart and
+ *   token hue (plum) is needed, because input and output share one stacked chart and
  *   must separate within it.
- * - **cache** (indigo read / pink write): the two cache tiers, distinct because they
+ * - **cache** (indigo read / cerulean write): the two cache tiers, distinct because they
  *   share one chart and are billed opposite ways.
- * - **failure endings** (rose failed / olive interrupted): the two ways a turn ends
+ * - **failure endings** (red failed / green interrupted): the two ways a turn ends
  *   badly; distinct because their causes differ.
  *
  * The only reason two token/cache tiers get separate hues rather than one shared
@@ -75,13 +75,13 @@ export const COST_COLOR = "hsl(var(--chart-cost))";
  */
 export const METRIC_COLOR: Record<string, number> = {
   turns: 0, // chart-1, blue — a turn count (also composition reach, per-user turns)
-  input_tokens: 1, // chart-2, terracotta — the token-family hue
-  output_tokens: 2, // chart-3, teal — second token tier, needs to separate in-stack
+  input_tokens: 1, // chart-2, teal — the token-family hue
+  output_tokens: 2, // chart-3, plum — second token tier, needs to separate in-stack
   tool_calls: 3, // chart-4, orange — a call count, kept far from turns' blue
-  cache_write_tokens: 4, // chart-5, pink
-  interrupted_turns: 5, // chart-6, olive
-  cache_read_tokens: 6, // chart-7, indigo — paired with pink write, both distinct
-  failed_turns: 7, // chart-8, rose
+  cache_write_tokens: 4, // chart-5, cerulean
+  interrupted_turns: 5, // chart-6, green
+  cache_read_tokens: 6, // chart-7, indigo — paired with cerulean write, both distinct
+  failed_turns: 7, // chart-8, red
 };
 
 /**

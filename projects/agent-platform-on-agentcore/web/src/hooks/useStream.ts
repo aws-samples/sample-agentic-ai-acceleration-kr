@@ -3,6 +3,7 @@
  */
 import { useState, useEffect, useCallback, useRef } from "react";
 import { ApiClient, NoActiveRunError, RunInFlightError } from "@/lib/api-client";
+import { isRefusal, withoutUnsentTurn } from "./refusedTurn.mjs";
 import type { Message } from "@/lib/api-types";
 import { randomId } from "@/lib/utils";
 // The last-resort settle for tool calls, kept as a pure function so it can be
@@ -11,6 +12,8 @@ import { settlePendingToolCalls } from "./settleToolCalls.mjs";
 // Where a toolResult lands, likewise pure — see applyToolResult.test.mjs for the
 // overwrite contract it shares with the server.
 import { applyToolResult } from "./applyToolResult.mjs";
+// Confirmation cards for harness tool calls — see toolApproval.test.mjs.
+import { applyApprovalRequest, applyApprovalResolved, closeOpenApprovals } from "./toolApproval.mjs";
 // Closing a tool-use block on contentBlockStop, likewise pure — see closeToolUse.test.mjs.
 import { closeToolUse } from "./closeToolUse.mjs";
 // The stored transcript minus the turn in flight, for reopening a busy thread —
@@ -33,6 +36,13 @@ export interface StreamState<T = any> {
    * and nothing says why.
    */
   error?: string;
+  /**
+   * True when `error` is a refusal of the request itself (403, 409, a 429 daily
+   * cost limit…): the turn never started and nothing was saved, so the composer
+   * gives the text back for another try. A failure mid-stream leaves it false —
+   * that question is already in the thread.
+   */
+  refused?: boolean;
   /**
    * What the agent is doing right now, while it produces no text.
    *
@@ -686,6 +696,21 @@ export function useStream<T = any>(options: UseStreamOptions) {
                       ...prev,
                       messages: applyToolResult(prev.messages, eventData),
                     }));
+                  } else if (eventObj.toolApprovalRequest || eventObj.toolApprovalResolved) {
+                    // A harness is holding a tool call until the person answers
+                    // its card, or that card has just been answered. Both are
+                    // written onto the call itself, where the card is drawn.
+                    const asked = Boolean(eventObj.toolApprovalRequest);
+                    eventData = asked
+                      ? eventObj.toolApprovalRequest
+                      : eventObj.toolApprovalResolved;
+                    const payload = eventData;
+                    setState((prev) => ({
+                      ...prev,
+                      messages: asked
+                        ? applyApprovalRequest(prev.messages, payload)
+                        : applyApprovalResolved(prev.messages, payload),
+                    }));
                   } else if (eventObj.chart || eventObj.verification) {
                     // Both arrive after the answer text and belong to the turn
                     // that produced them, so they attach to the assistant
@@ -1019,7 +1044,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
         if (!abortController.signal.aborted) {
           setState((prev) => ({
             ...prev,
-            messages: settlePendingToolCalls(prev.messages),
+            messages: settlePendingToolCalls(closeOpenApprovals(prev.messages)),
             isLoading: false,
             status: undefined,
           }));
@@ -1080,6 +1105,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
           // Clear the previous failure: leaving it up would make a retry look
           // like it had failed again the moment it started.
           error: undefined,
+          refused: false,
         };
       });
 
@@ -1167,11 +1193,20 @@ export function useStream<T = any>(options: UseStreamOptions) {
               // Same reasoning as the `finally` above: a request that dies before
               // or during the stream never delivers the frames that settle its
               // tool calls, and this is the last place that can.
-              messages: settlePendingToolCalls(prev.messages),
+              // A refused turn never ran: its message comes off the screen
+              // again (the composer puts the text back), so it is neither shown
+              // twice nor sent as history with the next turn.
+              messages: isRefusal(error)
+                ? withoutUnsentTurn(settlePendingToolCalls(closeOpenApprovals(prev.messages)))
+                : settlePendingToolCalls(closeOpenApprovals(prev.messages)),
               // Surfaced in the UI, not just handed to onError: the callers use
               // that purely to revalidate the thread list, so a refused request
               // would otherwise leave no trace on screen at all.
               error: error instanceof Error ? error.message : String(error),
+              // Only a 4xx: after a 5xx or a dropped connection the run may be
+              // going on the server, and offering the text back invites a
+              // second copy of the same turn.
+              refused: isRefusal(error),
             }));
             onError?.(error);
           }
@@ -1215,7 +1250,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
         // spinner: the `catch` below deliberately skips an aborted request, and the
         // server's own frames are no longer being read. Stopping is the user saying
         // the turn is over, which is exactly when nothing may still look busy.
-        messages: settlePendingToolCalls(prev.messages),
+        messages: settlePendingToolCalls(closeOpenApprovals(prev.messages, "denied")),
       };
     });
   }, [apiClient]);

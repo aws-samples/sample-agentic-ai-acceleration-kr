@@ -4,6 +4,8 @@ import React, { useMemo, useState, useCallback } from "react";
 import { useQueryState } from "nuqs";
 import { SubAgentIndicator } from "@/app/components/SubAgentIndicator";
 import { ToolCallBox } from "@/app/components/ToolCallBox";
+import { ToolApprovalCard } from "@/app/components/ToolApprovalCard";
+import { approvalLabel, awaitingApproval } from "@/hooks/toolApproval.mjs";
 import { MarkdownContent } from "@/app/components/MarkdownContent";
 import { McpAppView } from "@/app/components/McpAppView";
 import { ArtifactCard } from "@/app/components/ArtifactCard";
@@ -208,7 +210,7 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   className={cn(
                     "mt-4 overflow-hidden break-words text-sm font-normal leading-[150%]",
                     isUser
-                      ? "rounded-lg rounded-br-sm border border-border bg-primary-tint px-3 py-2 text-foreground"
+                      ? "rounded-xl rounded-br-sm bg-muted px-4 py-2.5 text-foreground"
                       : "text-foreground"
                   )}
                 >
@@ -231,21 +233,39 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                 key={part.key}
                 className="mt-4 flex w-full flex-col gap-1.5"
               >
-                {part.calls.map((toolCall: ToolCall) => (
-                  <ToolCallBox
-                    key={toolCall.id}
-                    toolCall={toolCall}
-                    stream={stream}
-                    // Lets a browser screenshot be re-fetched once its presigned
-                    // URL has expired; see browserScreenshotUrl.
-                    threadId={threadIdParam ?? undefined}
-                    isInterrupted={
-                      isLastMessage &&
-                      toolCall.name === interruptTitle &&
-                      toolCall.id === lastToolCallId
-                    }
-                  />
-                ))}
+                {part.calls.map((toolCall: ToolCall) =>
+                  // A call the harness is holding for the person's say is a
+                  // question, not machinery: the card takes the box's place
+                  // until it is answered. Only while the turn is live — a
+                  // question nobody can answer any more is not shown as one.
+                  awaitingApproval(toolCall) && isLastMessage && isLoading ? (
+                    <ToolApprovalCard
+                      key={toolCall.id}
+                      toolCall={toolCall}
+                      threadId={threadIdParam ?? undefined}
+                    />
+                  ) : (
+                    <React.Fragment key={toolCall.id}>
+                      <ToolCallBox
+                        toolCall={toolCall}
+                        stream={stream}
+                        // Lets a browser screenshot be re-fetched once its presigned
+                        // URL has expired; see browserScreenshotUrl.
+                        threadId={threadIdParam ?? undefined}
+                        isInterrupted={
+                          isLastMessage &&
+                          toolCall.name === interruptTitle &&
+                          toolCall.id === lastToolCallId
+                        }
+                      />
+                      {approvalLabel(toolCall.approval) && (
+                        <p className="px-1 text-xs text-muted-foreground">
+                          실행 전 확인 · {approvalLabel(toolCall.approval)}
+                        </p>
+                      )}
+                    </React.Fragment>
+                  )
+                )}
               </div>
             )
           )}
@@ -270,8 +290,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                   {isSubAgentExpanded(subAgent.id) && (
                     <div className="w-full max-w-full">
                       <div className="rounded-md border border-border bg-muted/50 p-3">
-                        <h4 className="mb-1.5 caps-label-xs text-muted-foreground">
-                          Input
+                        <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                          입력
                         </h4>
                         <div className="mb-4">
                           <MarkdownContent
@@ -280,8 +300,8 @@ export const ChatMessage = React.memo<ChatMessageProps>(
                         </div>
                         {subAgent.output && (
                           <>
-                            <h4 className="mb-1.5 caps-label-xs text-muted-foreground">
-                              Output
+                            <h4 className="mb-1.5 text-xxs font-semibold text-muted-foreground">
+                              출력
                             </h4>
                             <MarkdownContent
                               content={extractSubAgentContent(subAgent.output)}

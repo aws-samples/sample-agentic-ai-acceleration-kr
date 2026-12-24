@@ -18,6 +18,19 @@ export interface ToolCall {
    * is exactly the old behaviour.
    */
   contentOffset?: number;
+  /**
+   * The confirmation card's question, while a harness holds this call until the
+   * person answers (hooks/toolApproval.mjs). Live only; never stored.
+   */
+  approvalRequest?: {
+    toolName: string;
+    input: string;
+    inputTruncated: boolean;
+    /** Epoch seconds after which the call is refused unanswered. */
+    expiresAt?: number;
+  };
+  /** How the card was answered. Stored with the call, so a reopened thread shows it. */
+  approval?: "allowed" | "allowed_for_thread" | "denied" | "expired";
 }
 
 /**
@@ -63,6 +76,11 @@ export interface Verification {
   tie?: boolean;
   verdict?: string;
   order_sensitive?: boolean;
+  /** method "grounding": the server compared the answer with the knowledge-base text it used. */
+  score?: number;
+  threshold?: number;
+  /** The text was longer than the check reads; the verdict covers its first part. */
+  partial?: boolean;
 }
 
 export interface SubAgent {

@@ -27,3 +27,9 @@ variable "guardrail_arn" {
   type        = string
   default     = ""
 }
+
+variable "tool_approval_lambda_arn" {
+  description = "Tool-confirmation hook Lambda (modules/tool_approval). A harness with confirm patterns calls it before each tool call; empty leaves the grant out."
+  type        = string
+  default     = ""
+}

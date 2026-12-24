@@ -28,6 +28,7 @@ import posixpath
 import re
 import stat
 import zipfile
+from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
 
 from models.hosted_app import BundleReport
@@ -192,6 +193,44 @@ def _zip(files: Dict[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
+class _PageMeta(HTMLParser):
+    """The first <title> and <meta name="description"> of a page, nothing else."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title, self.description = "", ""
+        self._in_title = self._title_done = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title" and not self._title_done:
+            self._in_title = True
+        elif tag == "meta" and not self.description:
+            values = {k.lower(): (v or "") for k, v in attrs}
+            if values.get("name", "").lower() in ("description", "og:description") or \
+                    values.get("property", "").lower() == "og:description":
+                self.description = values.get("content", "")
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self._in_title, self._title_done = False, True
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def page_meta(page: bytes) -> Tuple[str, str]:
+    """(title, description) the page gives itself, trimmed to what the form takes.
+    Only the head is read; a malformed page answers with what was found so far."""
+    parser = _PageMeta()
+    try:
+        parser.feed(page[:64 * 1024].decode("utf-8", errors="replace"))
+    except Exception:
+        pass
+    squash = lambda text: " ".join(text.split())  # noqa: E731
+    return squash(parser.title)[:80], squash(parser.description)[:500]
+
+
 def validate(body: bytes, filename: str = "") -> Tuple[BundleReport, Optional[ValidatedBundle]]:
     """Check an upload. Returns the report and, when it passed, the bundle."""
     errors: List[str] = []
@@ -314,6 +353,7 @@ def validate(body: bytes, filename: str = "") -> Tuple[BundleReport, Optional[Va
         external_refs=external[:50],
         wrapper_stripped=wrapper,
     )
+    report.page_title, report.page_description = page_meta(out["index.html"])
     return report, ValidatedBundle(out, report, hashlib.sha256(body).hexdigest())
 
 

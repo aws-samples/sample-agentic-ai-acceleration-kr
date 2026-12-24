@@ -1,8 +1,8 @@
 "use client";
 
+import { TriangleExclamationPoint } from "lucide-react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle } from "lucide-react";
 import { LoadingState, Notice, PageBody } from "@/app/components/PageHeader";
 import { openApp } from "@/lib/apps";
 import { gateUrl, openTarget } from "../appsLogic.mjs";
@@ -42,7 +42,7 @@ export default function OpenAppPage() {
     <PageBody>
       {problem ? (
         <div className="grid gap-3">
-          <Notice tone="error" icon={AlertTriangle}>
+          <Notice tone="error" icon={TriangleExclamationPoint}>
             {problem}
           </Notice>
           <Link href="/apps" className="text-sm text-primary hover:underline">

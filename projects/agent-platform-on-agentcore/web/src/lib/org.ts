@@ -17,6 +17,8 @@ export interface OrgTeam {
   allowed_models: string[];
   allowed_tools: string[];
   daily_cost_alert_usd: number | null;
+  /** Enforced: at or over it today, the team's next turn is refused. null = no limit. */
+  daily_cost_limit_usd: number | null;
   /** "platform" = the server made the role and policies; any other value = written from outside (read-only lifecycle). */
   managed_by: string;
   status: TeamStatus;
@@ -49,6 +51,7 @@ export interface TeamCreateBody {
   allowed_models?: string[];
   allowed_tools?: string[];
   daily_cost_alert_usd?: number | null;
+  daily_cost_limit_usd?: number | null;
   entra_group_ids?: string[];
 }
 
@@ -69,6 +72,20 @@ export interface OrgUser {
   groups: string[];
   turns_30d: number;
   model_cost_micros_30d: number;
+  /** The daily cost limit this person is under; null when the limits could not be read. */
+  cost_limit: UserCostLimit | null;
+  /** Today's model cost. Only on a single-user read; null when the ledger was unreadable. */
+  today_cost_micros?: number | null;
+}
+
+/** "default" follows the org-wide limit; "custom" is this person's own amount; "unlimited" is none. */
+export type CostLimitMode = "default" | "custom" | "unlimited";
+export interface UserCostLimit {
+  mode: CostLimitMode;
+  /** The custom amount; null in the other two modes. */
+  usd: number | null;
+  /** What is actually enforced; null = no limit. */
+  effective_usd: number | null;
 }
 
 export interface UserFilter {
@@ -166,11 +183,20 @@ export function fetchOrgUsers(params: UserFilter = {}) {
 export const inviteUsers = (body: { emails: string[]; teams: string[]; role: string; send_email: boolean }) =>
   request<InviteResult>("/api/org/users", { method: "POST", body: JSON.stringify(body) });
 export const fetchOrgUser = (sub: string) => request<OrgUser>(`/api/org/users/${enc(sub)}`);
-export const updateOrgUser = (sub: string, body: { role?: string; teams?: string[]; enabled?: boolean }) =>
+export const updateOrgUser = (sub: string, body: {
+  role?: string; teams?: string[]; enabled?: boolean; cost_limit?: { mode: CostLimitMode; usd?: number };
+}) =>
   request<OrgUser>(`/api/org/users/${enc(sub)}`, { method: "PATCH", body: JSON.stringify(body) });
 export const resetUserPassword = (sub: string) =>
   request<void>(`/api/org/users/${enc(sub)}/reset-password`, { method: "POST" });
 export const deleteOrgUser = (sub: string) => request<void>(`/api/org/users/${enc(sub)}`, { method: "DELETE" });
+
+/** The org-wide daily cost limit per person; null = none. */
+export const fetchBudget = () => request<{ user_daily_limit_usd: number | null }>("/api/org/budget");
+export const updateBudget = (user_daily_limit_usd: number | null) =>
+  request<{ user_daily_limit_usd: number | null }>("/api/org/budget", {
+    method: "PUT", body: JSON.stringify({ user_daily_limit_usd }),
+  });
 
 export const fetchDrift = () => request<{ items: DriftItem[]; checked_at: string }>("/api/org/drift");
 export function fetchAudit(params: { from?: string; to?: string; actor?: string; target?: string } = {}) {
