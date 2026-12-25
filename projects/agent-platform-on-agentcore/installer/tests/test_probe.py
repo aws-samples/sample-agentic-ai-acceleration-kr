@@ -121,14 +121,15 @@ def test_tools_present_does_not_exec_a_shell_builtin(monkeypatch):
     """`command -v` is a shell builtin: exec'ing it raises FileNotFoundError.
     Tool presence is resolved in-process instead."""
     monkeypatch.setattr(probe.shutil, "which", lambda tool: "/usr/bin/" + tool)
-    sh = FakeShell({"get-caller-identity": (0, "123456789012\n")})
+    sh = FakeShell({"get-caller-identity": (0, "123456789012\n"),
+                    "botocore.__version__": (0, "1.43.78")})
     assert run(probe.tools_present(ENV, sh)).state is State.DONE
     assert not any("command -v" in c for c in sh.calls)
 
 
 def test_tools_present_pending_lists_the_missing_tools(monkeypatch):
     monkeypatch.setattr(
-        probe.shutil, "which", lambda tool: None if tool == "docker" else "/usr/bin/" + tool
+        probe.shutil, "which", lambda tool: None if tool in envmod.CONTAINER_CLIS else "/usr/bin/" + tool
     )
     outcome = run(probe.tools_present(ENV, FakeShell({})))
     assert outcome.state is State.PENDING
@@ -673,5 +674,29 @@ def test_preflight_stops_at_terraform_1_5(monkeypatch):
 def test_preflight_passes_a_new_or_unreadable_terraform(monkeypatch, answer):
     _all_tools(monkeypatch)
     sh = FakeShell({"terraform version": answer,
+                    "botocore.__version__": (0, "1.43.78"),
                     "get-caller-identity": (0, "123456789012\n")})
     assert run(probe.tools_present(ENV, sh)).state is State.DONE
+
+
+@pytest.mark.parametrize("answer", [
+    (0, "1.43.77"), (0, "1.42.200"), (1, "ModuleNotFoundError"), (127, "missing"),
+])
+def test_preflight_checks_the_configured_provisioner_python(tmp_path, monkeypatch, answer):
+    _all_tools(monkeypatch)
+    tfvars = tmp_path / "terraform.tfvars"
+    tfvars.write_text('registry_python_bin = "/custom/venv/bin/python"  # Registry helpers\n')
+    monkeypatch.setattr(probe, "_tfvars_path", lambda _: tfvars)
+    monkeypatch.setenv("TF_VAR_registry_python_bin", "/another/python")
+    sh = FakeShell({"/custom/venv/bin/python -c": answer})
+    result = run(probe.tools_present(ENV, sh))
+    assert result.state is State.PENDING
+    assert "/custom/venv/bin/python" in result.detail and "1.43.78" in result.detail
+    assert any(c.startswith("/custom/venv/bin/python -c") for c in sh.calls)
+
+
+def test_preflight_does_not_fall_back_from_an_explicit_unavailable_cli(monkeypatch):
+    monkeypatch.setenv("CONTAINER_CLI", "finch")
+    monkeypatch.setattr(probe.shutil, "which", lambda name: None if name == "finch" else name)
+    result = run(probe.tools_present(ENV, FakeShell({})))
+    assert result.state is State.PENDING and "finch" in result.detail

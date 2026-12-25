@@ -7,6 +7,9 @@
 data "aws_caller_identity" "current" {}
 
 locals {
+  # New configurations can opt in without changing the names in existing state.
+  bucket_suffix = var.bucket_suffix == "-<account-id>" ? "-${data.aws_caller_identity.current.account_id}" : var.bucket_suffix
+
   # Service discovery is per-VPC, but the namespace is a global name in Cloud
   # Map, so it is prefixed like everything else. Held here rather than read back
   # from the ecs module's output, which the module's own input cannot reference.
@@ -98,7 +101,7 @@ module "app_hosting" {
   count           = var.enable_app_hosting ? 1 : 0
   project         = var.project
   region          = var.region
-  bucket_suffix   = var.bucket_suffix
+  bucket_suffix   = local.bucket_suffix
   domain          = var.app_hosting_domain
   certificate_arn = var.app_hosting_certificate_arn
   # The platform's own address unless told otherwise.
@@ -244,21 +247,21 @@ module "s3_skills" {
   source        = "../../modules/s3_skills"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "s3_artifacts" {
   source        = "../../modules/s3_artifacts"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "s3_knowledge" {
   source        = "../../modules/s3_knowledge"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "knowledge_roles" {

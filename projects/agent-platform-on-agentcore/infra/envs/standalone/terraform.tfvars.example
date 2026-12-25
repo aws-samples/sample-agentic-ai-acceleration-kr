@@ -1,3 +1,7 @@
+# New stacks: Terraform expands this token to the deploying AWS account ID.
+# When recovering an existing stack, restore its original suffix (including "").
+bucket_suffix = "-<account-id>"
+
 admin_email    = "admin@example.com"
 admin_password = "ChangeMe123!"
 user_email     = "user@example.com"
@@ -64,9 +68,6 @@ web_search_backend = "agentcore"
 # Skip the Agent Registry where an org SCP blocks its actions. The server then
 # runs with AGENT_REGISTRY_ID empty (auto-registration off).
 # enable_agent_registry = true
-
-# S3 bucket names are global; add a suffix if <project>-<purpose>-<region> is taken.
-# bucket_suffix = "-<account_id>"
 
 # Also list AgentCore runtimes deployed in these regions when registering an agent,
 # so an agent living elsewhere can be chatted from here without moving it.

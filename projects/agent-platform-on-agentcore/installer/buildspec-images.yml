@@ -1,0 +1,26 @@
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PROJECT: bap
+
+phases:
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        cd "$CODEBUILD_SRC_DIR/projects/agent-platform-on-agentcore"
+        account=$(aws sts get-caller-identity --query Account --output text)
+        registry="$account.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
+        tag="${CODEBUILD_RESOLVED_SOURCE_VERSION:?Git source commit required}"
+        server="$registry/$PROJECT/server:$tag"
+        web="$registry/$PROJECT/web:$tag"
+
+        aws ecr get-login-password --region "$AWS_DEFAULT_REGION" |
+          docker login --username AWS --password-stdin "$registry"
+        docker build --platform linux/amd64 -t "$server" ./server
+        docker build --platform linux/amd64 -t "$web" ./web
+        docker push "$server"
+        docker push "$web"
+        printf 'server_image = "%s"\nweb_image = "%s"\n' "$server" "$web"
