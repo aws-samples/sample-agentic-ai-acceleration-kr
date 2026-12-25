@@ -153,17 +153,26 @@ def ensure_log_group(region: str, name: str, retention_days: int, dry: bool) -> 
 
 
 # ── S3 sidecar bucket (bodies > 100 KB and binary data) ───────────────────────
-def _bucket_exists(s3, bucket: str) -> bool:
+def _bucket_owned(s3, bucket: str, acct: str) -> bool | None:
+    """True: this account owns the bucket. False: no bucket has this name. None: S3 says 403.
+
+    HeadBucket answers 200 for any bucket the caller may read, whoever owns it. The name
+    is predictable (project, environment, account, Region), so another account can create
+    it first and open it with a bucket policy; without ExpectedBucketOwner that bucket was
+    taken for ours and made the destination for Bedrock prompts and responses over 100 KB.
+    With the owner set, S3 answers 403 for a bucket another account owns. A 403 can also be
+    our own bucket when the caller lacks s3:ListBucket, so it is returned as None for the
+    caller to settle, not read as "missing" or "ours".
+    """
     try:
-        s3.head_bucket(Bucket=bucket)
+        s3.head_bucket(Bucket=bucket, ExpectedBucketOwner=acct)
         return True
     except ClientError as e:
-        if e.response["Error"]["Code"] in ("404", "NoSuchBucket", "403"):
-            # 403 means it exists and belongs to someone else — surface that rather than
-            # trying to create it and getting a confusing BucketAlreadyExists.
-            if e.response["Error"]["Code"] == "403":
-                fail(f"bucket {bucket} exists but is not accessible from this account")
+        code = e.response["Error"]["Code"]
+        if code in ("404", "NoSuchBucket"):
             return False
+        if code in ("403", "AccessDenied"):
+            return None
         raise
 
 
@@ -171,30 +180,54 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
     s3 = boto3.client("s3", region_name=region)
     bucket = bucket_name(acct, region)
 
-    if _bucket_exists(s3, bucket):
+    owned = _bucket_owned(s3, bucket, acct)
+    if owned:
         log(f"{region}: sidecar bucket reused: {bucket}")
     elif dry:
-        log(f"[dry-run] {region}: create sidecar bucket {bucket}")
+        if owned is None:
+            log(f"[dry-run] {region}: {bucket} answers 403; deploy will check its owner with CreateBucket")
+        else:
+            log(f"[dry-run] {region}: create sidecar bucket {bucket}")
         return bucket
     else:
         kwargs: dict = {"Bucket": bucket, "ObjectOwnership": "BucketOwnerEnforced"}
         # us-east-1 is the one Region that must NOT get a LocationConstraint.
         if region != "us-east-1":
             kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
-        s3.create_bucket(**kwargs)
-        log(f"{region}: sidecar bucket created: {bucket}")
+        try:
+            s3.create_bucket(**kwargs)
+            log(f"{region}: sidecar bucket created: {bucket}")
+        except ClientError as e:
+            # After a 403 (or a create racing someone else's), CreateBucket tells another
+            # account's bucket from ours without s3:ListBucket.
+            code = e.response["Error"]["Code"]
+            if code == "BucketAlreadyExists":
+                fail(
+                    f"bucket {bucket} belongs to another AWS account; refusing to send "
+                    "invocation logs to it. Set PROJECT or ENVIRONMENT to a "
+                    "different value and run again."
+                )
+            if code != "BucketAlreadyOwnedByYou":
+                raise
+            log(f"{region}: sidecar bucket reused: {bucket} (owned by this account)")
 
     if dry:
         return bucket
+
+    # Every configuration call below carries the owner too, so nothing is written to a
+    # bucket that changed hands after the check above.
+    owner = {"ExpectedBucketOwner": acct}
 
     # ACLs disabled is a hard requirement, not hardening: "The bucket ACL must be disabled
     # in order for the bucket policy to take effect." Set it on reuse too, since a bucket
     # created by hand may have ACLs on.
     s3.put_bucket_ownership_controls(
-        Bucket=bucket, OwnershipControls={"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}
+        Bucket=bucket,
+        **owner, OwnershipControls={"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}
     )
     s3.put_public_access_block(
         Bucket=bucket,
+        **owner,
         PublicAccessBlockConfiguration={
             "BlockPublicAcls": True,
             "IgnorePublicAcls": True,
@@ -202,7 +235,7 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
             "RestrictPublicBuckets": True,
         },
     )
-    s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
+    s3.put_bucket_versioning(Bucket=bucket, **owner, VersioningConfiguration={"Status": "Enabled"})
 
     if kms_key_arn:
         # SSE-KMS with a customer-managed key needs a kms:GenerateDataKey grant for
@@ -212,6 +245,7 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
         # large body is silently dropped.
         s3.put_bucket_encryption(
             Bucket=bucket,
+            **owner,
             ServerSideEncryptionConfiguration={
                 "Rules": [
                     {
@@ -247,6 +281,7 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
         # config that looks healthy while large bodies are being dropped.
         s3.put_bucket_encryption(
             Bucket=bucket,
+            **owner,
             ServerSideEncryptionConfiguration={
                 "Rules": [
                     {
@@ -260,6 +295,7 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
 
     s3.put_bucket_lifecycle_configuration(
         Bucket=bucket,
+        **owner,
         LifecycleConfiguration={
             "Rules": [
                 {
@@ -285,6 +321,7 @@ def ensure_bucket(acct: str, region: str, kms_key_arn: str | None, lifecycle_day
 
     s3.put_bucket_policy(
         Bucket=bucket,
+        **owner,
         Policy=json.dumps(
             {
                 "Version": "2012-10-17",
@@ -362,6 +399,10 @@ def ensure_role(acct: str, region: str, log_group: str, bucket: str, dry: bool) 
                 "Effect": "Allow",
                 "Action": "s3:PutObject",
                 "Resource": f"arn:aws:s3:::{bucket}/*",
+                # The name is predictable; only this account's bucket under it counts.
+                # Also covers the window after --delete-bucket, when the name is free
+                # for anyone to take while logging may still be on in another Region.
+                "Condition": {"StringEquals": {"s3:ResourceAccount": acct}},
             },
         ],
     }
@@ -585,30 +626,37 @@ def cmd_teardown(args) -> None:
             if args.dry_run:
                 log(f"[dry-run] {region}: EMPTY AND DELETE bucket {bucket}")
             else:
-                _delete_bucket(region, bucket)
+                _delete_bucket(region, bucket, acct)
         else:
             log(f"{region}: sidecar bucket kept ({bucket}) — pass --delete-bucket to remove")
     log("teardown complete.")
 
 
-def _delete_bucket(region: str, bucket: str) -> None:
+def _delete_bucket(region: str, bucket: str, acct: str) -> None:
     s3 = boto3.client("s3", region_name=region)
-    if not _bucket_exists(s3, bucket):
+    owned = _bucket_owned(s3, bucket, acct)
+    if owned is False:
         log(f"{region}: bucket NONE — skip")
         return
+    if owned is None:
+        # Another account's bucket under this name, or ours without s3:ListBucket. Either
+        # way nothing is deleted; the owner on every call below would refuse it anyway.
+        log(f"{region}: bucket {bucket} is not readable as this account's (403) — not deleted")
+        return
+    owner = {"ExpectedBucketOwner": acct}
     # Versioning is on, so plain deletes leave every prior version behind and the bucket
     # will not delete. Both versions and delete markers have to go.
     paginator = s3.get_paginator("list_object_versions")
     removed = 0
-    for page in paginator.paginate(Bucket=bucket):
+    for page in paginator.paginate(Bucket=bucket, **owner):
         batch = [
             {"Key": o["Key"], "VersionId": o["VersionId"]}
             for o in list(page.get("Versions", [])) + list(page.get("DeleteMarkers", []))
         ]
         for i in range(0, len(batch), 1000):
-            s3.delete_objects(Bucket=bucket, Delete={"Objects": batch[i : i + 1000]})
+            s3.delete_objects(Bucket=bucket, Delete={"Objects": batch[i : i + 1000]}, **owner)
             removed += len(batch[i : i + 1000])
-    s3.delete_bucket(Bucket=bucket)
+    s3.delete_bucket(Bucket=bucket, **owner)
     log(f"{region}: bucket deleted: {bucket} ({removed} object versions removed)")
 
 
