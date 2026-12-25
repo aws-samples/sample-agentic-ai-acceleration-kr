@@ -141,7 +141,7 @@ python -m scripts.activate_cost_tags
 3. 환경 배포. ECR 리포지토리를 이 apply가 만들기 때문에 첫 실행에는 참조할 이미지가 없다.
    `server_image` / `web_image`는 공용 placeholder로 시작하므로 태스크를 0으로 두고 인프라만 올린다:
    ```bash
-   install -m 600 terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
+   test -e terraform.tfvars || install -m 600 terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
    terraform apply -var desired_count=0
    ```
 
@@ -169,7 +169,7 @@ docker push $ECR/$PROJECT/web:latest
 
 `--platform linux/amd64`는 생략하면 안 된다. ECS 태스크 정의에 `runtimePlatform`이
 없어 Fargate가 x86_64로 띄우므로, Apple Silicon에서 그냥 빌드한 arm64 이미지는
-CloudWatch 로그만 남기고 크래시 루프에 빠진다. 인스톨러는 이 플래그를 항상 붙인다.
+CloudWatch 로그만 남기고 크래시 루프에 빠진다. 인스톨러는 이 플래그를 항상 붙인다. Apple Silicon에서 QEMU가 web 빌드 중 종료되면 x86_64 CodeBuild를 사용한다. [배포 가이드 4단계](../DEPLOYMENT.md#4-이미지-빌드와-서비스-기동)
 
 이후 `terraform.tfvars`에 `server_image` / `web_image`를 위 URI로 설정하고 `terraform apply`.
 같은 태그로 다시 push했다면 Terraform이 변경을 감지하지 못하므로 강제 재배포:

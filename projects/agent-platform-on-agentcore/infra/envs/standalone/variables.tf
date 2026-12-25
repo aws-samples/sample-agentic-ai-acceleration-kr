@@ -279,7 +279,7 @@ variable "enable_agent_registry" {
 }
 
 variable "bucket_suffix" {
-  description = "Optional suffix for S3 bucket global uniqueness, passed to the s3 modules. Empty keeps the bare <project>-<purpose>-<region> names; set e.g. -<account_id> for a stack whose bare names collide."
+  description = "새 스택은 -<account-id> 를 입력하면 배포 계정 ID가 붙습니다. 기존 스택은 빈 값이나 지정한 접미사를 유지하세요. 변경하면 버킷이 교체됩니다."
   type        = string
   default     = ""
 }
@@ -309,7 +309,7 @@ variable "registry_tool_on_gateway" {
 }
 
 variable "registry_python_bin" {
-  description = "Python interpreter for the local-exec helper scripts in the agent_registry and mcp_gateway modules (needs botocore >= 1.43: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
+  description = "Python interpreter for the local-exec helper scripts in the agent_registry and mcp_gateway modules (needs boto3 and botocore >= 1.43.78: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
   type        = string
   default     = "python3"
 }

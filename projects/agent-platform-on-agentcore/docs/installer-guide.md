@@ -20,7 +20,7 @@ AWS 와 로컬 파일을 실제로 조회해서 "이 단계는 이미 끝났는�
 | 항목 | 확인 방법 |
 | --- | --- |
 | Python 3.13 | `python3.13 --version`. 실행 파일 이름이 다르면 `PYTHON_BIN=python3 ./install.sh` 처럼 지정합니다 |
-| Terraform 1.6 이상, AWS CLI v2, Docker | 인스톨러의 첫 단계가 세 도구의 존재를 자동으로 검사합니다 |
+| Terraform 1.6 이상, AWS CLI v2, Docker·Finch·Podman 중 하나 | 인스톨러의 첫 단계가 세 도구의 존재를 자동으로 검사합니다 |
 | AWS 자격 증명 | `aws sts get-caller-identity` 가 배포할 계정을 돌려주는지 확인합니다 |
 | 리전 | 기본값은 `ap-northeast-1`(도쿄)입니다. 바꾸려면 설정 화면 Advanced 탭에서 `region` 과 `azs` 를 함께 수정합니다 |
 | Bedrock 모델 접근 | Amazon Bedrock 콘솔의 Model access 에서 Anthropic Claude 모델을 켜 둡니다 |
@@ -28,8 +28,9 @@ AWS 와 로컬 파일을 실제로 조회해서 "이 단계는 이미 끝났는�
 | 서비스 할당량 | 배포하는 리전에 VPC 1개, NAT 게이트웨이용 Elastic IP 1개가 더 필요합니다. 기본 한도는 리전당 VPC 5개, Elastic IP 5개입니다 |
 
 자격 증명은 관리자 수준이어야 합니다. 배포 과정에서 IAM 역할, VPC, ECS, Cognito, AgentCore
-리소스를 모두 만들기 때문입니다. Docker 는 `linux/amd64` 이미지를 빌드할 수 있으면 되고,
-Apple Silicon 에서도 인스톨러가 플랫폼 플래그를 자동으로 붙이므로 별도 설정은 필요 없습니다.
+리소스를 모두 만들기 때문입니다. 인스톨러는 Docker, Finch, Podman 순서로 설치된 CLI를 선택합니다.
+`CONTAINER_CLI=podman ./install.sh`처럼 지정할 수도 있습니다. Apple Silicon에서 QEMU가
+web 빌드 중 종료되면 x86_64 CodeBuild 절차를 사용하세요. [배포 가이드 4단계](../DEPLOYMENT.md#4-이미지-빌드와-서비스-기동)
 
 할당량은 1차 apply 가 NAT 게이트웨이를 만드는 시점에야 드러나므로 미리 확인해 두는 편이
 좋습니다. Elastic IP 가 이미 5개라면 Service Quotas 에서 한도를 올려 둡니다. 보통 몇 분 안에
@@ -117,7 +118,8 @@ Python 은 건드리지 않으며, 이후 `installer/requirements.txt` 가 바�
 
 ### 0. 사전 점검
 
-`terraform`, `aws`, `docker` 가 PATH 에 있는지, 그리고 `sts get-caller-identity` 가 성공하는지
+Terraform, AWS 및 컨테이너 CLI가 PATH에 있는지, `registry_python_bin`의 Python에서
+boto3와 botocore ≥ 1.43.78을 쓸 수 있는지, `sts get-caller-identity`가 성공하는지
 확인하는 단계입니다. 따로 실행하는 명령은 없으며 `Enter` 는 재점검과 같습니다. 이 단계가
 `대기` 라면 비고에 빠진 도구나 자격 증명 오류가 적혀 있습니다.
 
@@ -182,12 +184,16 @@ aws xray update-indexing-rule --name Default --region "${REGION}" \
 `infra/envs/standalone/variables.tf` 를 읽어 자동으로 구성되므로, 변수가 추가되면 폼에도 그대로
 나타납니다.
 
-**Required 탭**에는 Terraform 이 기본값 없이 요구하는 네 개의 변수(Cognito 초기 사용자 두
-명의 이메일과 비밀번호)와, 기본값은 있지만 직접 정하는 것이 좋은 `bedrock_model_id` 가
-있습니다. `*` 가 붙은 항목을 비워 두면 저장이 거부됩니다. 비밀번호는 Cognito 정책에 따라
+**Required 탭**에서 초기 사용자 두 명의 이메일·비밀번호, 기본 모델, ALB 접근 대역과
+TLS 설정, S3 버킷 접미사를 확인합니다. `*`가 붙은 항목은 값을 입력해야 저장할 수 있습니다.
+비밀번호는 Cognito 정책에 따라
 8자 이상이고 대문자, 소문자, 숫자를 포함해야 하며, 입력하는 즉시 아래에 검증 결과가 나타납니다.
 
 ![설정: Required 탭, 짧은 비밀번호에 검증 메시지](images/installer/03-settings-required.png)
+
+새 배포는 Required 탭에서 **새 스택에 계정 ID 접미사 사용**을 누릅니다. Terraform이
+`bucket_suffix`의 `-<account-id>`를 배포 계정 ID로 바꿉니다. 기존 배포의 설정을 복원할 때는
+기존 접미사를 유지합니다.
 
 **Advanced 탭**에는 나머지 변수가 모두 있습니다. 자주 수정하게 되는 항목은 다음과 같습니다.
 
@@ -195,10 +201,7 @@ aws xray update-indexing-rule --name Default --region "${REGION}" \
 | --- | --- |
 | `project` | 같은 계정에 이미 `bap-*` 리소스가 있을 때. 바꾸면 모든 리소스 이름과 state 버킷 이름이 함께 바뀝니다 |
 | `region`, `azs` | 도쿄가 아닌 리전에 올릴 때. 둘을 함께 수정합니다 |
-| `alb_ingress_cidrs` | ALB 접근을 사내 대역 등으로 제한할 때 |
-| `certificate_arn`, `public_host` | ALB 에서 TLS 를 종료할 때. Entra ID 로그인을 쓰려면 HTTPS 가 필요합니다 |
 | `activate_cost_allocation_tags` | 빈 계정에서 1차 apply 가 Billing 태그 활성화에 실패하면 `false` 로 두고, 하루쯤 뒤 `true` 로 되돌립니다 |
-| `bucket_suffix` | S3 버킷 이름이 전역에서 이미 사용 중일 때 |
 | `enable_agent_registry` | 조직 SCP 가 Agent Registry API 를 막고 있을 때 `false` |
 
 ![설정: Advanced 탭](images/installer/04-settings-advanced.png)
@@ -330,7 +333,8 @@ Harness 에이전트는 이 시점부터 바로 만들어 사용할 수 있습�
 | --- | --- |
 | `Inconsistent dependency lock file`, `Backend initialization required` | 그 디렉터리에서 `terraform init` 이 필요합니다. 5번 단계를 실행하거나 직접 init 합니다 |
 | `Error acquiring the state lock` | 이전 실행이 강제 종료되어 잠금이 남았습니다. 출력에서 ID 를 찾아 `terraform force-unlock <ID>` 를 실행합니다 |
-| `BucketAlreadyExists`, `AlreadyExistsException` 등 | 같은 이름의 리소스가 이미 있습니다. Advanced 탭에서 `project` 또는 `bucket_suffix` 를 바꿉니다 |
+| `BucketAlreadyExists` | 다른 계정이 S3 버킷 이름을 사용 중입니다. 새 스택의 `bucket_suffix`에 `-<account-id>`를 지정합니다 |
+| `BucketAlreadyOwnedByYou`, `AlreadyExistsException` | 내 계정의 기존 리소스와 겹칩니다. 배포할 스택의 `project`와 Terraform state를 확인합니다 |
 | `no valid credential sources`, `ExpiredToken` | 자격 증명이 없거나 만료되었습니다. `aws sso login` 또는 `AWS_PROFILE` 을 확인합니다 |
 | `ConflictException`, `another operation is in progress` | AWS 가 직전 작업을 아직 정리하는 중입니다. 잠시 후 재시도합니다 |
 | `exec format error`, `CannotPullContainerError` | 이미지 아키텍처가 맞지 않습니다. `linux/amd64` 로 다시 빌드합니다 |

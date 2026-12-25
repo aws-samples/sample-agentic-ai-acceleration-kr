@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import enum
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -168,10 +169,42 @@ async def terraform_version(sh: Shell) -> tuple[int, ...] | None:
         return None
 
 
+async def _provisioner_sdk_error(env: Env, sh: Shell) -> str | None:
+    """Check the interpreter Terraform will use for Registry and Gateway helpers."""
+    path = _tfvars_path(env)
+    configured = hcl.read_values(path.read_text()) if path.is_file() else {}
+    python = os.environ.get("TF_VAR_registry_python_bin", "python3")
+    if "registry_python_bin" in configured:
+        try:
+            python = json.loads(configured["registry_python_bin"])
+        except ValueError:
+            python = None
+    if not isinstance(python, str) or not python:
+        return "registry_python_bin 에 Python 실행 경로를 입력하십시오."
+    code, out = await sh.capture(Command(
+        argv=(python, "-c", "import boto3, botocore; print(botocore.__version__)"),
+        cwd=env.tf_dir,
+    ))
+    sdk = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", out.strip())
+    if code or not sdk or tuple(map(int, sdk.groups())) < (1, 43, 78):
+        return (
+            f"{python}: boto3 및 botocore >= 1.43.78 이 필요합니다. "
+            "install.sh 로 실행하거나 registry_python_bin 에 지정한 환경에 "
+            "'boto3>=1.43.78' 을 설치하십시오."
+        )
+    return None
+
+
 async def tools_present(env: Env, sh: Shell) -> ProbeOutcome:
     # `command -v` is a shell builtin, so exec'ing it raises FileNotFoundError.
     # Resolve tool presence in-process instead of spawning anything.
-    missing = [t for t in ("terraform", "aws", "docker") if shutil.which(t) is None]
+    try:
+        cli = envmod.container_cli()
+    except ValueError as exc:
+        return ProbeOutcome(State.PENDING, str(exc))
+    missing = [t for t in ("terraform", "aws") if shutil.which(t) is None]
+    if not shutil.which(cli):
+        missing.append(cli if os.environ.get("CONTAINER_CLI") else "docker / finch / podman")
     if missing:
         return ProbeOutcome(State.PENDING, f"설치되지 않음: {', '.join(missing)}")
     version = await terraform_version(sh)
@@ -181,6 +214,9 @@ async def tools_present(env: Env, sh: Shell) -> ProbeOutcome:
             f"Terraform {'.'.join(map(str, version))} 입니다. 1.6 이상이 필요합니다 "
             "(macOS: brew install hashicorp/tap/terraform).",
         )
+    sdk_error = await _provisioner_sdk_error(env, sh)
+    if sdk_error:
+        return ProbeOutcome(State.PENDING, sdk_error)
     code, out = await sh.capture(_aws(env, "sts", "get-caller-identity"))
     if code != 0:
         return ProbeOutcome(State.PENDING, f"AWS 자격증명 없음: {out.strip()[:200]}")

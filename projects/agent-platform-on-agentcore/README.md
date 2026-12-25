@@ -83,7 +83,7 @@
 
 - AWS 계정과 관리자 수준 자격 증명. 기본 리전은 `ap-northeast-1`(도쿄)
 - Amazon Bedrock 의 Anthropic Claude 모델 접근 권한
-- Terraform, AWS CLI v2, Docker(`linux/amd64` 빌드 가능), Python 3.13, Node.js + Yarn
+- Terraform, AWS CLI v2, Docker·Finch·Podman 중 하나(`linux/amd64` 빌드 가능), Python 3.13, Node.js + Yarn
 
 ```bash
 ./install.sh                 # 배포 TUI 실행

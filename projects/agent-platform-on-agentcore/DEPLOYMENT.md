@@ -12,7 +12,7 @@ Registry, Gateway 툴, Knowledge Base, 운영 메뉴를 사용할 수 있습니�
 | [1](#1-계정-단위-설정-1회) | Transaction Search | AWS CLI |
 | [2](#2-terraform-state-백엔드) | state 버킷·잠금 테이블 | Terraform (`infra/bootstrap`) |
 | [3](#3-인프라-1차-apply) | VPC·ALB·ECS·Cognito·DynamoDB·S3·IAM·Lambda 툴 Gateway·Registry·Guardrail | Terraform (`infra/envs/standalone`) |
-| [4](#4-이미지-빌드와-서비스-기동) | web/server 이미지 → ECS 기동 | Docker, Terraform |
+| [4](#4-이미지-빌드와-서비스-기동) | web/server 이미지 → ECS 기동 | Docker·Finch·Podman 또는 CodeBuild, Terraform |
 
 **추가 배포** (선택, 서로 독립)
 
@@ -51,14 +51,25 @@ Runtime 에이전트를 붙일 때 Memory 생성 단계를 건너뛸 수 있습�
 | --- | --- | --- |
 | Terraform | ≥ 1.6 | 인프라 (Homebrew 기본 `terraform` 은 1.5.7 이므로 `hashicorp/tap/terraform` 으로 설치) |
 | AWS CLI | v2 | 계정 설정 |
-| Docker | `linux/amd64` 빌드 가능 | web/server 이미지 |
-| Python | 3.13 | 인스톨러, 배포 스크립트 |
+| Docker, Finch 또는 Podman | `linux/amd64` 빌드 가능 | 로컬 web/server 이미지 빌드 |
+| Python | 3.13, boto3 및 botocore ≥ 1.43.78 | Registry·Gateway Terraform 헬퍼 |
 | `bedrock-agentcore-starter-toolkit` | 최신 | `agentcore` CLI (Runtime 에이전트를 붙일 때만) |
 | `curl` | — | 배포 스크립트의 Registry 등록 |
 
 ```bash
 pip install bedrock-agentcore-starter-toolkit
 aws sts get-caller-identity   # 배포할 계정이 맞는지 확인
+```
+
+인스톨러는 가상환경에 boto3를 설치합니다. 수동 배포는 프로젝트 루트에서 다음을 한 번 실행하고,
+이후 Terraform을 실행하는 셸마다 가상환경을 활성화합니다. `registry_python_bin`을 따로 지정했다면
+그 인터프리터에도 같은 SDK가 필요합니다. 기존 Registry의 삭제 명령에는 생성 시의 Python 경로가
+저장되므로 기존 설정과 가상환경은 destroy까지 유지합니다.
+
+```bash
+python3.13 -m venv installer/.venv
+source installer/.venv/bin/activate
+python -m pip install -r installer/requirements.txt
 ```
 
 **권한과 리전**
@@ -184,10 +195,15 @@ terraform init -backend-config=backend.hcl
 ### tfvars 작성
 
 ```bash
-install -m 600 terraform.tfvars.example terraform.tfvars
+test -e terraform.tfvars || install -m 600 terraform.tfvars.example terraform.tfvars
 ```
 
-필수 값은 Cognito 초기 사용자 두 명입니다. `admin_email` 은 `admin` 그룹(운영·
+새 배포용 예제의 `bucket_suffix = "-<account-id>"`는 그대로 사용합니다. Terraform이 현재
+AWS 계정 ID를 넣어 S3 버킷 이름을 만듭니다. 기존 배포의 설정을 복원할 때는 원래 접미사를
+사용하세요. 기존 이름에 접미사가 없었다면 빈 문자열(`""`)입니다. 인스톨러에서는 설정의
+Required 탭에서 **새 스택에 계정 ID 접미사 사용**을 눌러 같은 값을 채울 수 있습니다.
+
+Cognito 초기 사용자 두 명의 값을 입력합니다. `admin_email` 은 `admin` 그룹(운영·
 Settings·레지스트리 승인 권한), `user_email` 은 일반 사용자로 만들어집니다. 비밀번호는
 Cognito 정책상 대문자·소문자·숫자를 포함해 8자 이상이어야 합니다.
 
@@ -216,7 +232,7 @@ user_password  = "<choose-a-password>"
 | `guardrail_grounding_threshold` | `0` (꺼짐) | 지식 베이스를 쓴 답변을 검색된 문서와 대조. 근거 점수가 이 값(예: `0.7`)보다 낮으면 답변 아래에 주의 문구. 답변을 막지는 않고, 검사마다 Guardrail 호출 비용이 듭니다 등급은 `guardrail_tier` 를 따르며, 프로바이더가 이 정책의 등급을 아직 받지 않아 apply 중 `registry_python_bin` 의 Python(botocore 필요)이 API 로 지정합니다 |
 | `guardrail_denied_topics` | 비어 있음 | 금지 주제. 이름(영문) = 정의(한국어 가능) |
 | `alert_email` | `""` | CloudWatch 알람 SNS 구독 주소 |
-| `bucket_suffix` | `""` | S3 버킷 이름이 이미 쓰이고 있으면 `-<account-id>` 등을 덧붙임 |
+| `bucket_suffix` | `""` | 새 배포용 예제는 `-<account-id>`를 사용. 기존 값 변경 시 버킷 교체 |
 | `enable_agent_registry` | `true` | 조직 SCP 가 Registry API 를 막는 경우 `false` |
 | `guardrail_tier` | `STANDARD` | Guardrail 등급. `CLASSIC` 은 영어·프랑스어·스페인어만 판정해 한국어 입력은 걸러지지 않습니다. `STANDARD` 는 같은 지역권(us/eu/apac) 안의 리전으로 평가를 보냅니다 |
 
@@ -253,6 +269,10 @@ terraform apply -var desired_count=0
 
 ## 4. 이미지 빌드와 서비스 기동
 
+인스톨러는 Docker, Finch, Podman 순서로 설치된 CLI를 찾아 ECR 로그인·빌드·푸시에
+사용합니다. 직접 선택하려면 `CONTAINER_CLI=finch ./install.sh`처럼 실행합니다.
+수동 빌드에서는 아래 `CONTAINER_CLI`를 사용할 CLI로 설정합니다.
+
 ```bash
 cd ../../..   # 프로젝트 루트
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
@@ -260,20 +280,64 @@ REGION=ap-northeast-1
 PROJECT=bap
 ECR=$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com
 
-aws ecr get-login-password --region $REGION \
-  | docker login --username AWS --password-stdin $ECR
+(
+set -eo pipefail
+CONTAINER_CLI=${CONTAINER_CLI:-docker}
+aws ecr get-login-password --region "$REGION" \
+  | "$CONTAINER_CLI" login --username AWS --password-stdin "$ECR"
 
-docker build --platform linux/amd64 -t $ECR/$PROJECT/server:latest ./server
-docker push $ECR/$PROJECT/server:latest
-
-docker build --platform linux/amd64 -t $ECR/$PROJECT/web:latest ./web
-docker push $ECR/$PROJECT/web:latest
+for component in server web; do
+  image="$ECR/$PROJECT/$component:latest"
+  "$CONTAINER_CLI" build --platform linux/amd64 -t "$image" "./$component"
+  if [ "$CONTAINER_CLI" = finch ]; then
+    finch push --platform linux/amd64 "$image"
+  else
+    "$CONTAINER_CLI" push "$image"
+  fi
+done
+)
 ```
 
 `--platform linux/amd64` 는 빼면 안 됩니다. Fargate 태스크가 x86_64 로 뜨므로 Apple
 Silicon 에서 기본값으로 빌드한 arm64 이미지는 크래시 루프에 빠집니다.
 
-`terraform.tfvars` 에 이미지 URI 를 넣고 다시 apply 합니다.
+### Apple Silicon에서 QEMU 빌드가 실패할 때
+
+`yarn build`에서 `qemu: uncaught target signal 11` 또는 종료 코드 139가 발생하면
+네이티브 x86_64 CodeBuild에서 같은 커밋의 server와 web을 빌드할 수 있습니다.
+
+1. 1차 apply로 ECR 리포지토리 두 개가 생성된 리전에 CodeBuild 프로젝트를 만듭니다.
+   소스는 배포할 GitHub 저장소, 환경은 **EC2 · Linux x86_64 · Ubuntu standard:7.0**,
+   컴퓨팅은 **Medium**, Docker용 **Privileged** 모드, 출력 아티팩트는 **없음**을 선택합니다.
+2. Buildspec 경로를 `projects/agent-platform-on-agentcore/installer/buildspec-images.yml`로
+   지정합니다. Terraform의 `project`가 `bap` 이외의 값이면 CodeBuild 환경 변수 `PROJECT`에
+   같은 값을 넣습니다. 서비스 역할에는 빌드 로그 그룹의 `logs:CreateLogStream`과
+   `logs:PutLogEvents`가 필요합니다. 그룹을 미리 만들지 않았다면 `logs:CreateLogGroup`도
+   허용합니다. ECR에는 `ecr:GetAuthorizationToken`과
+   두 리포지토리에 대한 `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`,
+   `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage` 권한이 필요합니다.
+3. 저장소에 푸시된 배포 커밋으로 시작합니다. CodeBuild가 `SUCCEEDED`이면 로그 끝에 출력된
+   `server_image`와 `web_image` 두 줄을 `terraform.tfvars`에 넣고 아래 2차 apply를
+   실행합니다. 인스톨러에서는 설정 화면에 두 URI를 저장한 뒤 대시보드에서 `r`로
+   새로 고치고 2차 apply를 실행합니다.
+
+```bash
+REGION=ap-northeast-1     # ECR과 CodeBuild 프로젝트를 만든 리전
+BUILD_PROJECT=bap-images  # 위에서 만든 CodeBuild 프로젝트 이름
+BUILD_ID=$(aws codebuild start-build --region "$REGION" --project-name "$BUILD_PROJECT" \
+  --source-version "$(git rev-parse HEAD)" --query build.id --output text)
+aws codebuild batch-get-builds --region "$REGION" --ids "$BUILD_ID" \
+  --query 'builds[0].[buildStatus,currentPhase]' --output text
+```
+
+마지막 명령을 다시 실행해 `SUCCEEDED`를 확인합니다. 새 역할로 시작한 빌드가 `QUEUED`
+단계에서 `logs:CreateLogStream` 권한 오류로 끝나면, 해당 로그 그룹에 대한 권한을 확인하고
+IAM 변경이 전파된 뒤 `start-build`부터 다시 실행합니다.
+
+### 2차 apply
+
+로컬 빌드는 아래와 같이 `terraform.tfvars`에 이미지 URI를 넣습니다.
+CodeBuild를 사용했다면 로그에 출력된 커밋 태그를 사용합니다.
 
 ```hcl
 server_image = "<account-id>.dkr.ecr.ap-northeast-1.amazonaws.com/bap/server:latest"

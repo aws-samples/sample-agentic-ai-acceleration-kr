@@ -15,15 +15,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from installer.core import diagnose  # noqa: E402
 
 
-def test_name_collision_points_at_the_project_prefix_and_bucket_suffix():
-    """Two stacks in one account share the bap-* prefix, so the fix is a
-    different prefix (or bucket suffix)."""
-    out = diagnose.explain(
-        "Error creating S3 bucket: BucketAlreadyExists: The requested bucket name is not available"
-    )
-    assert out is not None
-    assert "project" in out
-    assert "bucket_suffix" in out
+def test_bucket_collision_distinguishes_another_account_from_our_own():
+    out = diagnose.explain("Error creating S3 bucket: BucketAlreadyExists")
+    assert "다른 계정" in out and "bucket_suffix" in out
+    assert "project" not in out
+    assert "이 계정" in diagnose.explain("BucketAlreadyOwnedByYou")
+
+
+def test_qemu_crash_points_to_the_native_image_build():
+    assert "CodeBuild" in diagnose.explain("qemu: uncaught target signal 11")
 
 
 def test_state_lock_extracts_the_id_for_force_unlock():

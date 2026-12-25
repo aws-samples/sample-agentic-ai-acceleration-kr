@@ -42,6 +42,7 @@ def test_required_tab_matches_the_rule():
     fields = values.load_fields(ENV)
     required = {f.variable.name for f in fields if f.tab == "required"}
     assert required == {
+        "bucket_suffix",
         "admin_email", "admin_password", "user_email", "user_password",
         "bedrock_model_id",
         # Who may reach the platform, and whether it is encrypted, are decided

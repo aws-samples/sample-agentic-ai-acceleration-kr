@@ -96,6 +96,7 @@ def test_variable_without_description_is_empty_not_none():
 def test_required_is_no_default_plus_one_explicit_exception():
     required = {v.name for v in hcl.parse_variables(STANDALONE_VARS) if v.required}
     assert required == {
+        "bucket_suffix",
         "admin_email", "admin_password",
         "user_email", "user_password",
         "bedrock_model_id",     # model choice must not be silently defaulted

@@ -11,7 +11,7 @@ from pathlib import Path
 from shlex import quote
 
 from installer.core import probe
-from installer.core.env import Env, resolve_project, resolve_region
+from installer.core.env import Env, container_cli, resolve_project, resolve_region
 from installer.core.probe import Probe, State
 from installer.core.runner import Command
 
@@ -103,7 +103,7 @@ def build_plan(env: Env) -> Plan:
     steps: list[Step] = [
         Step(
             id="preflight",
-            title="사전 점검 (terraform / aws / docker / 자격증명)",
+            title="사전 점검 (Terraform / AWS CLI / 컨테이너 CLI / Python SDK / 자격증명)",
             requires=(),
             action=None,
             probe=probe.tools_present,
@@ -182,7 +182,7 @@ def build_plan(env: Env) -> Plan:
             requires=("first_apply",),
             action=FileWrite(
                 target="images",
-                description="ECR 로그인 → docker build/push ×2 → tfvars 에 URI 기록",
+                description="ECR 로그인 → 이미지 build/push ×2 → tfvars 에 URI 기록",
             ),
             probe=probe.images_pushed,
         ),
@@ -259,7 +259,7 @@ def operations(env: Env) -> tuple[Operation, ...]:
         Operation(
             id="rebuild",
             title="이미지 재빌드 & push",
-            action=FileWrite(target="images", description="docker build/push ×2"),
+            action=FileWrite(target="images", description="이미지 build/push ×2"),
         ),
         Operation(
             id="logs",
@@ -306,6 +306,7 @@ def build_commands(env: Env, step_id: str, values: dict) -> tuple[Command, ...]:
     if step_id != "images":
         raise KeyError(step_id)
 
+    cli = container_cli()
     account = values["account_id"]
     region, _ = resolve_region(env)
     registry = registry_host(env, account)
@@ -315,9 +316,9 @@ def build_commands(env: Env, step_id: str, values: dict) -> tuple[Command, ...]:
     project, _ = resolve_project(env)
 
     login = Command(
-        argv=("sh", "-c",
+        argv=("bash", "-o", "pipefail", "-c",
               f"aws ecr get-login-password --region {quote(region)} | "
-              f"docker login --username AWS --password-stdin {quote(registry)}")
+              f"{cli} login --username AWS --password-stdin {quote(registry)}")
     )
     out: list[Command] = [login]
     for component in ("server", "web"):
@@ -325,7 +326,7 @@ def build_commands(env: Env, step_id: str, values: dict) -> tuple[Command, ...]:
         out.append(
             Command(
                 argv=(
-                    "docker", "build",
+                    cli, "build",
                     # ECS task definitions set no runtimePlatform, so Fargate
                     # runs x86_64. An arm64 image crash-loops with only a
                     # CloudWatch trail to explain it.
@@ -334,5 +335,7 @@ def build_commands(env: Env, step_id: str, values: dict) -> tuple[Command, ...]:
                 )
             )
         )
-        out.append(Command(argv=("docker", "push", image)))
+        # Finch's containerd image store can hold more than one platform per tag.
+        push_platform = ("--platform", "linux/amd64") if cli == "finch" else ()
+        out.append(Command(argv=(cli, "push", *push_platform, image)))
     return tuple(out)

@@ -35,5 +35,7 @@ if [[ ! -f "$STAMP" || "$REQ" -nt "$STAMP" ]]; then
   touch "$STAMP"
 fi
 
+# Terraform helpers including destroy hooks invoke python3 through PATH.
+export PATH="$VENV/bin:$PATH"
 cd "$ROOT_DIR"
 exec "$VENV/bin/python" -m installer "$@"
