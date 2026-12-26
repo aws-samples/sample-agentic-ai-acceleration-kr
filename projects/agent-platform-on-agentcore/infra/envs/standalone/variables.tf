@@ -218,7 +218,8 @@ variable "browser_screenshot_bucket" {
     it on `up` (it is named "<project>-builtin-tools-<account>"). Setting it lets the
     chat re-render a browser screenshot after the Lambda's presigned URL has expired;
     empty leaves that route reporting 503 and the image simply stops loading after an
-    hour.
+    hour. A stack with more than one such gateway (one per `--project`) lists every
+    bucket, comma-separated.
   EOT
   type        = string
   default     = ""
@@ -227,7 +228,14 @@ variable "browser_screenshot_bucket" {
 variable "alert_email" {
   type        = string
   default     = ""
-  description = "Address subscribed to the insights alerts topic. Empty disables it, so a fresh apply is silent."
+  description = "Default email for CloudWatch alarms and enabled registry approval notifications. Empty disables email subscriptions."
+}
+
+variable "alarm_notification_email" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "CloudWatch alarm email override. Leave empty to use alert_email."
 }
 
 variable "alb_ingress_cidrs" {
@@ -278,7 +286,7 @@ variable "enable_agent_registry" {
 }
 
 variable "bucket_suffix" {
-  description = "Optional suffix for S3 bucket global uniqueness, passed to the s3 modules. Empty keeps the bare <project>-<purpose>-<region> names; set e.g. -<account_id> for a stack whose bare names collide."
+  description = "새 스택은 -<account-id> 를 입력하면 배포 계정 ID가 붙습니다. 기존 스택은 빈 값이나 지정한 접미사를 유지하세요. 변경하면 버킷이 교체됩니다."
   type        = string
   default     = ""
 }
@@ -308,7 +316,7 @@ variable "registry_tool_on_gateway" {
 }
 
 variable "registry_python_bin" {
-  description = "Python interpreter for the local-exec helper scripts in the agent_registry and mcp_gateway modules (needs botocore >= 1.43: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
+  description = "Python interpreter for the local-exec helper scripts in the agent_registry and mcp_gateway modules (needs boto3 and botocore >= 1.43.78: agent-registry-control, Gateway connector targets). Defaults to system python3; override with a venv python where that is too old."
   type        = string
   default     = "python3"
 }
@@ -362,7 +370,7 @@ variable "oidc_admin_groups" {
 }
 
 variable "oidc_admin_emails" {
-  description = "Entra sign-in emails that get the admin role regardless of group."
+  description = "Admin mailboxes matched against the signed email claim only when email_verified is true. Use oidc_admin_groups for issuers without that claim."
   type        = list(string)
   default     = []
 }
@@ -393,6 +401,41 @@ variable "policy_mode" {
   default     = "ENFORCE"
 }
 
+variable "identity_gate_mode" {
+  type        = string
+  description = "Verify the caller's turn pass on gateway tool calls. enforce refuses invalid passes. Explicitly select log_only to observe decisions, or off to disable the gate."
+  default     = "enforce"
+
+  validation {
+    condition     = contains(["off", "log_only", "enforce"], var.identity_gate_mode)
+    error_message = "identity_gate_mode must be off, log_only or enforce."
+  }
+}
+
+variable "identity_gate_service_role_names" {
+  type        = list(string)
+  description = "Names of IAM roles that may call a gateway with no person behind the call (a scheduled job, for example). Recorded as `service`. Empty: every call needs a person."
+  default     = []
+}
+
+variable "identity_gate_log_retention_days" {
+  type        = number
+  description = "Days the identity gate keeps its per-call record (who, which tool, allowed or not)."
+  default     = 90
+}
+
+variable "identity_gate_platform_gateway_ids" {
+  type        = list(string)
+  description = "Gateways every agent may reach besides the Lambda tool gateway: the built-in tools gateway (infra/builtin_tools_gateway/deploy.py prints its id). Without it, a runtime whose MCP_GATEWAY_URL is that gateway has every tool call recorded as gateway_not_allowed, and refused under enforce."
+  default     = []
+}
+
+variable "identity_gate_runtime_role_name" {
+  type        = string
+  description = "Name of the IAM role the runtime agents run as, which a runtime turn's tool calls must arrive under. Empty = <project>-agent-runtime (modules/agent_runtime_role). Set it when the runtimes were deployed with another role, e.g. the toolkit's AmazonBedrockAgentCoreSDKRuntime-*."
+  default     = ""
+}
+
 variable "team_shared_actions" {
   type        = list(string)
   description = "Fully-qualified Cedar actions (<target>___<tool>) every team role may call on the MCP gateway beyond its own tools; the server adds them to each team's policies (TEAM_SHARED_ACTIONS). Empty = the web-search connector's tool (<project>-web-search___WebSearch) when web_search_backend = agentcore, else none. Every entry must exist on the gateway: an unknown action fails the policy."
@@ -405,15 +448,25 @@ variable "extra_platform_role_names" {
   default     = []
 }
 
+variable "tool_grant_max_days" {
+  type        = number
+  description = "Longest a personal grant of a write or team-only tool may last, in days (TOOL_GRANT_MAX_DAYS on the server)."
+  default     = 90
+  validation {
+    condition     = var.tool_grant_max_days >= 1
+    error_message = "tool_grant_max_days must be at least 1."
+  }
+}
+
 variable "demo_tools" {
   type        = bool
-  description = "Workshop mock tools (approve_expense, lookup_salary) on the Lambda tools target. They return canned results; leave off outside the workshop."
+  description = "Workshop mock tools (approve_expense, lookup_salary, create_ticket) on the Lambda tools target. They return canned results; leave off outside the workshop."
   default     = false
 }
 
 variable "demo_expense_teams" {
   type        = list(string)
-  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy, and approve_expense stays unreachable."
+  description = "With demo_tools: team names whose harness role (`<project>-harness-<team>`, made by the Organization page) may call approve_expense below the amount cap. Empty = no cap policy. After a fresh install with demo_tools on, an admin marks approve_expense and lookup_salary team-only on the Organization page (조직 → 도구); until then those two mock tools are open to platform agents."
   default     = []
 }
 
@@ -578,4 +631,33 @@ variable "waf_rate_limit" {
   description = "With enable_waf: requests one IP address may send in five minutes before WAF blocks it. An office behind one NAT address shares this budget, so size it for the whole office."
   type        = number
   default     = 2000
+}
+
+# ── App builder ──────────────────────────────────────────────────────────────
+# An agent that writes web apps in the chat (docs/app-builder.md). Two applies:
+# the first makes the image repository, then push the image, then an
+# administrator creates the agent on the Apps page.
+
+variable "enable_app_builder" {
+  description = "Offer the app builder agent. Needs enable_app_hosting: that is where what it builds is published. Off leaves the plan unchanged."
+  type        = bool
+  default     = false
+}
+
+variable "app_builder_image_tag" {
+  description = "Tag of the image in <project>/app-builder. Tags there are immutable: push a new one and change this to update."
+  type        = string
+  default     = "v1"
+}
+
+variable "app_builder_subnet_ids" {
+  description = "Run builder sessions in these subnets instead of AgentCore's own network, e.g. behind a Network Firewall that lists what they may reach. Inside a VPC they can also reach whatever the security groups allow there. Set together with app_builder_security_group_ids."
+  type        = list(string)
+  default     = []
+}
+
+variable "app_builder_security_group_ids" {
+  description = "Security groups for app_builder_subnet_ids."
+  type        = list(string)
+  default     = []
 }

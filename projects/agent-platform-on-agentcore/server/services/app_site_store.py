@@ -39,6 +39,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 import boto3
 from botocore.exceptions import ClientError
 
+from services.app_bundle_service import MAX_FILE_BYTES
+
 logger = logging.getLogger(__name__)
 
 PREVIEW = "preview"
@@ -109,7 +111,9 @@ def _http_get(url: str, cookie: str = "") -> Tuple[int, bytes]:
     request = urllib.request.Request(url, headers={"User-Agent": "agent-platform-app-hosting", **({"Cookie": cookie} if cookie else {})})
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as response:
-            return response.status, response.read(1024 * 1024)
+            # All of it: the caller hashes the page, and a page may be as large
+            # as a bundle lets one file be.
+            return response.status, response.read(MAX_FILE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         return exc.code, b""
 
@@ -251,7 +255,9 @@ class AppSiteStore:
             )
             keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
             if keys:
-                self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
+                response = self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
+                if response.get("Errors"):
+                    raise DeployError("게시 파일 일부를 삭제하지 못했습니다.")
             token = page.get("NextContinuationToken")
             if not token:
                 return
@@ -362,8 +368,21 @@ class AppSiteStore:
         decides again; people still allowed notice nothing."""
         self._require()
         key = _REVOKE_PREFIX + app_id if app_id else _REVOKE_ALL
-        stamp = str(int(time.time()) + 1)
-        self._write(lambda etag: self.kvs.put_key(KvsARN=self.kvs_arn, IfMatch=etag, Key=key, Value=stamp))
+        stamp = int(time.time()) + 1
+
+        def write(etag: str) -> None:
+            # A delayed retry from another task must never roll back a newer stamp.
+            try:
+                current = self.kvs.get_key(KvsARN=self.kvs_arn, Key=key)["Value"]
+            except ClientError as exc:
+                if _code(exc) != "ResourceNotFoundException":
+                    raise
+            else:
+                if int(current) >= stamp:
+                    return
+            self.kvs.put_key(KvsARN=self.kvs_arn, IfMatch=etag, Key=key, Value=str(stamp))
+        self._write(write)
+        logger.info("app.revoke app=%s", app_id or "*")
 
     # ── passes ───────────────────────────────────────────────────────────────
     def _key_pem(self) -> bytes:

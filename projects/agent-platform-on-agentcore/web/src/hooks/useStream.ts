@@ -1,11 +1,11 @@
 /**
  * Custom SSE stream hook to replace LangGraph SDK useStream
  */
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { ApiClient, NoActiveRunError, RunInFlightError } from "@/lib/api-client";
 import { isRefusal, withoutUnsentTurn } from "./refusedTurn.mjs";
-import type { Message } from "@/lib/api-types";
-import { randomId } from "@/lib/utils";
+import type { Message, QueuedTurn } from "@/lib/api-types";
+import { threadAllocator } from "./threadAllocation.mjs";
 // The last-resort settle for tool calls, kept as a pure function so it can be
 // tested without a renderer — see settleToolCalls.test.mjs.
 import { settlePendingToolCalls } from "./settleToolCalls.mjs";
@@ -19,6 +19,8 @@ import { closeToolUse } from "./closeToolUse.mjs";
 // The stored transcript minus the turn in flight, for reopening a busy thread —
 // see resumeRun.test.mjs.
 import { applyRunBaseline } from "./resumeRun.mjs";
+// Requests sent while a turn runs — see turnQueue.test.mjs.
+import { attachWhenStarted, promoteStarted, stillWaiting } from "./turnQueue.mjs";
 
 export interface StreamState<T = any> {
   values: T;
@@ -87,8 +89,23 @@ export function useStream<T = any>(options: UseStreamOptions) {
     isThreadLoading: false,
   });
 
+  // Requests waiting behind the turn in flight. The ref is what the stream
+  // loops read; the state is what the composer shows.
+  const [queued, setQueuedState] = useState<QueuedTurn[]>([]);
+  const queuedRef = useRef<QueuedTurn[]>([]);
+  const setQueued = useCallback((next: QueuedTurn[]) => {
+    queuedRef.current = next;
+    setQueuedState(next);
+  }, []);
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = state.messages;
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const currentThreadIdRef = useRef<string | null>(threadId);
+  const ensureThread = useMemo<() => Promise<string>>(
+    () => threadAllocator(threadId, () => apiClient.createThread()),
+    [threadId, apiClient],
+  );
   /**
    * Which thread the state below was loaded for.
    *
@@ -100,9 +117,9 @@ export function useStream<T = any>(options: UseStreamOptions) {
    */
   const loadedThreadIdRef = useRef<string | null | undefined>(undefined);
   /**
-   * The id an in-flight run invented for itself, until the sync effect has seen it.
+   * The allocated id of an in-flight run, until the sync effect has seen it.
    *
-   * A run started from a new chat picks its own thread id and reports it upward on
+   * A run started from a new chat receives its thread id and reports it upward on
    * `thread_created`, which puts it in the URL and so comes back as a *changed*
    * `threadId`. To the sync effect below that is indistinguishable from the user
    * clicking another thread — and it responded in kind: it aborted the very stream
@@ -661,6 +678,8 @@ export function useStream<T = any>(options: UseStreamOptions) {
                       const existingMcpApps = (prev.values as any)?.mcpApps || [];
                       const entry = {
                         recordId: eventData.recordId,
+                        recordRevision: eventData.recordRevision,
+                        serverToolName: eventData.serverToolName,
                         toolCallId: eventData.toolCallId,
                         toolName: eventData.toolName,
                         resourceUri: eventData.resourceUri,
@@ -676,7 +695,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
                           // run in flight replays the signal.
                           mcpApps: [
                             ...existingMcpApps.filter(
-                              (a: any) => a?.toolCallId !== entry.toolCallId,
+                              (a: any) => a?.toolCallId !== entry.toolCallId || a?.messageId !== entry.messageId,
                             ),
                             entry,
                           ],
@@ -788,8 +807,12 @@ export function useStream<T = any>(options: UseStreamOptions) {
                     // follows rebuilds under the same ids — kept, it would
                     // double up. See resumeRun.mjs.
                     const ids = Array.isArray(eventData.message_ids) ? eventData.message_ids : undefined;
+                    const waiting = queuedRef.current;
+                    setQueued(promoteStarted([], waiting, ids).queued);
                     setState((prev) => {
-                      const messages = applyRunBaseline(prev.messages, ids) as Message[];
+                      const messages = promoteStarted(
+                        applyRunBaseline(prev.messages, ids) as Message[], waiting, ids
+                      ).messages;
                       return {
                         ...prev,
                         messages,
@@ -1051,7 +1074,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
         }
       }
     },
-    [onThreadId, onFinish, onError, onCreated]
+    [onThreadId, onFinish, onError, onCreated, setQueued]
   );
   // Read through a ref by `submit` and the sync effect. `consume` is rebuilt
   // whenever a caller passes a fresh inline callback (useChat's onFinish is one),
@@ -1060,6 +1083,107 @@ export function useStream<T = any>(options: UseStreamOptions) {
   // run's own new thread read as a switch away from it.
   const consumeRef = useRef(consume);
   consumeRef.current = consume;
+
+  /**
+   * After a turn: stay with the conversation while the server works through
+   * the requests waiting behind it. Returns when none is left, or when the
+   * server holds them back (the turn failed, was stopped, or was refused).
+   */
+  const followQueue = useCallback(
+    async (targetThreadId: string, abortController: AbortController) => {
+      const here = () => !abortController.signal.aborted && currentThreadIdRef.current === targetThreadId;
+      while (here() && queuedRef.current.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          isLoading: true,
+          status: { label: "다음 요청을 시작하는 중", startedAt: Date.now() },
+        }));
+        const stream = await attachWhenStarted(
+          () => apiClient.attachThread(targetThreadId, abortController.signal),
+          { isIdle: (error) => error instanceof NoActiveRunError, signal: abortController.signal }
+        );
+        if (!here()) return;
+        if (stream) {
+          await consumeRef.current(stream, abortController, targetThreadId);
+          continue;
+        }
+        // No run to join: held, or already over. The stored record says which.
+        const thread: any = await apiClient.getThread(targetThreadId);
+        if (!here()) return;
+        const messages = Array.isArray(thread.values?.messages) ? thread.values.messages : [];
+        setQueued(stillWaiting(thread.queued_turns, messages));
+        setState((prev) => ({
+          ...prev,
+          values: { ...prev.values, ...thread.values, messages } as T,
+          messages,
+          isLoading: false,
+          status: undefined,
+        }));
+        return;
+      }
+    },
+    [apiClient, setQueued]
+  );
+
+  // Read through a ref by the sync effect, for the reason consumeRef is.
+  const followQueueRef = useRef(followQueue);
+  followQueueRef.current = followQueue;
+
+  /** Send a request while a turn is running. Rejects when it could not wait. */
+  const queueTurn = useCallback(
+    async (message: Message, config: Record<string, any>) => {
+      const targetThreadId = await ensureThread();
+      setQueued([...queuedRef.current, { message, config }]);
+      let started: boolean;
+      try {
+        const answer = await apiClient.queueTurn(targetThreadId, message, config);
+        if (currentThreadIdRef.current !== targetThreadId) return;
+        // The entry is in the list already. The answer's own list is not used:
+        // with two requests on their way it can be older than the screen, and
+        // would take the later one off it.
+        started = answer.started;
+      } catch (error) {
+        if (currentThreadIdRef.current === targetThreadId) {
+          setQueued(queuedRef.current.filter((q) => q.message.id !== message.id));
+        }
+        throw error;
+      }
+      // The turn ended while this was on its way and nobody is following the
+      // conversation any more. A reader still at work picks it up by itself.
+      if (started && !abortControllerRef.current) {
+        const abortController = new AbortController();
+        abortControllerRef.current = abortController;
+        // Not awaited: the request is accepted, and trouble following it must
+        // not read as a refusal that hands the text back to be sent again.
+        void followQueue(targetThreadId, abortController)
+          .catch((error) => {
+            if (abortController.signal.aborted) return;
+            setState((prev) => ({
+              ...prev,
+              isLoading: false,
+              status: undefined,
+              error: error instanceof Error ? error.message : String(error),
+            }));
+          })
+          .finally(() => {
+            if (abortControllerRef.current === abortController) abortControllerRef.current = null;
+          });
+      }
+    },
+    [apiClient, ensureThread, followQueue, setQueued]
+  );
+
+  const dropQueued = useCallback(
+    async (messageId: string) => {
+      const targetThreadId = currentThreadIdRef.current;
+      if (!targetThreadId) return;
+      const answer = await apiClient.dropQueuedTurn(targetThreadId, messageId);
+      if (currentThreadIdRef.current === targetThreadId) {
+        setQueued(stillWaiting(answer.queued_turns, messagesRef.current));
+      }
+    },
+    [apiClient, setQueued]
+  );
 
   const submit = useCallback(
     (
@@ -1071,9 +1195,6 @@ export function useStream<T = any>(options: UseStreamOptions) {
         interruptBefore?: string[];
         interruptAfter?: string[];
         command?: any;
-        /** The id a new thread should get, when something already used it —
-         *  attachments uploaded before the first turn live under it. */
-        threadId?: string;
       }
     ) => {
       // Stop any existing stream
@@ -1111,6 +1232,10 @@ export function useStream<T = any>(options: UseStreamOptions) {
 
       // Prepare request
       const requestBody: any = {};
+      // A held request sent on by hand leaves the queue; the server drops it
+      // in the write that adds it to the conversation.
+      const queuedBefore = queuedRef.current;
+      if (Array.isArray(values?.messages)) setQueued(stillWaiting(queuedBefore, values.messages));
       if (values) {
         requestBody.values = values;
       }
@@ -1154,38 +1279,36 @@ export function useStream<T = any>(options: UseStreamOptions) {
         });
       }
 
-      // Use current thread ID or create new one
-      // If threadId prop is null, always generate a new UUID (don't reuse ref)
-      // This ensures we create a new thread when starting fresh
-      const targetThreadId =
-        threadId ?? options?.threadId ?? (currentThreadIdRef.current || randomId());
-
-      // Claim the id before the request goes out, so that when it comes back as a
-      // changed `threadId` prop the sync effect recognises it as this run's own
-      // doing rather than a thread switch to abort. See adoptedThreadIdRef.
-      if (threadId !== targetThreadId) {
-        adoptedThreadIdRef.current = targetThreadId;
-        currentThreadIdRef.current = targetThreadId;
-      }
-
-      // Start streaming. One retry on "a run is still in flight": right after
-      // Stop the server is still saving the interrupted turn for a moment, and
-      // a user who stops and immediately sends again should not see an error
-      // for that. A second 409 is reported — something is genuinely running.
-      const startRun = async (): Promise<ReadableStream<Uint8Array>> => {
+      let turnRequested = false;
+      const startRun = async () => {
+        const targetThreadId = await ensureThread();
+        if (abortController.signal.aborted) return;
+        if (threadId !== targetThreadId) {
+          adoptedThreadIdRef.current = targetThreadId;
+          currentThreadIdRef.current = targetThreadId;
+        }
+        turnRequested = true;
+        let stream: ReadableStream<Uint8Array>;
         try {
-          return await apiClient.streamThread(targetThreadId, requestBody, abortController.signal);
+          stream = await apiClient.streamThread(targetThreadId, requestBody, abortController.signal);
         } catch (error) {
           if (!(error instanceof RunInFlightError) || abortController.signal.aborted) throw error;
           await new Promise((resolve) => setTimeout(resolve, 800));
-          if (abortController.signal.aborted) throw error;
-          return await apiClient.streamThread(targetThreadId, requestBody, abortController.signal);
+          if (abortController.signal.aborted) return;
+          stream = await apiClient.streamThread(targetThreadId, requestBody, abortController.signal);
         }
+        await consumeRef.current(stream, abortController, targetThreadId);
+        await followQueue(targetThreadId, abortController);
       };
       startRun()
-        .then((stream) => consumeRef.current(stream, abortController, targetThreadId))
+        .finally(() => {
+          // Nobody is reading any more; queueTurn looks at this.
+          if (abortControllerRef.current === abortController) abortControllerRef.current = null;
+        })
         .catch((error) => {
           if (!abortController.signal.aborted) {
+            // It never ran, so if it had been waiting it still is.
+            if (!turnRequested || isRefusal(error)) setQueued(queuedBefore);
             setState((prev) => ({
               ...prev,
               isLoading: false,
@@ -1196,7 +1319,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
               // A refused turn never ran: its message comes off the screen
               // again (the composer puts the text back), so it is neither shown
               // twice nor sent as history with the next turn.
-              messages: isRefusal(error)
+              messages: (!turnRequested || isRefusal(error))
                 ? withoutUnsentTurn(settlePendingToolCalls(closeOpenApprovals(prev.messages)))
                 : settlePendingToolCalls(closeOpenApprovals(prev.messages)),
               // Surfaced in the UI, not just handed to onError: the callers use
@@ -1206,13 +1329,13 @@ export function useStream<T = any>(options: UseStreamOptions) {
               // Only a 4xx: after a 5xx or a dropped connection the run may be
               // going on the server, and offering the text back invites a
               // second copy of the same turn.
-              refused: isRefusal(error),
+              refused: (!turnRequested || isRefusal(error)),
             }));
             onError?.(error);
           }
         });
     },
-    [threadId, apiClient, onError]
+    [threadId, apiClient, ensureThread, onError, followQueue, setQueued]
   );
 
   const stop = useCallback(() => {
@@ -1286,6 +1409,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
       }
       
       // Reset loading state
+      setQueued([]);
       setState((prev) => ({
         ...prev,
         isLoading: false,
@@ -1314,6 +1438,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
               // Messages are stored in thread.values.messages
               const threadValues = thread.values || {};
               const threadMessages = Array.isArray(threadValues.messages) ? threadValues.messages : [];
+              setQueued(stillWaiting(thread.queued_turns, threadMessages));
 
               if (thread.status === "busy") {
                 // A run is in flight on the server. Show the stored transcript and
@@ -1331,6 +1456,7 @@ export function useStream<T = any>(options: UseStreamOptions) {
                 apiClient
                   .attachThread(threadId, abortController.signal)
                   .then((stream) => consumeRef.current(stream, abortController, threadId))
+                  .then(() => followQueueRef.current(threadId, abortController))
                   .catch(async (error) => {
                     if (abortController.signal.aborted || currentThreadIdRef.current !== threadId) return;
                     if (error instanceof NoActiveRunError) {
@@ -1360,6 +1486,9 @@ export function useStream<T = any>(options: UseStreamOptions) {
                       status: undefined,
                       error: error instanceof Error ? error.message : String(error),
                     }));
+                  })
+                  .finally(() => {
+                    if (abortControllerRef.current === abortController) abortControllerRef.current = null;
                   });
                 return;
               }
@@ -1392,10 +1521,14 @@ export function useStream<T = any>(options: UseStreamOptions) {
         });
       }
     }
-  }, [threadId, apiClient]);
+  }, [threadId, apiClient, setQueued]);
 
   return {
     ...state,
+    queued,
+    queueTurn,
+    dropQueued,
+    ensureThread,
     submit,
     stop,
     addMessage,

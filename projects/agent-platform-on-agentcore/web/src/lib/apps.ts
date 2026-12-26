@@ -24,6 +24,25 @@ export type AppStep =
   | "reconcile";
 
 /** The bundle's files as stored, after validation. */
+/** The conversation artifact a version was published from. */
+export interface VersionSource {
+  artifact_id: string;
+  artifact_version: number;
+  thread_id: string;
+  title: string;
+}
+
+/** Names the artifact an upload comes from; the server looks up the rest. */
+export interface ArtifactRef {
+  artifactId: string;
+  version: number;
+}
+
+export interface VersionFile {
+  path: string;
+  size: number;
+}
+
 export interface AppVersion {
   n: number;
   sha256: string;
@@ -31,6 +50,9 @@ export interface AppVersion {
   files: number;
   uploaded_by_email: string;
   uploaded_at: string;
+  /** Empty on versions uploaded before this was recorded. */
+  filename?: string;
+  source?: VersionSource | null;
   warnings: string[];
   external_refs: string[];
 }
@@ -210,6 +232,24 @@ export function listApps(): Promise<AppsListing> {
   return request<AppsListing>("/api/apps");
 }
 
+/** The agent that writes apps in the chat, if this deployment has one. */
+export interface BuilderStatus {
+  configured: boolean;
+  harness_arn: string | null;
+  status: string | null;
+  /** It runs an older image than the deployment names. */
+  outdated: boolean;
+}
+
+export function getBuilder(): Promise<BuilderStatus> {
+  return request<BuilderStatus>("/api/apps/builder");
+}
+
+/** Admin: create the builder, or move it to the deployment's current image. */
+export function ensureBuilder(): Promise<BuilderStatus> {
+  return request<BuilderStatus>("/api/apps/builder", { method: "POST" });
+}
+
 export function getApp(appId: string): Promise<AppView> {
   return request<AppView>(`/api/apps/${encodeURIComponent(appId)}`);
 }
@@ -226,18 +266,38 @@ export function createApp(input: {
   title: string;
   description: string;
   file: File;
+  source?: ArtifactRef;
 }): Promise<AppView> {
   const form = new FormData();
   form.append("app_id", input.appId);
   form.append("title", input.title);
   form.append("description", input.description);
   form.append("file", input.file);
+  appendSource(form, input.source);
   return requestForm<AppView>("/api/apps", form);
 }
 
-export function addAppVersion(appId: string, file: File): Promise<AppView> {
+function appendSource(form: FormData, source?: ArtifactRef) {
+  if (!source) return;
+  form.append("artifact_id", source.artifactId);
+  form.append("artifact_version", String(source.version));
+}
+
+/** The files a version is made of, read from the stored bundle. */
+export function listVersionFiles(appId: string, n: number): Promise<VersionFile[]> {
+  return request<VersionFile[]>(
+    `/api/apps/${encodeURIComponent(appId)}/versions/${n}/files`
+  );
+}
+
+export function addAppVersion(
+  appId: string,
+  file: File,
+  source?: ArtifactRef
+): Promise<AppView> {
   const form = new FormData();
   form.append("file", file);
+  appendSource(form, source);
   return requestForm<AppView>(`/api/apps/${encodeURIComponent(appId)}/versions`, form);
 }
 

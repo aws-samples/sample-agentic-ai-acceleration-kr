@@ -39,10 +39,12 @@ function SortableWidgetItem({
   id,
   widget,
   config,
+  sortable,
 }: {
   id: string;
   widget: Widget;
   config: WidgetConfig;
+  sortable: boolean;
 }) {
   const {
     attributes,
@@ -53,6 +55,7 @@ function SortableWidgetItem({
     isDragging,
   } = useSortable({
     id,
+    disabled: !sortable,
     strategy: verticalListSortingStrategy,
   });
 
@@ -72,19 +75,20 @@ function SortableWidgetItem({
       ref={setNodeRef}
       style={style}
       className={cn(
-        "rounded-lg border border-border bg-card text-card-foreground shadow-xs",
+        "min-w-0 rounded-lg border border-border bg-card text-card-foreground shadow-xs",
         spanClass(widget.span),
+        widget.span === "half" && "@max-2xl:col-span-2",
       )}
     >
-      {/* Same header as SectionCard (py-3, hairline, text-sm semibold). The whole
-          bar is the drag handle, so it carries the grab cursor, not just the grip. */}
-      <div
-        className="flex items-center gap-2 border-b border-border px-4 py-3 cursor-grab active:cursor-grabbing"
-        {...attributes}
-        {...listeners}
-      >
-        <GripVertical className="size-4 shrink-0 text-muted-foreground" />
+      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
         <h3 className="text-base font-semibold tracking-tight">{config.title}</h3>
+        {sortable && (
+          <button type="button"
+            className="cursor-grab rounded p-1 text-muted-foreground hover:bg-muted focus-visible:outline-ring active:cursor-grabbing"
+            {...attributes} {...listeners} aria-label={`${config.title} 순서 변경`}>
+            <GripVertical className="size-4" />
+          </button>
+        )}
       </div>
       {/*
        * `@container` so the plots inside size against this card, not the viewport.
@@ -134,8 +138,8 @@ export function WidgetGrid({
     return (
       <EmptyState
         icon={ChartColumn}
-        title="모든 위젯이 숨겨져 있습니다"
-        description="설정에서 위젯을 다시 표시하세요."
+        title="이 화면의 위젯이 모두 숨겨져 있습니다"
+        description="위젯 설정에서 표시할 항목을 선택하세요."
       />
     );
   }
@@ -150,11 +154,12 @@ export function WidgetGrid({
         items={visible.map((w: Widget) => w.id)}
         strategy={verticalListSortingStrategy}
       >
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-2 gap-4">
           {visible.map((widget: Widget) => (
             <SortableWidgetItem
               key={widget.id}
               id={widget.id}
+              sortable={visible.length > 1}
               widget={widget}
               config={registry[widget.id as WidgetId]}
             />

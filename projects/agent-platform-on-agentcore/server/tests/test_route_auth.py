@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.auth as auth  # noqa: E402
 import routes.artifacts as artifact_routes  # noqa: E402
+import routes.config as config_routes  # noqa: E402
 import routes.insights as insights_routes  # noqa: E402
 import routes.mcp as mcp_routes  # noqa: E402
 import routes.mcp_apps as mcp_apps_routes  # noqa: E402
@@ -57,6 +58,7 @@ class Route:
 
 
 ROUTES = [
+    Route("GET", "/api/config/browser-screenshots", False),
     # threads — every one only needs a session, writes included: this is chat.
     Route("GET", "/threads/t1", False),
     Route("GET", "/threads", False),
@@ -161,6 +163,7 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/apps/validate", False),
     Route("GET", "/api/apps/{app_id}", False),
     Route("GET", "/api/apps/{app_id}/thumbnail/{n}", False),
+    Route("GET", "/api/apps/{app_id}/versions/{n}/files", False),
     Route("DELETE", "/api/apps/{app_id}", False),
     Route("POST", "/api/apps/{app_id}/versions", False),
     Route("POST", "/api/apps/{app_id}/publish", False),
@@ -197,9 +200,20 @@ GATED_ELSEWHERE = [
     Route("PATCH", "/api/org/users/{sub}", True),
     Route("POST", "/api/org/users/{sub}/reset-password", True),
     Route("DELETE", "/api/org/users/{sub}", True),
+    # Personal tool grants: a person asks (session only), an admin decides.
+    Route("GET", "/api/tool-grants/mine", False),
+    Route("GET", "/api/tool-grants/access", False),
+    Route("POST", "/api/tool-grants/requests", False, body={}),
+    Route("DELETE", "/api/tool-grants/requests/{tool}", False),
+    Route("GET", "/api/org/grants", True),
+    Route("POST", "/api/org/grants/{sub}/{tool}/approve", True, body={}),
+    Route("POST", "/api/org/grants/{sub}/{tool}/reject", True, body={}),
+    Route("POST", "/api/org/grants/{sub}/{tool}/revoke", True, body={}),
+    Route("PUT", "/api/org/grants/{sub}/{tool}", True, body={}),
     Route("GET", "/api/org/drift", True),
     Route("GET", "/api/org/audit", True),
     Route("GET", "/api/org/tools", True),
+    Route("PUT", "/api/org/tools/{tool}", True, body={"write": False, "team_only": False}),
     # Called once after an OIDC login with the fresh id_token (test_auth_routes.py).
     Route("POST", "/api/auth/session", False),
     Route("GET", "/api/registry/info", False),
@@ -207,8 +221,8 @@ GATED_ELSEWHERE = [
     Route("GET", "/api/registry/records/r1", False),
     Route("GET", "/api/registry/records/r1/defaults", False),
     Route("GET", "/api/registry/search", False),
-    Route("GET", "/api/registry/runtimes", False),
-    Route("GET", "/api/registry/gateways", False),
+    Route("GET", "/api/registry/runtimes", True),
+    Route("GET", "/api/registry/gateways", True),
     Route("GET", "/api/registry/deployed", False),
     Route("POST", "/api/registry/sync", True),
     Route("POST", "/api/registry/records", True),
@@ -249,6 +263,8 @@ GATED_ELSEWHERE = [
     Route("POST", "/api/knowledge", False),
     Route("GET", "/api/knowledge/source-buckets", False),
     Route("GET", "/api/knowledge/stats", False),
+    # Attaches the identity gate to every existing knowledge gateway: an operator action.
+    Route("POST", "/api/knowledge/identity-gate/sync", True),
     Route("GET", "/api/knowledge/kb1", False),
     Route("DELETE", "/api/knowledge/kb1", False),
     Route("POST", "/api/knowledge/kb1/documents", False),
@@ -404,6 +420,7 @@ def app(monkeypatch):
     monkeypatch.setattr(insights_routes, "telemetry_service", None)
 
     application = FastAPI()
+    application.include_router(config_routes.router)
     application.include_router(thread_routes.router)
     application.include_router(mcp_apps_routes.router)
     application.include_router(mcp_routes.router)
@@ -492,10 +509,10 @@ def test_the_person_who_registered_a_record_cannot_approve_it(monkeypatch):
     import routes.registry as registry_routes
     from core.auth import AuthUser
 
-    record = SimpleNamespace(custom_metadata={"owner": "Ann@Example.com"})
+    record = SimpleNamespace(harness_arn=None, custom_metadata={"owner": "Ann@Example.com"})
     monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
     monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
-    monkeypatch.setattr(registry_routes, "_edited_pending_revision", lambda rid, user: False)
+    monkeypatch.setattr(registry_routes, "_edited_pending_revision", lambda *_: False)
     ann = AuthUser(sub="s-ann", username="s-ann", email="ann@example.com", groups=["admin"])
     bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
 
@@ -520,7 +537,7 @@ def test_an_admin_who_edited_the_pending_revision_cannot_approve_it(monkeypatch)
     import routes.registry as registry_routes
     from core.auth import AuthUser
 
-    record = SimpleNamespace(custom_metadata={"owner": "ann@example.com"})
+    record = SimpleNamespace(harness_arn=None, custom_metadata={"owner": "ann@example.com"})
     monkeypatch.setattr(registry_routes, "_registry", lambda: SimpleNamespace(get_record=lambda rid: record))
     monkeypatch.setattr(registry_routes.cfg, "REGISTRY_ALLOW_SELF_APPROVAL", False)
     ledger = []  # newest first, as AuditService.list returns it
@@ -537,7 +554,7 @@ def test_an_admin_who_edited_the_pending_revision_cannot_approve_it(monkeypatch)
         record = staticmethod(lambda *a, **k: None)
 
     monkeypatch.setattr(deps, "audit_service", Ledger())
-    bob = AuthUser(sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
+    bob = AuthUser(sub="qualified-bob", idp_sub="s-bob", username="s-bob", email="bob@example.com", groups=["admin"])
     cat = AuthUser(sub="s-cat", username="s-cat", email="cat@example.com", groups=["admin"])
 
     def entry(action, sub, result="ok"):

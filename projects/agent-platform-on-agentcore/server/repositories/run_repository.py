@@ -14,6 +14,8 @@ One row per thread with a run, keyed by `thread_id`:
 
 Times are integers so the conditions compare numbers, not ISO strings.
 """
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from botocore.exceptions import ClientError
@@ -59,7 +61,11 @@ class RunRepository(DynamoDBRepository):
             return True
         except ClientError as exc:
             if _conditional_failed(exc):
-                return False
+                # A transport retry can observe the claim this very request
+                # already committed. Keep its run ID instead of stranding it.
+                existing = self.get(thread_id)
+                return bool(existing and existing.get("run_id") == run_id and
+                            int(existing["lease_until"]) >= now_ms)
             raise
 
     def renew(self, thread_id: str, run_id: str, now_ms: int, lease_ms: int) -> Optional[Dict[str, Any]]:
@@ -68,8 +74,9 @@ class RunRepository(DynamoDBRepository):
             resp = self.table.update_item(
                 Key={"thread_id": thread_id},
                 UpdateExpression="SET lease_until = :until, expires_at = :expires",
-                ConditionExpression="run_id = :run",
+                ConditionExpression="run_id = :run AND lease_until >= :now",
                 ExpressionAttributeValues={
+                    ":now": now_ms,
                     ":until": now_ms + lease_ms,
                     ":expires": (now_ms + lease_ms) // 1000 + _TTL_GRACE_SECONDS,
                     ":run": run_id,
@@ -98,10 +105,39 @@ class RunRepository(DynamoDBRepository):
         # Consistent: a reattach right after a start must see the claim.
         return self.table.get_item(Key={"thread_id": thread_id}, ConsistentRead=True).get("Item")
 
-    def request_cancel(self, thread_id: str, owner_sub: Optional[str], now_ms: int) -> bool:
+    def interrupt_orphan(self, thread_id: str, threads_table: str, now_ms: int) -> bool:
+        """Repair a busy row only while no live lease can belong to a successor."""
+        key = {"thread_id": thread_id}
+        try:
+            self.dynamodb.meta.client.transact_write_items(TransactItems=[
+                {"ConditionCheck": {
+                    "TableName": self.table_name, "Key": key,
+                    "ConditionExpression": "attribute_not_exists(thread_id) OR lease_until < :now",
+                    "ExpressionAttributeValues": {":now": now_ms},
+                }},
+                {"Update": {
+                    "TableName": threads_table, "Key": key,
+                    "ConditionExpression": "#s = :busy",
+                    "UpdateExpression": "SET #s = :end, updated_at = :at, write_id = :write ADD revision :one",
+                    "ExpressionAttributeNames": {"#s": "status"},
+                    "ExpressionAttributeValues": {
+                        ":busy": "busy", ":end": "interrupted", ":one": 1, ":write": uuid.uuid4().hex,
+                        ":at": datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).replace(tzinfo=None).isoformat(),
+                    },
+                }},
+            ])
+            return True
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "TransactionCanceledException" and any(
+                r.get("Code") == "ConditionalCheckFailed" for r in exc.response.get("CancellationReasons", [])
+            ):
+                return False
+            raise
+
+    def request_cancel(self, thread_id: str, run_id: str, owner_sub: Optional[str], now_ms: int) -> bool:
         """Flag a live run for its holder to stop; only its starter may."""
-        values: Dict[str, Any] = {":now": now_ms, ":yes": True}
-        condition = "attribute_exists(thread_id) AND lease_until >= :now"
+        values: Dict[str, Any] = {":now": now_ms, ":yes": True, ":run": run_id}
+        condition = "run_id = :run AND lease_until >= :now"
         if owner_sub:
             condition += " AND (attribute_not_exists(owner_sub) OR owner_sub = :sub)"
             values[":sub"] = owner_sub

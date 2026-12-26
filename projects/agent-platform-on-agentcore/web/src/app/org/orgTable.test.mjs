@@ -98,6 +98,11 @@ test("labels", () => {
   assert.equal(auditActionLabel("app.publish"), "앱 공개");
   assert.equal(auditActionLabel("budget.update_default"), "기본 비용 한도 변경");
   assert.equal(auditActionLabel("something.else"), "something.else");
+  for (const action of ["tool.attributes", "team.tool_reason", "tool_grant.request", "tool_grant.approve",
+    "tool_grant.reject", "tool_grant.revoke", "tool_grant.grant"]) {
+    assert.notEqual(auditActionLabel(action), action, action);
+  }
+  assert.equal(auditActionLabel("tool_grant.approve"), "툴 권한 승인");
   assert.equal(driftTitle({ kind: "unregistered_group", team: "zzz" }), "미등록 팀 · zzz");
   assert.equal(driftTitle({ kind: "missing_role", team: "hr" }), "실행 역할 없음 · hr");
 });

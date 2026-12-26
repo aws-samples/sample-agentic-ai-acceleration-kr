@@ -332,14 +332,14 @@ const TRUNCATION_STRATEGIES: Array<{
   hint: string;
 }> = [
   {
-    value: "sliding_window",
-    label: "슬라이딩 윈도우",
-    hint: "최근 N개 메시지만 유지 (AWS 기본 150)",
-  },
-  {
     value: "summarization",
     label: "요약",
-    hint: "오래된 턴을 요약으로 압축",
+    hint: "오래된 턴을 요약으로 압축 (기본값)",
+  },
+  {
+    value: "sliding_window",
+    label: "슬라이딩 윈도우",
+    hint: "최근 N개 메시지만 유지 (비우면 150)",
   },
   { value: "none", label: "없음", hint: "잘라내지 않음" },
 ];
@@ -532,7 +532,7 @@ export default function HarnessPage() {
   // False when the server could not read what is marked on the harness being edited.
   const [confirmKnown, setConfirmKnown] = useState(true);
   const [truncationStrategy, setTruncationStrategy] =
-    useState<TruncationSettings["strategy"]>("sliding_window");
+    useState<TruncationSettings["strategy"]>("summarization");
   const [truncationCount, setTruncationCount] = useState("");
   const [memoryExpiryDays, setMemoryExpiryDays] = useState("");
 
@@ -628,7 +628,7 @@ export default function HarnessPage() {
     setAllowedTools("");
     setConfirmTools("");
     setConfirmKnown(true);
-    setTruncationStrategy("sliding_window");
+    setTruncationStrategy("summarization");
     setTruncationCount("");
     setMemoryExpiryDays("");
   }, [catalog?.default_model_id]);
@@ -1178,7 +1178,7 @@ export default function HarnessPage() {
                     <Section
                       icon={Wrench}
                       title={`MCP 서버 (선택 가능 ${composableCount(catalog.mcp_servers)})`}
-                      hint="엔드포인트가 등록된 레코드만 선택할 수 있습니다."
+                      hint="엔드포인트가 등록된 MCP 서버를 선택할 수 있습니다. 채팅의 앱 뷰어는 도구를 제공한 서버를 하나로 확인할 때 열립니다. 기본 Code Interpreter를 함께 쓸 수 있으며, 서버 이름이 겹치거나 브라우저·게이트웨이를 섞은 경우 일부 호출은 텍스트 결과만 표시합니다."
                       selectedCount={mcpIds.length}
                     >
                       {catalog.mcp_servers.length === 0 ? (

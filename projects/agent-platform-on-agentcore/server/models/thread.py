@@ -1,7 +1,7 @@
 """
 Thread models
 """
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 from typing import Optional, Dict, Any, List
 from datetime import datetime
 from .common import ThreadStatus
@@ -9,6 +9,8 @@ from .common import ThreadStatus
 
 class Thread(BaseModel):
     """Thread model"""
+    _revision: int = PrivateAttr(default=0)
+    _snapshot: Optional[Dict[str, str]] = PrivateAttr(default=None)
     thread_id: str
     created_at: str
     updated_at: str
@@ -55,6 +57,9 @@ class Thread(BaseModel):
     # decision: services/agent_access.py re-reads the record whenever the client
     # sends something else. Top-level for the same reason as agent_record_id.
     agent_target: Optional[Dict[str, Optional[str]]] = None
+    # Requests sent while a turn was running, waiting for their own
+    # (services/turn_queue.py). Top-level so PATCH /state cannot write it.
+    queued_turns: List[Dict[str, Any]] = Field(default_factory=list)
 
     class Config:
         json_encoders = {

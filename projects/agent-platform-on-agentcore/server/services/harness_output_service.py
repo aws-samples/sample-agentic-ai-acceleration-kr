@@ -23,7 +23,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from botocore.exceptions import ClientError
 
@@ -38,6 +38,8 @@ from core.config import (
     HARNESS_OUTPUT_SWEEP,
 )
 from models.artifact import ArtifactVersion, extension_for
+from services.app_builder_service import BUILD_EXTENSIONS, BUILD_ROOTS
+from services.app_bundle_service import MAX_FILE_BYTES, page_meta
 from services.artifact_service import scoped_id
 from services.harness_sandbox_scripts import (
     decode_output,
@@ -52,6 +54,9 @@ logger = logging.getLogger(__name__)
 # 05:00:06. Sweeping immediately finds nothing, so the recovery sweep retries.
 # The last attempt lands at 10 minutes, inside the 900s idle session window.
 RETRY_DELAYS_SECONDS = (30, 90, 180, 300)
+
+# How much of a built page is read for its title.
+TITLE_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -139,7 +144,11 @@ class HarnessOutputService:
         max_file_bytes: int = HARNESS_OUTPUT_MAX_FILE_BYTES,
         max_files: int = HARNESS_OUTPUT_MAX_FILES,
         command_timeout: int = HARNESS_OUTPUT_COMMAND_TIMEOUT,
+        builder: Optional[Any] = None,
     ):
+        # The app builder (services/app_builder_service.py). Its turns leave a
+        # built page to collect, not documents.
+        self.builder = builder
         self.command_client = command_client or HarnessCommandClient()
         self.artifact_service = artifact_service
         self.preview_service = preview_service
@@ -263,13 +272,31 @@ class HarnessOutputService:
         # that holds the files.
         return AgentCoreClient._session_id(thread_id)
 
+    def _builds_apps(self, harness_arn: str) -> bool:
+        return self.builder is not None and self.builder.is_builder(harness_arn)
+
+    def _collects(self, harness_arn: str) -> Tuple[List[str], List[str]]:
+        if self._builds_apps(harness_arn):
+            return BUILD_ROOTS, BUILD_EXTENSIONS
+        return self.roots, self.extensions
+
+    def _page_title(self, s3_key: str) -> str:
+        """What the built page calls itself. Every build is index.html, so the
+        file name would tell two apps apart by nothing. The title stands before
+        the inlined script, near the top."""
+        try:
+            body = self.artifact_service.s3.get_object(
+                Bucket=self.artifact_service.bucket, Key=s3_key, Range=f"bytes=0-{TITLE_BYTES - 1}")["Body"]
+            return page_meta(body.read(TITLE_BYTES))[0][:200] or "앱"
+        except Exception:
+            logger.warning("Could not read the title of %s", s3_key, exc_info=True)
+            return "앱"
+
     def _list(self, thread_id: str, harness_arn: str) -> List[SweptFile]:
         result = self.command_client.run_sync(
             harness_arn,
             self._session_id(thread_id),
-            list_command(
-                self.roots, self.extensions, self.max_file_bytes, self.max_files
-            ),
+            list_command(*self._collects(harness_arn), self.max_file_bytes, self.max_files),
             timeout=self.command_timeout,
         )
         if not result.ok:
@@ -306,10 +333,18 @@ class HarnessOutputService:
         planned: List[PlannedUpload],
         message_id: Optional[str],
     ) -> List[ArtifactVersion]:
+        # A built app is stored as `html`, the kind the panel runs and can
+        # publish as a hosted app; a swept file is only previewed. A page is later
+        # read whole into this process, and its size so far is only what the
+        # agent's container said: over the limit it is left out, and the upload is
+        # signed for exactly the size it was let in with.
+        builds = self._builds_apps(harness_arn)
+        if builds:
+            planned = [item for item in planned if 0 < item.size <= MAX_FILE_BYTES]
         uploads = [
             {
                 "p": base64.b64encode(item.path.encode("utf-8")).decode("ascii"),
-                "url": self.artifact_service.presign_put(item.s3_key),
+                "url": self.artifact_service.presign_put(item.s3_key, **({"size": item.size} if builds else {})),
             }
             for item in planned
         ]
@@ -360,9 +395,10 @@ class HarnessOutputService:
                 source_path=item.path,
                 source_mtime=item.mtime,
                 message_id=message_id,
+                **({"kind": "html", "title": self._page_title(item.s3_key)} if builds else {}),
             )
             registered.append(record)
-            if self.preview_service:
+            if self.preview_service and not builds:
                 # After registration, never before: the download must work even
                 # if no preview ever appears.
                 self.preview_service.spawn(record)

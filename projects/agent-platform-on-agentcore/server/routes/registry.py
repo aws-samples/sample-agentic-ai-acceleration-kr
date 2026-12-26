@@ -20,11 +20,15 @@ from models.registry import (
     UpdateStatusRequest,
 )
 from models.skill import (
+    MAX_BUNDLE_BYTES,
+    SKILL_NAME_PATTERN,
     InvalidSkillBundle,
     SkillBundleInfo,
     SkillFilesResponse,
     SkillStoreNotConfigured,
 )
+from routes.edit_ledger import begin_edit as _begin_edit, fail_edit as _fail_edit, record_key as _record_key
+from routes.harness import _service as _harness_service
 from services.agent_sync_service import AgentSyncService, is_harness_managed_runtime
 from services.harness_service import HarnessNotConfigured
 from services.registry_service import (
@@ -34,12 +38,11 @@ from services.registry_service import (
     is_registry_unavailable,
     registry_enabled,
     skill_source_of,
-    OWNER_FIELD,
     owner_identity,
 )
 from services.team_access import can_see, filter_visible, team_of, visibility_known
 from services.audit_service import audit
-from services import registry_review
+from services import registry_review, review_access
 from core import config as cfg
 from core.aws_errors import client_error_http
 from services.default_agent import default_record, is_default_record, mark_default
@@ -56,7 +59,7 @@ router = APIRouter(prefix="/api/registry", tags=["registry"])
 
 
 _service = RegistryService()
-_sync_service = AgentSyncService(registry=_service, knowledge=knowledge_repository)
+_sync_service = AgentSyncService(registry=_service, harness=_harness_service, knowledge=knowledge_repository)
 _skills = SkillBundleService()
 
 
@@ -70,7 +73,6 @@ def _sync() -> AgentSyncService:
 
 from core.dependencies import team_service as _team_service  # noqa: E402 — after the singletons
 from core.dependencies import usage_service as _usage_service  # noqa: E402
-from routes.harness import _service as _harness_service  # noqa: E402
 
 # Tests swap this for a TeamService with or without declared teams.
 _teams_override = None
@@ -149,16 +151,18 @@ def list_records(
         records = _visible(_sync().deployed_agent_records(), user)
         return {"records": mark_default(records), "count": len(records)}
     try:
-        records = _registry().list_records(
-            descriptor_type=type, status=status, name=name
-        )
+        registry = _registry()
+        records = registry.list_records(descriptor_type=type, status=status, name=name)
+        if user is not None and not user.is_admin:
+            records = [r if review_access.may_read(r, user) else review_access.record_card(r)
+                       for r in registry.published_summaries(records)]
     except Exception as exc:
         # Registry configured but unreachable (SCP, retired namespace, outage):
-        # degrade to the same fallback rather than a blank page.
+        # Only the explicitly configured default remains usable without review.
         if not is_registry_unavailable(exc):
             _fail(exc)
-        logger.warning("Registry unavailable; listing deployed agents: %s", exc)
-        records = _sync().deployed_agent_records()
+        logger.warning("Registry unavailable; limiting fallback to the configured default: %s", exc)
+        records = [record for record in _sync().deployed_agent_records() if is_default_record(record)]
     # Outside the try: a filter error must never read as "registry unavailable".
     records = _visible(records, user)
     return {"records": mark_default(records), "count": len(records)}
@@ -199,7 +203,7 @@ def search_records(
 
 
 @router.get("/runtimes")
-def list_agent_runtimes(_: AuthUser = Depends(current_user)):
+def list_agent_runtimes(_: AuthUser = Depends(require_admin)):
     """Runtimes offered when registering an A2A agent by hand.
 
     A harness's companion runtime is left out: it rejects InvokeAgentRuntime, so a
@@ -218,7 +222,7 @@ def list_agent_runtimes(_: AuthUser = Depends(current_user)):
 
 
 @router.get("/gateways")
-def list_gateways(_: AuthUser = Depends(current_user)):
+def list_gateways(_: AuthUser = Depends(require_admin)):
     """Deployed MCP gateways, offered as composable tool surfaces."""
     try:
         gateways = _sync().composable_gateways()
@@ -228,10 +232,10 @@ def list_gateways(_: AuthUser = Depends(current_user)):
 
 
 @router.get("/deployed")
-def list_deployed_targets(_: AuthUser = Depends(current_user)):
+def list_deployed_targets(user: AuthUser = Depends(current_user)):
     """Deployed runtimes, harnesses and gateways, annotated with registration state."""
     try:
-        targets = _sync().list_deployed_targets()
+        targets = _sync().list_deployed_targets(caller=user)
         return {
             "targets": targets,
             "count": len(targets),
@@ -270,7 +274,7 @@ def sync_deployed_agents(
 # A skill is a directory, and the registry's AGENT_SKILLS descriptor holds only
 # two inline strings — AWS documents its markdown as discovery metadata and says
 # outright that the registry does not store the other files. So an upload is
-# validated, published to `s3://SKILLS_BUCKET/skills/<name>/`, and the record is
+# validated, published to a content-addressed directory in SKILLS_BUCKET, and the record is
 # created pointing at that prefix. The harness fetches the prefix; nobody touches
 # S3 by hand.
 
@@ -279,7 +283,9 @@ def _stage(file: UploadFile) -> StagedBundle:
     # The handlers below are plain `def` so FastAPI runs them on its threadpool:
     # unpacking the zip, writing the bundle to S3 and the registry calls are all
     # blocking. Starlette has already spooled the upload, so the sync read is local.
-    body = file.file.read()
+    # One byte past the limit is enough for `inspect` to say "too large"; the
+    # rest of an oversized upload is never brought into memory.
+    body = file.file.read(MAX_BUNDLE_BYTES + 1)
     return _bundles().inspect(file.filename or "", body)
 
 
@@ -313,11 +319,19 @@ def validate_skill_bundle(
 
 
 @router.get("/skills/bucket")
-def list_bucket_skills(_: AuthUser = Depends(current_user)):
+def list_bucket_skills(user: AuthUser = Depends(current_user)):
     """Skill bundles in SKILLS_BUCKET, listed without the registry — the
-    registry-off counterpart to what `GET /records` does for agents."""
+    registry-off counterpart to what `GET /records` does for agents.
+
+    With a registry, a non-admin is shown the bundles they could attach by URI
+    (HarnessService._bucket_skill_uris): the ones an approved record they can
+    see points at, not every upload of every team.
+    """
     try:
         skills = _bundles().list_skills()
+        attachable = _harness_service._bucket_skill_uris(user)
+        if attachable is not None:
+            skills = [s for s in skills if s.uri.rstrip("/") in attachable]
         return {"skills": skills, "count": len(skills)}
     except Exception as exc:
         _fail(exc)
@@ -336,6 +350,8 @@ def publish_bucket_skill(
     overwritten (publish prunes what it replaced), which is the registry-off
     equivalent of replacing a record's bundle.
     """
+    if registry_enabled():
+        raise HTTPException(status_code=409, detail="Publish the bundle through its registry record.")
     try:
         staged = _stage(file)
         info = staged.info
@@ -364,12 +380,15 @@ def delete_bucket_skill(
     The uri is checked to be inside this server's own skills bucket, so a caller
     cannot aim delete at an arbitrary location.
     """
+    if registry_enabled():
+        raise HTTPException(status_code=409, detail="Manage the bundle through its registry record.")
     bucket = _bundles().bucket
     if not bucket:
         raise HTTPException(
             status_code=503, detail="Skill storage (SKILLS_BUCKET) is not configured."
         )
-    if not uri.startswith(f"s3://{bucket}/skills/"):
+    root = f"s3://{bucket}/skills/"
+    if not uri.startswith(root) or not SKILL_NAME_PATTERN.fullmatch(uri[len(root):].removesuffix("/")):
         raise HTTPException(status_code=400, detail=f"Not a skills-bucket uri: {uri}")
     try:
         removed = _bundles().delete_prefix(uri)
@@ -412,8 +431,7 @@ def create_skill_record(
             None,
         )
         if clash:
-            # One prefix per skill name, so a second record of the same name would
-            # silently overwrite the first one's bundle.
+            # The registry exposes one active record per skill name.
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -422,7 +440,7 @@ def create_skill_record(
                 ),
             )
 
-        source = _bundles().publish(staged)
+        source = _bundles().publish(staged, revision=True)
         created = registry.create_record(
             CreateRecordRequest(
                 name=info.name,
@@ -479,7 +497,7 @@ def replace_skill_bundle(
                 f"'{current.name}' 입니다. 이름을 바꾸려면 새 스킬로 등록해주세요."
             )
 
-        source = _bundles().publish(staged)
+        source = _bundles().publish(staged, revision=True)
         updated = registry.update_record(
             record_id,
             UpdateRecordRequest(
@@ -529,9 +547,16 @@ def _record_detail(record_id: str, user: AuthUser) -> RegistryRecordDetail:
     # same synthesis the list route uses rather than 502 against the AWS API.
     if record_id.startswith("deployed:"):
         detail = _deployed_detail(record_id)
+        # Its status is made up here, so it says nothing about a review.
+        if registry_enabled() and user is not None and not user.is_admin and not is_default_record(detail):
+            if not {detail.harness_arn, detail.agent_runtime_arn} & review_access.readable_deployments(_registry(), user):
+                detail = review_access.record_card(detail)
     else:
         try:
-            detail = _registry().get_record(record_id)
+            registry = _registry()
+            detail = registry.get_record(record_id)
+            if not review_access.may_read(detail, user):
+                detail = registry.approved_revision(record_id) or review_access.record_card(detail)
         except Exception as exc:
             _fail(exc)
     # Deployed records too: a teamed harness carries its Team tag as metadata.
@@ -551,11 +576,16 @@ def get_record_defaults(record_id: str, user: AuthUser = Depends(current_user)):
 
 @router.get("/records/{record_id:path}", response_model=RegistryRecordDetail)
 def get_record(record_id: str, user: AuthUser = Depends(current_user)):
-    """The list filters by the approved revision's team; this detail by the latest's."""
+    """Members read the published revision when one exists. Admins can review edits."""
     detail = _record_detail(record_id, user)
     # The same one record the list flags, not "points at the default runtime".
     chosen = default_record(_registry()) if is_default_record(detail) else None
     detail.is_default = bool(chosen and chosen.record_id == detail.record_id)
+    if user is not None and user.is_admin:
+        try:
+            detail.review_digest = _content_digest(detail)
+        except Exception as exc:  # noqa: BLE001 — still readable, just not approvable
+            logger.warning("No review fingerprint for %s: %s", record_id, exc)
     return detail
 
 
@@ -605,6 +635,10 @@ def update_status(
             )
         after["review"] = registry_review.confirmed(req.review)
         _require_second_approver(record_id, user)
+        # Last, so that as little as possible fits between it and the approval.
+        harness_id = _require_same_content(record_id, req.reviewed_digest, user)
+        if harness_id:
+            after["harness"] = harness_id  # what `_edited_pending_revision` asks of an approval
     try:
         result = _registry().update_status(record_id, req.action, reason=req.reason)
     except Exception as exc:
@@ -615,6 +649,32 @@ def update_status(
         after={"status": result.status, **after}, message=req.reason or "",
     )
     return result
+
+
+def _content_digest(detail: RegistryRecordDetail) -> str:
+    """Raises when the harness the record points at cannot be read."""
+    harness = _harness_service.get_harness(_harness_id(detail)) if detail.harness_arn else None
+    return registry_review.content_digest(detail, harness)
+
+
+def _harness_id(detail: RegistryRecordDetail) -> str:
+    return (detail.harness_arn or "").rsplit("/", 1)[-1]
+
+
+def _require_same_content(record_id: str, reviewed: Optional[str], user: AuthUser) -> str:
+    """Approve what was looked at, not whatever the record says by now. Returns
+    the id of the harness it covers, empty when the record points at none."""
+    if not reviewed:
+        raise HTTPException(status_code=400, detail="검토한 내용을 확인할 수 없습니다. 레코드를 다시 열고 승인해 주세요.")
+    try:
+        detail = _registry().get_record(record_id)
+        current = _content_digest(detail)
+    except Exception as exc:
+        _fail(exc)
+    if current != reviewed:
+        audit(user, "record.approve", _record_key(record_id), result="error", message="changed since it was reviewed")
+        raise HTTPException(status_code=409, detail="검토하는 동안 레코드가 바뀌었습니다. 다시 열어 바뀐 내용을 확인해 주세요.")
+    return _harness_id(detail)
 
 
 def _require_second_approver(record_id: str, user: AuthUser) -> None:
@@ -630,61 +690,23 @@ def _require_second_approver(record_id: str, user: AuthUser) -> None:
         detail = _registry().get_record(record_id)
     except Exception as exc:
         _fail(exc)
-    owner = str((detail.custom_metadata or {}).get(OWNER_FIELD) or "").strip().lower()
-    me = {str(v).strip().lower() for v in (owner_identity(user), user.email, user.username, user.sub) if v}
-    if owner and owner in me:
+    if review_access.owned_by(detail, user):
         audit(user, "record.approve", _record_key(record_id), result="error", message="self-approval refused")
         raise HTTPException(status_code=403, detail="등록한 사람은 승인할 수 없습니다. 다른 관리자가 승인해야 합니다.")
-    if _edited_pending_revision(record_id, user):
+    if _edited_pending_revision(record_id, user, _harness_id(detail)):
         audit(user, "record.approve", _record_key(record_id), result="error", message="approval of own edit refused")
         raise HTTPException(status_code=403, detail="수정한 사람은 승인할 수 없습니다. 다른 관리자가 승인해야 합니다.")
 
 
 # What puts content into the revision that is waiting for approval.
-_REVISION_EDITS = {"record.create", "record.update", "record.sync", "skill.publish", "skill.replace"}
+_REVISION_EDITS = {"record.create", "record.update", "record.sync", "skill.publish", "skill.replace",
+                   "agent.compose", "agent.update"}  # these two are under the harness's id
 _REVISION_LOOKBACK_DAYS = 365
 
 
-def _begin_edit(user: AuthUser, action: str, record_id: str) -> Optional[str]:
-    """Write who is about to change a record, before the change, and return the
-    entry's id.
-
-    The second-approver rule reads the editor from the ledger. Written after the
-    change and best effort, a write that failed would leave an edit with no
-    editor, and that editor free to approve it. So it goes first, and an edit
-    that cannot be recorded does not happen (503). A change that then fails is
-    marked with `_fail_edit`, so it does not count against the person. With
-    self-approval allowed the rule is off and nothing is required here.
-    """
-    if cfg.REGISTRY_ALLOW_SELF_APPROVAL:
-        return None
-    from core.dependencies import audit_service
-
-    try:
-        entry = audit_service.record(user, action, _record_key(record_id), result="started")
-    except Exception:  # noqa: BLE001
-        entry = None
-    if not entry:
-        raise HTTPException(
-            status_code=503,
-            detail="감사 기록을 쓸 수 없어 수정할 수 없습니다. 잠시 후 다시 시도해 주세요.",
-        )
-    return str(entry["id"])
-
-
-def _fail_edit(user: AuthUser, action: str, record_id: str, op: Optional[str], exc: Exception) -> None:
-    audit(user, action, _record_key(record_id), result="error", after={"op": op}, message=str(exc)[:300])
-
-
-def _record_key(record_id: str) -> str:
-    """One name per record in the audit ledger. The routes take a bare id or the
-    record's ARN for the same record; written as sent, an edit made under one
-    form would not be found by an approval made under the other."""
-    return record_id.rsplit("/", 1)[-1] if record_id.startswith("arn:") else record_id
-
-
-def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
-    """True when `user` changed the record since it was last approved.
+def _edited_pending_revision(record_id: str, user: AuthUser, harness_id: str = "") -> bool:
+    """True when `user` changed the record, or the harness it points at, since it
+    was last approved.
 
     The owner check alone leaves a way round: another admin edits someone
     else's record and approves their own edit. The audit ledger is the only
@@ -705,14 +727,33 @@ def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
         raise unavailable
     now = datetime.now(timezone.utc)
     try:
-        entries = audit_service.list(
-            (now - timedelta(days=_REVISION_LOOKBACK_DAYS)).isoformat(), now.isoformat(),
-            target=_record_key(record_id), limit=5000, strict=True,
+        record_entries, harness_entries = (
+            audit_service.list(
+                (now - timedelta(days=_REVISION_LOOKBACK_DAYS)).isoformat(), now.isoformat(),
+                target=target, limit=5000, strict=True,
+            ) if target else []
+            for target in (_record_key(record_id), harness_id)
         )
     except Exception as exc:
         logger.warning("Audit ledger unreadable; refusing approval of %s: %s", record_id, exc)
         raise unavailable from exc
-    me = user.sub or user.username
+    # A legacy actor can still disqualify an approver while its issuer is unknown.
+    actors = {user.sub or user.username, user.idp_sub} - {""}
+    if _edited_since_approval(record_entries, actors):
+        return True
+    # An approval given while the record pointed at another harness, or one from
+    # before approvals said which, vouched for nothing in this one.
+    covering = [
+        entry for entry in record_entries
+        if entry.get("action") == "record.approve" and isinstance(entry.get("after"), dict)
+        and entry["after"].get("harness") == harness_id
+    ]
+    both = sorted([*harness_entries, *covering], key=lambda entry: str(entry.get("at", "")), reverse=True)
+    return _edited_since_approval(both, actors)
+
+
+def _edited_since_approval(entries: list, actors: set) -> bool:
+    """`entries` newest first."""
     # An edit is written as "started" before it runs (`_begin_edit`); one that
     # then failed names that entry, and changed nothing.
     failed = {
@@ -721,7 +762,7 @@ def _edited_pending_revision(record_id: str, user: AuthUser) -> bool:
         if entry.get("result") == "error" and isinstance(entry.get("after"), dict)
     }
     for entry in entries:
-        mine = entry.get("action") in _REVISION_EDITS and entry.get("actor_sub") == me
+        mine = entry.get("action") in _REVISION_EDITS and entry.get("actor_sub") in actors
         if entry.get("result") == "started":
             if mine and entry.get("id") not in failed:
                 return True

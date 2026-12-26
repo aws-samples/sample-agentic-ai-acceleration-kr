@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { getCapabilities } from "@/lib/capabilities";
 import { useStream } from "@/hooks/useStream";
-import type { Message, Checkpoint } from "@/lib/api-types";
+import type { Message, Checkpoint, QueuedTurn } from "@/lib/api-types";
 import { listThreadArtifacts, type ArtifactEvent } from "@/lib/artifacts";
 import { v4 as uuidv4 } from "uuid";
 import type { TodoItem } from "@/app/types/types";
 import { useClient } from "@/providers/ClientProvider";
+import { useAppShell } from "@/app/components/AppShell";
 import { HumanResponse } from "@/app/types/inbox";
 import { useQueryState } from "nuqs";
 import type { AttachmentRef } from "@/lib/attachments";
@@ -47,6 +48,7 @@ export function useChat({
 }) {
   const [threadId, setThreadId] = useQueryState("threadId");
   const apiClient = useClient();
+  const { artifactStorageEnabled } = useAppShell();
 
   // Per-thread model / prompt overrides. State here so the popover and the send
   // path see the same value; persisted in thread metadata so the thread keeps
@@ -54,7 +56,7 @@ export function useChat({
   // a harness (InvokeHarness model/systemPrompt) or a runtime (invoke payload).
   const [overrides, setOverridesState] = useState<ThreadOverrides>({});
   // Set before the thread exists (a fresh chat): the PATCH has to wait until the
-  // first turn has created the thread, or it lands on a 404.
+  // thread ID has arrived in the URL.
   const pendingOverridesRef = useRef<ThreadOverrides | null>(null);
   const overridesSupported = !!(agentConfig?.harnessArn || agentConfig?.agentRuntimeArn);
 
@@ -73,10 +75,17 @@ export function useChat({
     [apiClient]
   );
 
+  const { data: cachedAgent, mutate: revalidateAgent } = useSWR(
+    threadId ? ["thread-agent", threadId] : null
+  );
   const stream = useStream<StateType>({
     threadId: threadId ?? null,
     apiClient,
-    onThreadId: setThreadId,
+    onThreadId: (id) => {
+      void setThreadId(id);
+      // A reopened empty draft acquired its agent pin when the turn started.
+      if (threadId === id && cachedAgent?.draft) void revalidateAgent();
+    },
     onFinish: () => {
       // The thread now exists server-side, so anything set before the first
       // turn can be written down.
@@ -149,7 +158,7 @@ export function useChat({
   // Artifacts persisted for this thread. A reopened thread has no streamed
   // artifacts, so without this the panel loses its cards and version history.
   const { data: storedArtifacts } = useSWR(
-    threadId ? ["thread-artifacts", threadId] : null,
+    threadId && artifactStorageEnabled ? ["thread-artifacts", threadId] : null,
     async ([, id]: [string, string]) => {
       try {
         return await listThreadArtifacts(id);
@@ -201,8 +210,17 @@ export function useChat({
     appModelContextRef.current = context;
   }, []);
 
-  const sendMessage = useCallback(
-    (content: string, attachments?: AttachmentRef[], newThreadId?: string) => {
+  const turnConfig = useCallback(
+    (): Record<string, unknown> =>
+      applyOverrides(
+        applyAgentConfig({ recursion_limit: 100 }, agentConfig),
+        overridesSupported ? overrides : null
+      ),
+    [agentConfig, overrides, overridesSupported]
+  );
+
+  const humanMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]): Message => {
       // With attachments the content becomes a block array: the text plus one
       // small reference per file. No bytes — the server resolves each reference
       // from S3 when it builds the runtime payload, so re-sending the whole
@@ -212,12 +230,17 @@ export function useChat({
           ? [{ type: "text", text: content }, ...attachments]
           : content;
 
-      const newMessage: Message = {
+      return {
         id: uuidv4(),
         type: "human",
         content: messageContent as Message["content"],
       };
+    },
+    []
+  );
 
+  const send = useCallback(
+    (newMessage: Message) => {
       // Always send the full conversation. The agent side is stateless as far as
       // history goes — harness memory is disabled for composed agents — so the
       // request has to carry the context itself.
@@ -228,23 +251,34 @@ export function useChat({
         stream.addMessage(newMessage);
       }
 
-      const config: Record<string, unknown> = applyOverrides(
-        applyAgentConfig({ recursion_limit: 100 }, agentConfig),
-        overridesSupported ? overrides : null
-      );
+      const config = turnConfig();
       if (appModelContextRef.current) {
         config.app_model_context = appModelContextRef.current;
         appModelContextRef.current = null;
       }
 
-      // `newThreadId`: a new chat's attachments were uploaded under an id the
-      // composer picked, so the thread this turn creates has to take that id.
-      stream.submit({ messages: allMessages }, { config, threadId: newThreadId });
+      stream.submit({ messages: allMessages }, { config });
       // Update thread list immediately when sending a message
       onHistoryRevalidate?.();
     },
-    [stream, onHistoryRevalidate, agentConfig, overrides, overridesSupported]
+    [stream, onHistoryRevalidate, turnConfig]
   );
+
+  const sendMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]) => send(humanMessage(content, attachments)),
+    [send, humanMessage]
+  );
+
+  /** Send while a turn is running: the server runs it next. Rejects if refused. */
+  const { queueTurn } = stream;
+  const queueMessage = useCallback(
+    (content: string, attachments?: AttachmentRef[]) =>
+      queueTurn(humanMessage(content, attachments), turnConfig()),
+    [queueTurn, humanMessage, turnConfig]
+  );
+
+  /** Go on with a request that a Stop or a failure held back. */
+  const sendQueued = useCallback((turn: QueuedTurn) => send(turn.message), [send]);
 
   const runSingleStep = useCallback(
     (
@@ -360,6 +394,10 @@ export function useChat({
     interrupt: stream.interrupt,
     getMessagesMetadata: stream.getMessagesMetadata || (() => ({})),
     sendMessage,
+    queued: stream.queued,
+    queueMessage,
+    sendQueued,
+    dropQueued: stream.dropQueued,
     setAppModelContext,
     runSingleStep,
     continueStream,

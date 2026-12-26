@@ -6,6 +6,7 @@ infra/README.md for the manual procedure the steps mirror.
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +43,19 @@ ALL: tuple[Env, ...] = (
 )
 
 _BY_NAME = {e.name: e for e in ALL}
+
+
+CONTAINER_CLIS = ("docker", "finch", "podman")
+
+
+def container_cli() -> str:
+    requested = os.environ.get("CONTAINER_CLI")
+    if requested:
+        if requested not in CONTAINER_CLIS:
+            raise ValueError(f"CONTAINER_CLI 는 {', '.join(CONTAINER_CLIS)} 중 하나여야 합니다.")
+        return requested
+    # Keep commands printable for dry runs on hosts with no engine installed.
+    return next((cli for cli in CONTAINER_CLIS if shutil.which(cli)), "docker")
 
 
 def get(name: str) -> Env:

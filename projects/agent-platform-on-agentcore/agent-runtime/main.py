@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import json
 import logging
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
@@ -11,14 +12,25 @@ from utils.logger import LoggerSetup
 config = Config.from_env()
 LoggerSetup.setup_logging()
 logger = logging.getLogger(__name__)
-app = BedrockAgentCoreApp()
+
 
 # Initialize managers
 mcp_manager = MCPServerManager(config)
 agent_manager = AgentManager(config, mcp_manager)
 
 
-def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None):
+@asynccontextmanager
+async def _lifespan(_app):
+    try:
+        yield
+    finally:
+        agent_manager.close()
+
+
+app = BedrockAgentCoreApp(lifespan=_lifespan)
+
+
+def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None, source_endpoint=None):
     """_meta.ui.resourceUri를 가진 툴 호출이면 앱 마운트 신호를 만든다.
 
     HTML은 더 이상 스트림에 실리지 않는다. 웹 호스트가 ui:// 리소스를 직접 가져가고,
@@ -47,6 +59,7 @@ def _mcp_app_event(tool_name, tool_input, tool_use_id, message_id, tool_obj=None
                     "toolName": tool_name,
                     "resourceUri": resource_uri,
                     "messageId": message_id,
+                    "sourceEndpoint": source_endpoint,
                 }
             }
         }
@@ -68,7 +81,7 @@ def _maybe_artifact_event(tool_name, tool_input_str, tool_use_id, message_id):
     try:
         tool_input = json.loads(tool_input_str) if tool_input_str else {}
     except (json.JSONDecodeError, TypeError):
-        logger.warning(f"Could not parse tool input for {tool_name}: {tool_input_str[:100]}")
+        logger.warning("Could not parse tool input for %s", tool_name)
         return None
 
     return ArtifactHandler.process_artifact_tool_call(
@@ -106,8 +119,6 @@ async def strands_agent_bedrock_streaming(payload, context):
                 if isinstance(data, str):
                     source["bytes"] = base64.b64decode(data)
         logger.info(f"Received {len(user_message)} content block(s)")
-    else:
-        logger.info(f"Received user message: {user_message}")
 
     # Fall back to the deployed configuration, not to a literal. The server's
     # _prepare_payload only sends prompt/system_prompt/actor_id, so these keys
@@ -138,11 +149,19 @@ async def strands_agent_bedrock_streaming(payload, context):
         actor_id=actor_id,
         session_id=session_scope,
         skip_recall=skip_recall,
+        # The session's pass key from the platform server: sent to the gateway
+        # with every tool call so the identity gate can tell whose turn this is.
+        pass_key=payload.get("pass_key"),
     ):
         yield {"error": "Failed to initialize agent. Please check the configuration and logs."}
         return
 
-    runner = agent_manager.get_runner()
+    with agent_manager.borrow_runner() as runner:
+        async for event in _stream_runner(runner, user_message):
+            yield event
+
+
+async def _stream_runner(runner, user_message):
     if not runner:
         yield {"error": "Agent is not available"}
         return
@@ -187,9 +206,11 @@ async def strands_agent_bedrock_streaming(payload, context):
                     # streaming and feed them as `ui/notifications/tool-input-partial`
                     # (spec: "UI preloading"). Only the name and id are needed here,
                     # and both are in the start event.
+                    tool = tool_lookup.get(tool_name)
+                    source = getattr(runner, "source_for_tool", lambda _: None)(tool)
                     app_event = _mcp_app_event(
                         tool_name, "", tool_use_id, current_message_id,
-                        tool_obj=tool_lookup.get(tool_name),
+                        tool_obj=tool, source_endpoint=source,
                     )
                     if app_event:
                         yield app_event

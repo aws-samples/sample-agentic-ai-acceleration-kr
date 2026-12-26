@@ -181,3 +181,35 @@ output "app_hosting_signing_secret_arn" {
   description = "Set this as APP_HOSTING_SIGNING_SECRET_ARN for local server runs. The key stays in Secrets Manager."
   value       = var.enable_app_hosting ? module.app_hosting[0].signing_secret_arn : ""
 }
+
+output "identity_gate_mode" {
+  value = var.identity_gate_mode
+}
+
+output "identity_gate_server_env" {
+  description = "Turn authorization settings for a local server connected to this stack."
+  value = { for key in [
+    "IDENTITY_GATE_MODE", "TURN_PASS_TABLE", "IDENTITY_GATE_LAMBDA_ARN", "IDENTITY_GATE_RUNTIME_ROLE",
+    "IDENTITY_GATE_SERVER_ROLE", "IDENTITY_GATE_PLATFORM_GATEWAYS", "MCP_GATEWAY_ID", "MCP_GATEWAY_ARN",
+    "TEAM_SHARED_ACTIONS", "TEAM_CONDITIONED_ACTIONS", "DEMO_EXPENSE_TEAMS", "TEAMS_TABLE", "USERS_TABLE", "PLATFORM"
+  ] : key => local.server_env[key] }
+}
+
+output "identity_gate_table_name" {
+  description = "Turn pass table. Give it to infra/builtin_tools_gateway/deploy.py as --pass-table."
+  value       = local.identity_gate_table_name
+}
+
+output "identity_gate_lambda_arn" {
+  value = local.identity_gate_lambda_arn
+}
+
+output "identity_gate_log_group" {
+  description = "One JSON line per gateway tool call: the person, the tool and the decision."
+  value       = local.identity_gate_on ? module.identity_gate[0].log_group_name : ""
+}
+
+output "app_builder_repository_url" {
+  description = "Push the app builder image here (docs/app-builder.md). Empty when it is off."
+  value       = var.enable_app_builder ? module.app_builder[0].repository_url : ""
+}

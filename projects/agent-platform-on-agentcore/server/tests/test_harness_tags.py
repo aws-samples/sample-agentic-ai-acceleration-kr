@@ -48,8 +48,8 @@ def created_with(**kwargs) -> dict:
         execution_role_arn="arn:aws:iam::1:role/harness",
     )
     service._control = control
-    service._resolve_mcp_tools = lambda ids: []
-    service._resolve_skills = lambda record_ids, paths: []
+    service._resolve_mcp_tools = lambda ids, read_record=None: []
+    service._resolve_skills = lambda record_ids, paths, read_record=None: []
     # Use the provided name if given, otherwise default to "academic_writer"
     name = kwargs.pop("name", "academic_writer")
     service.create_harness(ComposeHarnessRequest(name=name, **kwargs))

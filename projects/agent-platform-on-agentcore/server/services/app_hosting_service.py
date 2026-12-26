@@ -25,8 +25,10 @@ import asyncio
 import hashlib
 import io
 import logging
+import re
 import threading
 import time
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -34,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import boto3
 from botocore.exceptions import ClientError
 
-from core.auth import COGNITO_PROVIDER_ID, AuthUser
+from core.auth import AuthUser
 from models.hosted_app import (
     MAX_VERSIONS_KEPT,
     STATUS_DELETING,
@@ -53,7 +55,9 @@ from models.hosted_app import (
     HostedApp,
     PublishBody,
     PublishRequest,
+    VersionSource,
     app_id_problem,
+    upload_name,
 )
 from models.knowledge import now_iso
 from repositories.app_repository import Conflict
@@ -87,6 +91,10 @@ class AppBusy(RuntimeError):
 
 class AppInvalid(ValueError):
     pass
+
+
+class RevocationPending(RuntimeError):
+    """The narrower policy is stored and its edge update will be retried."""
 
 
 class _GateBreach(Exception):
@@ -193,7 +201,7 @@ class AppHostingService:
     def can_manage(app: HostedApp, user: AuthUser) -> bool:
         return user.is_admin or (bool(user.sub) and user.sub == app.owner_sub)
 
-    def can_view(self, app: HostedApp, user: AuthUser) -> bool:
+    def can_view(self, app: HostedApp, user: AuthUser, *, memberships: Optional[Dict[str, bool]] = None) -> bool:
         """Listed for `user` exactly when the gate would let them in."""
         if self.can_manage(app, user):
             return True
@@ -204,8 +212,12 @@ class AppHostingService:
             return False
         if app.visibility == VIS_ORG:
             return True
-        if app.visibility == VIS_TEAM:
-            return bool(app.team) and app.team in (user.teams or [])
+        if app.visibility == VIS_TEAM and app.team:
+            if memberships is None:
+                return self._in_team(user, app.team)
+            if app.team not in memberships:
+                memberships[app.team] = self._in_team(user, app.team)
+            return memberships[app.team]
         return False
 
     def view(self, app: HostedApp, user: AuthUser) -> Dict[str, Any]:
@@ -338,7 +350,7 @@ class AppHostingService:
         record's audience, and only once it serves the published version: an
         audience is granted to a version, not to whatever was there before.
         """
-        if app.is_suspended or app.status in (STATUS_SUSPENDED, STATUS_DELETING):
+        if app.revocation_pending or app.is_suspended or app.status in (STATUS_SUSPENDED, STATUS_DELETING):
             return False
         want = app.preview_version if environment == PREVIEW else app.published_version
         if want is None or app.served.get(environment) != want:
@@ -361,6 +373,10 @@ class AppHostingService:
         for anyone else, None for someone who may not open anything (disabled,
         deleted, or unknowable). The token is up to an hour old; a role taken
         away or an account disabled since then must not get a new pass."""
+        # Only Cognito has a live directory here. An OIDC directory row is a
+        # previous login and can name an admin role the verified token no longer has.
+        if not user.uses_cognito_directory:
+            return user.is_admin
         if self._person is None or (self._people_known is not None and not self._people_known()):
             return user.is_admin                    # no directory in this deployment
         try:
@@ -369,19 +385,16 @@ class AppHostingService:
             logger.warning("Directory unreadable for %s; refusing the pass", user.sub, exc_info=True)
             return None
         if person is None:
-            # People who sign in through this deployment's own pool are all in
-            # the directory, so one who is missing was deleted. Other sign-ins
-            # may never have been recorded there: their token is what there is.
-            return None if user.provider in ("", COGNITO_PROVIDER_ID) else user.is_admin
+            return None
         if not getattr(person, "enabled", True):
             return None
         return getattr(person, "role", "") == "admin"
 
     def _in_team(self, user: AuthUser, team: str) -> bool:
-        """Asked of the directory, not of the session: someone removed from the
-        team an hour ago still has it in their token. No answer is a no."""
-        if self._team_member_subs is None:
-            return team in (user.teams or [])
+        """Use live Cognito membership or the verified OIDC token mapped on this request."""
+        if not user.uses_cognito_directory or self._team_member_subs is None:
+            # The verifier mapped this token's group IDs to the current team definitions.
+            return team in user.teams
         try:
             return bool(user.sub) and user.sub in set(self._team_member_subs(team))
         except Exception:
@@ -415,7 +428,11 @@ class AppHostingService:
         logger.info("app.open app=%s env=%s sub=%s", app_id, environment, user.sub)
         self._record(user, "app.open", app_id, after={"environment": environment})
         from urllib.parse import urlencode
-        query = urlencode({"ticket": self.store.ticket(host, user.sub, nonce), "path": safe_path(path)})
+        params = {"ticket": self.store.ticket(host, user.sub, nonce), "path": safe_path(path)}
+        launch = re.fullmatch(r"v2-([0-9a-f]{12})[0-9a-f]{48}", nonce)
+        if launch:
+            params["attempt"] = launch.group(1)
+        query = urlencode(params)
         return f"https://{host}/__gate/enter?{query}"
 
     def enter(self, ticket: str, path: str = "/", nonce: str = "") -> Tuple[str, Dict[str, str], int, str]:
@@ -432,7 +449,7 @@ class AppHostingService:
         # in between must win.
         app_id, _ = self.store.parse_host(data["host"])
         app = self.repository.get(app_id)
-        if app is None or app.is_suspended or app.status in (STATUS_SUSPENDED, STATUS_DELETING):
+        if app is None or app.revocation_pending or app.is_suspended or app.status in (STATUS_SUSPENDED, STATUS_DELETING):
             raise AppNotFound("앱이 없습니다.")
         # The pass is dated from the ticket: whatever revoked passes since the
         # platform said yes also revokes this one.
@@ -440,22 +457,32 @@ class AppHostingService:
         return safe_path(path), cookies, self.store.session_seconds, data["host"]
 
     # ── revocation ───────────────────────────────────────────────────────────
-    def _revoke(self, app_id: Optional[str], why: str) -> None:
-        """Send holders of existing passes back through `may_open`. Failing to
-        do so must not undo the change that asked for it: passes then last
-        until they run out, as before."""
-        if not self.configured:
-            return
-        try:
-            self.store.revoke(app_id)
-            logger.info("app.revoke app=%s why=%s", app_id or "*", why)
-        except Exception:
-            logger.error("Could not revoke passes (app=%s, %s)", app_id or "*", why, exc_info=True)
+    def _flush_app_revocation(self, app: HostedApp) -> None:
+        if app.revocation_pending:
+            try:
+                self.store.revoke(app.app_id)
+                app.revocation_pending = False
+                self.repository.save(app)
+            except Exception as exc:
+                app.revocation_pending = True
+                raise RevocationPending("권한 변경을 저장했습니다. 기존 입장권 회수를 재시도합니다.") from exc
 
     def people_changed(self, why: str) -> None:
         """Someone left a team, lost a role, or was disabled or deleted. Which
         apps that touches is not worth working out: every pass is re-decided."""
-        self._revoke(None, why)
+        if not self.configured:
+            return
+        try:
+            token = self.repository.queue_global_revocation()
+        except Exception:
+            # A DynamoDB outage need not delay a successful edge revocation.
+            self.store.revoke(None)
+            return
+        try:
+            self.store.revoke(None)
+            self.repository.finish_global_revocation(token)
+        except Exception:
+            logger.error("Hosted-app revocation queued for retry (%s)", why, exc_info=True)
 
     # ── reads ────────────────────────────────────────────────────────────────
     def _get(self, app_id: str) -> HostedApp:
@@ -486,7 +513,8 @@ class AppHostingService:
 
     def list_visible(self, user: AuthUser) -> List[HostedApp]:
         self._require()
-        return [app for app in self.repository.list() if self.can_view(app, user)]
+        memberships: Dict[str, bool] = {}  # one live Cognito read per team in this request
+        return [app for app in self.repository.list() if self.can_view(app, user, memberships=memberships)]
 
     def quota(self, user: AuthUser, apps: Optional[List[HostedApp]] = None) -> Dict[str, int]:
         apps = self.repository.list() if apps is None else apps
@@ -523,6 +551,23 @@ class AppHostingService:
             ContentType="application/zip", Metadata={"sha256": bundle.sha256},
         )
 
+    def version_files(self, user: AuthUser, app_id: str, n: int) -> List[Dict[str, Any]]:
+        """The files version `n` is made of, as stored: [{"path", "size"}].
+        Read from the bundle, so versions from before anything was recorded
+        about their contents are answered too."""
+        app = self.get_for(app_id, user, manage=True)
+        if app.version(n) is None:
+            raise AppNotFound(f"버전 {n} 이 없습니다.")
+        try:
+            body = self.s3.get_object(Bucket=self.bucket, Key=self._key(app_id, n))["Body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                raise AppNotFound(f"버전 {n} 의 보관본이 없습니다.") from exc
+            raise
+        entries = zipfile.ZipFile(io.BytesIO(body)).infolist()
+        return [{"path": e.filename, "size": e.file_size}
+                for e in sorted(entries, key=lambda e: e.filename) if not e.is_dir()]
+
     def _bundle(self, app: HostedApp, n: int) -> bytes:
         """The stored bundle for version `n`, only if it is still what was validated."""
         version = app.version(n)
@@ -535,7 +580,8 @@ class AppHostingService:
             raise DeployError(f"보관된 번들(v{n})에 보안 정책이 빠져 있습니다. 배포하지 않습니다.")
         return body
 
-    def _new_version(self, app: HostedApp, user: AuthUser, bundle: app_bundle_service.ValidatedBundle) -> AppVersion:
+    def _new_version(self, app: HostedApp, user: AuthUser, bundle: app_bundle_service.ValidatedBundle,
+                     filename: str = "", source: Optional[VersionSource] = None) -> AppVersion:
         version = AppVersion(
             n=app.latest_version + 1,
             sha256=bundle.sha256,
@@ -545,6 +591,8 @@ class AppHostingService:
             uploaded_by=user.sub,
             uploaded_by_email=self._label(user),
             uploaded_at=now_iso(),
+            filename=upload_name(filename),
+            source=source,
             warnings=bundle.report.warnings,
             external_refs=bundle.report.external_refs,
         )
@@ -580,7 +628,7 @@ class AppHostingService:
 
     # ── operations ───────────────────────────────────────────────────────────
     def create(self, user: AuthUser, app_id: str, title: str, description: str,
-               body: bytes, filename: str) -> HostedApp:
+               body: bytes, filename: str, source: Optional[VersionSource] = None) -> HostedApp:
         self._require()
         app_id = (app_id or "").strip().lower()
         problem = app_id_problem(app_id)
@@ -604,7 +652,7 @@ class AppHostingService:
             status=STATUS_PROVISIONING,
             step="queued",
         )
-        version = self._new_version(app, user, bundle)
+        version = self._new_version(app, user, bundle, filename, source)
         app.versions = [version]
         app.preview_version = version.n
         try:
@@ -622,12 +670,13 @@ class AppHostingService:
         })
         return app
 
-    def add_version(self, user: AuthUser, app_id: str, body: bytes, filename: str) -> HostedApp:
+    def add_version(self, user: AuthUser, app_id: str, body: bytes, filename: str,
+                    source: Optional[VersionSource] = None) -> HostedApp:
         app = self.get_for(app_id, user, manage=True)
         report, bundle = app_bundle_service.validate(body, filename)
         if bundle is None:
             raise AppInvalid("번들 검사를 통과하지 못했습니다: " + " / ".join(report.errors[:5]))
-        version = self._new_version(app, user, bundle)
+        version = self._new_version(app, user, bundle, filename, source)
 
         def mutate(a: HostedApp) -> None:
             a.versions.append(version)
@@ -674,9 +723,10 @@ class AppHostingService:
         if req.visibility == VIS_PRIVATE:
             def mutate(a: HostedApp) -> None:
                 a.visibility, a.team, a.pending = VIS_PRIVATE, None, None
+                a.revocation_pending = True
             before = {"visibility": app.visibility, "team": app.team}
             app = self._claim(app, "queued", mutate)
-            self._revoke(app_id, "unpublish")
+            self._flush_app_revocation(app)
             self._record(user, "app.unpublish", app_id, before=before, after={"visibility": VIS_PRIVATE})
             return app
 
@@ -691,12 +741,13 @@ class AppHostingService:
                 raise AppForbidden("자신이 속한 팀에만 공개할 수 있습니다.")
 
             def mutate(a: HostedApp) -> None:
+                if a.visibility == VIS_ORG or (a.visibility == VIS_TEAM and a.team != team):
+                    a.revocation_pending = True
                 a.visibility, a.team, a.pending = VIS_TEAM, team, None
                 a.published_version = version
             before = {"visibility": app.visibility, "team": app.team, "version": app.published_version}
             app = self._claim(app, "queued", mutate)
-            if before["visibility"] == VIS_ORG or (before["visibility"] == VIS_TEAM and before["team"] != team):
-                self._revoke(app_id, "audience narrowed")
+            self._flush_app_revocation(app)
             self._record(user, "app.publish", app_id, before=before,
                          after={"visibility": VIS_TEAM, "team": team, "version": version})
             return app
@@ -727,7 +778,7 @@ class AppHostingService:
         """
         if self.self_approval:
             return ""
-        me = {admin.sub, self._label(admin).strip().lower()} - {""}
+        me = {admin.sub, admin.idp_sub, self._label(admin).strip().lower()} - {""}
         uploaded = app.version(version)
         involved = {
             "앱의 소유자": (app.owner_sub, app.owner_email),
@@ -792,6 +843,7 @@ class AppHostingService:
         def mutate(a: HostedApp) -> None:
             a.suspended_at, a.suspended_by, a.suspended_reason = now_iso(), admin.sub, reason[:500]
             a.pending = None
+            a.revocation_pending = True
         # Closing does not wait for whatever is running on the app: it takes the
         # record, and the running operation stops when its next save is refused.
         for attempt in range(5):
@@ -804,7 +856,7 @@ class AppHostingService:
                     raise
         # After the claim, as with unpublishing: the record already refuses new
         # passes, so the stamp only has to cover the ones issued before it.
-        self._revoke(app_id, "suspended")
+        self._flush_app_revocation(app)
         self._record(admin, "app.suspend", app_id, message=reason[:500])
         return app
 
@@ -836,32 +888,45 @@ class AppHostingService:
             raise AppForbidden("중지된 앱은 관리자만 지울 수 있습니다.")
         if app.status == STATUS_PROVISIONING and _age_seconds(app.updated_at) <= STALE_SECONDS:
             raise AppBusy("다른 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.")
+        self._delete_app(app, user)
+
+    def _delete_app(self, app: HostedApp, actor: Optional[AuthUser] = None) -> None:
+        if app.status == STATUS_DELETING and not app.error and _age_seconds(app.updated_at) <= STALE_SECONDS:
+            raise AppBusy("앱을 삭제하고 있습니다.")
+        app_id = app.app_id
         app.status = STATUS_DELETING
+        app.deletion_id = app.deletion_id or uuid.uuid4().hex
+        app.error = None
         try:
-            app = self.repository.save(app)
+            self.repository.save(app)
         except Conflict as exc:
             raise AppBusy(str(exc)) from exc
         try:
             self.store.delete_app(app_id)
+            for prefix in (f"apps/{app_id}/", f"thumbs/{app_id}/"):
+                after = ""
+                while True:
+                    page = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=prefix,
+                                                   **({"StartAfter": after} if after else {}))
+                    for obj in page.get("Contents", []):
+                        key = obj["Key"]
+                        if prefix.startswith("apps/"):
+                            self.s3.copy_object(
+                                Bucket=self.bucket, Key=f"deleted/{app_id}/{app.deletion_id}/{key[len(prefix):]}",
+                                CopySource={"Bucket": self.bucket, "Key": key},
+                            )
+                        self.s3.delete_object(Bucket=self.bucket, Key=key)
+                        after = key
+                    if not page.get("IsTruncated"):
+                        break
+                    self.repository.save(app)
+            self.repository.delete(app)
         except Exception as exc:
-            self._fail(app, "delete", f"게시된 내용을 지우지 못했습니다: {exc}")
-            self._record(user, "app.delete", app_id, result="error", message=str(exc)[:300])
+            app.error = {"step": "delete", "message": str(exc)[:300], "at": now_iso()}
+            self._save_quietly(app)
+            self._record(actor, "app.delete", app_id, result="error", message=str(exc)[:300])
             raise
-        for version in app.versions:
-            key = self._key(app_id, version.n)
-            try:
-                self.s3.copy_object(Bucket=self.bucket, Key=f"deleted/{app_id}/{now_iso()[:19]}/v{version.n}.zip",
-                                    CopySource={"Bucket": self.bucket, "Key": key})
-                self.s3.delete_object(Bucket=self.bucket, Key=key)
-            except ClientError:
-                logger.warning("Could not archive bundle %s", key, exc_info=True)
-            if version.thumbnail == THUMB_OK:
-                try:
-                    self.s3.delete_object(Bucket=self.bucket, Key=self._thumb_key(app_id, version.n))
-                except ClientError:
-                    logger.warning("Could not delete thumbnail of %s v%s", app_id, version.n, exc_info=True)
-        self.repository.delete(app_id)
-        self._record(user, "app.delete", app_id, before={
+        self._record(actor, "app.delete", app_id, before={
             "owner": app.owner_email, "visibility": app.visibility, "team": app.team,
             "versions": [v.n for v in app.versions],
         })
@@ -918,6 +983,7 @@ class AppHostingService:
         step = "queued"
         live = False
         try:
+            self._flush_app_revocation(app)
             if app.is_suspended:
                 step = "close"
                 self._progress(app, step)
@@ -986,6 +1052,8 @@ class AppHostingService:
             app.status, app.step, app.error = STATUS_LIVE, "", None
             self.repository.save(app)
             live = True
+        except RevocationPending:
+            logger.warning("App %s is waiting for its edge revocation", app_id, exc_info=True)
         except _GateBreach as exc:
             self._take_down(app, f"배포 후 확인에서 관문이 동작하지 않았습니다 ({exc}).")
             self._fail(app, step, f"로그인 없이 열리는 것이 확인되어 앱을 내렸습니다 ({exc}).")
@@ -1036,8 +1104,29 @@ class AppHostingService:
         # this check is only a backstop and can afford to do nothing.
         team_names = (self._team_names() if self._teams_enabled() else None) or None
         summary: Dict[str, Any] = {"configured": True, "checked": 0, "repaired": [], "failed": [], "orphans": []}
+        try:
+            token = self.repository.pending_global_revocation()
+            if token:
+                self.store.revoke(None)
+                self.repository.finish_global_revocation(token)
+        except Exception as exc:
+            summary["failed"].append({"app_id": "*", "message": str(exc)[:200]})
         for app in apps:
             if app.status == STATUS_DELETING:
+                if app.error or _age_seconds(app.updated_at) > STALE_SECONDS:
+                    try:
+                        self._delete_app(app)
+                        summary["repaired"].append({"app_id": app.app_id, "status": "deleted"})
+                    except Exception as exc:
+                        summary["failed"].append({"app_id": app.app_id, "message": str(exc)[:200]})
+                continue
+            if app.revocation_pending:
+                try:
+                    self._flush_app_revocation(app)
+                    if app.status == STATUS_PROVISIONING:
+                        self.converge(app.app_id)
+                except Exception as exc:
+                    summary["failed"].append({"app_id": app.app_id, "message": str(exc)[:200]})
                 continue
             if app.status == STATUS_PROVISIONING and _age_seconds(app.updated_at) <= STALE_SECONDS:
                 continue
@@ -1072,6 +1161,7 @@ class AppHostingService:
                 a.drift, a.reconciled_at = findings, now_iso()
                 if team_gone:
                     a.visibility, a.team = VIS_PRIVATE, None
+                    a.revocation_pending = True
                 for finding in findings:
                     if finding["env"]:
                         # Forget what we believed was served so converge puts ours back.
@@ -1081,8 +1171,6 @@ class AppHostingService:
                 self._claim(app, "reconcile", mutate)
             except AppBusy:
                 continue
-            if team_gone:
-                self._revoke(app.app_id, "team removed")
             self._record(None, "app.reconcile", app.app_id, before={"findings": findings})
             self.converge(app.app_id)
             after = self.repository.get(app.app_id)
@@ -1155,9 +1243,9 @@ class AppHostingService:
                 if team in self._team_view:
                     seen[team] = self._team_view[team]
         left = [team for team, members in seen.items() if self._team_view.get(team, members) - members]
-        self._team_view = seen
         if left:
             self.people_changed("team membership shrank: " + ",".join(sorted(left)))
+        self._team_view = seen
 
     def _save_quietly(self, app: HostedApp) -> None:
         try:

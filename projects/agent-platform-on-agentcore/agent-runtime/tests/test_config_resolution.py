@@ -60,3 +60,19 @@ def test_entrypoint_falls_back_to_the_config_not_a_literal():
 
     # 리터럴 fallback이 다시 들어오면 환경변수가 또 죽는다.
     assert not re.search(r'payload\.get\("(model_id|region_name)",', source)
+
+
+def test_warm_runner_resets_after_prompt_override_and_region_change(monkeypatch):
+    from types import SimpleNamespace
+    import core.agent_manager as module
+
+    builds = []
+    def builder(config, model, system_prompt, **kwargs):
+        builds.append((model, system_prompt))
+        return object()
+    monkeypatch.setattr(module, "get_builder", lambda name: builder)
+    monkeypatch.setattr(module, "build_bedrock_model", lambda config, model_id, region: region)
+    manager = module.AgentManager(SimpleNamespace(), SimpleNamespace())
+    for region, prompt in [("east", "custom"), ("east", None), ("east", None), ("west", None)]:
+        assert manager.ensure_initialized(region_name=region, system_prompt=prompt)
+    assert builds == [("east", "custom"), ("east", None), ("west", None)]

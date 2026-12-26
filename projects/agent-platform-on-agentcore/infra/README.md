@@ -31,6 +31,7 @@ MCP 게이트웨이 authorizer는 **`AWS_IAM`**이다. 런타임·harness는 실
 | `iam` | ECS 태스크 역할: 테이블·버킷, AgentCore, CloudWatch, Cost Explorer, Pricing, Cognito ListUsers. 웹 컨테이너는 정책이 없는 별도 역할(`web_task`)로 돈다 |
 | `agent_runtime_role` / `harness_role` / `knowledge_roles` | 런타임 실행 역할, harness 실행 역할, KB 서비스·게이트웨이 역할 |
 | `mcp_gateway` | 툴 게이트웨이: AgentCore Web Search 커넥터(`web_search_backend`, 기본 `agentcore`) + Lambda 툴(`fetch_url`·`current_time`·`calculate`·artifact), `AWS_IAM` authorizer |
+| `identity_gate` | 툴 호출의 사용자 확인(`identity_gate_mode`, 기본 `enforce`): 권한 기록 테이블(`<project>-turn-passes`, TTL), 사용자 확인 Lambda, 호출 기록 로그 그룹. `mcp_gateway` 의 REQUEST 인터셉터로 붙고, 내장 툴·KB 게이트웨이는 각자의 경로로 붙인다([DEPLOYMENT.md](../DEPLOYMENT.md#툴-호출의-사용자-확인)) |
 | `agent_registry` | AgentCore Agent Registry(boto3 스크립트). `auto_approval` 은 별도 `null_resource` 가 `UpdateRegistry` 로 맞추므로 값을 바꿔도 레지스트리가 재생성되지 않는다(재생성되면 레코드가 전부 지워진다) |
 | `bedrock_guardrail` | 런타임이 `GUARDRAIL_ID` 로 부착하는 Guardrail |
 | `alarms` | ALB 5xx·web healthy host·usage 테이블 쓰기 스로틀 알람 + SNS(`alert_email` 구독) |
@@ -140,7 +141,7 @@ python -m scripts.activate_cost_tags
 3. 환경 배포. ECR 리포지토리를 이 apply가 만들기 때문에 첫 실행에는 참조할 이미지가 없다.
    `server_image` / `web_image`는 공용 placeholder로 시작하므로 태스크를 0으로 두고 인프라만 올린다:
    ```bash
-   cp terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
+   test -e terraform.tfvars || install -m 600 terraform.tfvars.example terraform.tfvars   # 값 채우기 (비밀번호 등)
    terraform apply -var desired_count=0
    ```
 
@@ -168,7 +169,7 @@ docker push $ECR/$PROJECT/web:latest
 
 `--platform linux/amd64`는 생략하면 안 된다. ECS 태스크 정의에 `runtimePlatform`이
 없어 Fargate가 x86_64로 띄우므로, Apple Silicon에서 그냥 빌드한 arm64 이미지는
-CloudWatch 로그만 남기고 크래시 루프에 빠진다. 인스톨러는 이 플래그를 항상 붙인다.
+CloudWatch 로그만 남기고 크래시 루프에 빠진다. 인스톨러는 이 플래그를 항상 붙인다. Apple Silicon에서 QEMU가 web 빌드 중 종료되면 x86_64 CodeBuild를 사용한다. [배포 가이드 4단계](../DEPLOYMENT.md#4-이미지-빌드와-서비스-기동)
 
 이후 `terraform.tfvars`에 `server_image` / `web_image`를 위 URI로 설정하고 `terraform apply`.
 같은 태그로 다시 push했다면 Terraform이 변경을 감지하지 못하므로 강제 재배포:
@@ -222,9 +223,9 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
    필요 없습니다.
 4. **검증**: `curl https://<public_host>/api/auth/config` 에 `kind: "oidc"` 항목이
    보이면 서버 설정은 끝. 브라우저에서 버튼을 눌러 Microsoft 로그인 → `/auth/callback`
-   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 Insights 가 보여야
+   → 원래 페이지로 돌아오고, 관리자 그룹 사용자는 사이드바에 운영이 보여야
    합니다. 로그인 직후 `POST /api/auth/session` 이 200 이면 사용자 레코드가 쌓였고,
-   Insights 의 사용자 표에 이메일이 붙습니다.
+   에이전트 현황의 사용자 표에 이메일이 붙습니다.
 
 알아둘 것:
 
@@ -233,7 +234,8 @@ ECS 서비스는 **family 의 최신 리비전**을 따른다(`modules/ecs`: `da
   굳히는 편이 안전합니다.
 - `cognito:groups` 의 `admin` 은 Cognito 만의 규칙입니다. Entra 쪽 관리자는
   `oidc_admin_groups`/`oidc_admin_emails` 로만 정해지고, Entra 에 `admin` 이라는
-  그룹이 있어도 관리자가 되지 않습니다.
+  그룹이 있어도 관리자가 되지 않습니다. 이메일 규칙은 토큰의 `email_verified`가 `true`인
+  `email`에만 적용됩니다. 이 클레임이 없는 환경은 `oidc_admin_groups`에 관리자 그룹을 지정합니다.
 - 로컬 서버는 `server/.env` 의 `OIDC_ISSUER_URL`·`OIDC_CLIENT_ID`·
   `OIDC_REDIRECT_URIS=http://localhost:3000/auth/callback` 로 같은 앱 등록을 씁니다
   (`server/env.example`).
@@ -326,12 +328,13 @@ destroy 전 백업과 복원은 `scripts/backup.sh` / `scripts/restore.sh`:
 
 ```bash
 ./scripts/backup.sh [output-dir]                          # 기본 ~/ap-backup-<timestamp>
-./scripts/restore.sh <backup-dir> rehearsal               # 임시 이름(-rt<HHMMSS>)에 복원해 비교만 하고 정리 (KEEP=1 로 남김)
+./scripts/restore.sh <backup-dir> rehearsal               # 임시 이름(-rt<임의 ID>)에 복원해 비교만 하고 정리 (KEEP=1 로 남김)
 ./scripts/restore.sh <backup-dir> live [ddb,s3,cognito]   # 실제 리소스에 복원 (대상이 비어 있지 않으면 FORCE=1)
 ```
 
 - 백업: 테이블 6개(온디맨드 백업 + scan JSON), S3 `artifacts`·`knowledge`·`skills`, tfstate
   버킷, Cognito 사용자 목록, AgentCore 런타임·Memory·게이트웨이 목록(JSON).
+- Python 3와 boto3가 필요합니다. 백업은 테이블 정의와 각 대화 행이 가리키는 S3 버전의 원문 및 SHA-256을 보관합니다. `rehearsal ddb,s3`는 새 버킷에서 원문을 다시 열어 해시를 검증하고 새 키·버전으로 바꾼 행을 기록·대조합니다. 원문 매니페스트가 없는 이전 백업에서 외부 본문 참조가 발견되면 복원이 실패합니다. 라이브 복원은 쓰기를 멈춘 상태에서 진행하세요.
 - 복원되는 것은 DynamoDB 와 S3 다. Cognito 는 비밀번호를 내보낼 수 없어 사용자를 수동으로
   다시 만들고(`cognito/users.json` 참고), AgentCore Memory 이벤트는 공식 import 가 없고
   레지스트리 레코드는 레지스트리를 다시 만들면 새 ID 로 생기므로 둘 다 복원 대상이 아니다.

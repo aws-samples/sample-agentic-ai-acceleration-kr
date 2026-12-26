@@ -526,3 +526,35 @@ async def test_settings_refuses_the_admin_email_as_the_user_email(
     else:
         assert "admin_email 과 다른 주소" in status
         assert stored == "user@example.com"
+
+
+@pytest.mark.asyncio
+async def test_bucket_suffix_changes_only_when_selected_and_saved(tmp_path, monkeypatch):
+    from installer.core import files, hcl, values
+
+    path = tmp_path / "terraform.tfvars"
+    path.write_text(
+        'bucket_suffix = "-existing"  # keep the deployed bucket names\n'
+        'admin_email = "admin@example.com"\nadmin_password = "ExamplePass1!"\n'
+        'user_email = "user@example.com"\nuser_password = "ExamplePass1!"\n'
+        'alb_ingress_cidrs = ["203.0.113.0/24"]\nallow_insecure_http = true\n'
+    )
+    monkeypatch.setattr(values, "_tfvars_path", lambda env: path)
+    monkeypatch.setattr(files, "is_git_ignored", lambda path: True)
+
+    async def no_outputs(env, sh):
+        return {}
+
+    monkeypatch.setattr(values, "derived", no_outputs)
+    app = _app({})
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("s")
+        await pilot.pause()
+        field = app.screen.query_one("#in-bucket_suffix")
+        assert field.value == "-existing"
+        app.screen.query_one("#use-account-suffix").press()
+        await pilot.pause()
+        assert field.value == "-<account-id>"
+        assert hcl.read_values(path.read_text())["bucket_suffix"] == '"-existing"'
+        await app.screen.action_save()
+        assert hcl.read_values(path.read_text())["bucket_suffix"] == '"-<account-id>"'

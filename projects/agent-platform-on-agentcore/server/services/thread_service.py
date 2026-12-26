@@ -1,18 +1,62 @@
 """
 Thread service for business logic
 """
+import random
+import time
 import uuid
-from typing import Dict, Any, List, Optional
+from functools import wraps
+from typing import Dict, Any, Callable, List, Optional
 from datetime import datetime
 
-from repositories.thread_repository import ThreadRepository
+from repositories.thread_repository import ThreadAlreadyExists, ThreadConflict, ThreadNotFound, ThreadRepository
 from models.thread import Thread, ThreadStateUpdate, ThreadStatus
 from models.common import ThreadStatus as ThreadStatusEnum
 from core.config import LEGACY_BASIC_CHAT_RECORD_ID, OVERRIDES_METADATA_KEY
 
 
-class ThreadNotFound(Exception):
-    """No thread with that id."""
+def retry_conflicts(change):
+    """Reapply a logical edit to a fresh row when another writer committed first."""
+    @wraps(change)
+    def apply(*args, **kwargs):
+        for attempt in range(8):
+            try:
+                return change(*args, **kwargs)
+            except ThreadConflict:
+                if attempt == 7:
+                    raise
+                # A direct PutItem may race an in-flight turn transaction.
+                time.sleep(random.uniform(0, min(0.1, 0.005 * 2**attempt)))
+    return apply
+
+
+@retry_conflicts
+def mutate_thread(service: "ThreadService", thread_id: str, change: Callable[[Thread], None]) -> Thread:
+    thread = service.get_thread(thread_id)
+    if thread is None:
+        raise ThreadNotFound(f"Thread {thread_id} not found")
+    if thread.values is None:
+        thread.values = {}
+    change(thread)
+    thread.updated_at = datetime.utcnow().isoformat()
+    service.repository.update(thread_id, thread)
+    return thread
+
+
+def save_messages(service: "ThreadService", thread_id: str, messages: list, *, append_only: bool = False) -> Thread:
+    """Apply this edit to the latest transcript. Untyped and id-less messages append."""
+    def change(thread):
+        stored = list(thread.values.get("messages") or [])
+        for message in messages:
+            if isinstance(message, dict) and message.get("id") and message.get("type"):
+                index = next((i for i, old in enumerate(stored) if isinstance(old, dict)
+                              and old.get("type") == message["type"] and old.get("id") == message["id"]), None)
+                if index is not None:
+                    if not append_only:
+                        stored[index] = message
+                    continue
+            stored.append(message)
+        thread.values["messages"] = stored
+    return mutate_thread(service, thread_id, change)
 
 
 class ThreadForbidden(Exception):
@@ -129,7 +173,11 @@ class ThreadService:
             agent_record_id=agent_record_id,
             agent_name=agent_name,
         )
-        return self.repository.create(thread)
+        while True:
+            try:
+                return self.repository.create(thread)
+            except ThreadAlreadyExists:
+                thread.thread_id = str(uuid.uuid4())
 
     @staticmethod
     def _has_turns(thread: Thread) -> bool:
@@ -142,6 +190,7 @@ class ThreadService:
         messages = (thread.values or {}).get("messages")
         return bool(messages)
 
+    @retry_conflicts
     def get_or_create_thread(
         self,
         thread_id: str,
@@ -152,59 +201,19 @@ class ThreadService:
         agent_target: Optional[Dict[str, Optional[str]]] = None,
         adopted_model_id: Optional[str] = None,
     ) -> Thread:
-        """Get thread or create if it doesn't exist.
+        """Open a server-allocated thread for its owner's next turn.
 
-        The streaming entry point, and the reason ownership cannot be a
-        read-path concern: the client picks the thread id, so without the check
-        below a caller could stream into someone else's thread and have their
-        messages appended to that conversation.
-
-        Deliberately no admin override, unlike require_owned. Admin may read and
-        delete anyone's thread, but *sending a turn* is not administration: the
-        run binds AgentCore Memory to the caller's own actor id, so an admin
-        streaming into another user's thread would write that conversation into
-        its own memory scope and pull its own recall into the reply — corrupting
-        both sides rather than inspecting one. Admins talk in their own threads;
-        `POST /threads/{id}/runs/stream` on someone else's is a 403 for them too.
-
-        Also where the thread's agent is pinned and enforced. That check has to
-        live here rather than in the client for the same reason ownership does:
-        the request names both the thread and the agent, so nothing but the
-        server can refuse the combination.
-
-        `adopted_model_id` matters only for a thread the retired basic-chat path
-        pinned: it is the model the binding decided to carry into the thread's
-        override when moving it onto `agent_record_id` (None = carry nothing).
+        Stored artifacts and runtime sessions can outlive deletion. A missing ID
+        must stay inaccessible even when the conversation row no longer exists.
+        Admins may inspect another owner's conversation but cannot run a turn
+        in it, since the runtime uses the caller's own memory identity.
         """
-        thread = self.repository.get(thread_id)
-        if not thread:
-            thread = Thread(
-                thread_id=thread_id,
-                created_at=datetime.utcnow().isoformat(),
-                updated_at=datetime.utcnow().isoformat(),
-                values=initial_values or {},
-                status=ThreadStatusEnum.BUSY,
-                metadata=None,
-                owner_sub=owner_sub,
-                agent_record_id=agent_record_id,
-                agent_name=agent_name,
-                agent_target=agent_target if agent_record_id else None,
-            )
-            thread = self.repository.create(thread)
-        else:
-            if not thread.owner_sub or thread.owner_sub != owner_sub:
-                raise ThreadForbidden(
-                    f"Thread {thread_id} belongs to another user"
-                )
-            thread = self._pin_agent(thread, agent_record_id, agent_name, adopted_model_id)
-            # Remember the target the registry answered with, so the next turn
-            # with the same ARNs need not ask again (services/agent_access.py).
-            if agent_target and agent_record_id and thread.agent_record_id == agent_record_id:
-                thread.agent_target = agent_target
-            # Set status to busy when starting a new stream execution
-            thread.status = ThreadStatusEnum.BUSY
-            thread = self.repository.update(thread_id, thread)
-        return thread
+        thread = self.require_owned(thread_id, owner_sub)
+        thread = self._pin_agent(thread, agent_record_id, agent_name, adopted_model_id)
+        if agent_target and agent_record_id and thread.agent_record_id == agent_record_id:
+            thread.agent_target = agent_target
+        thread.status = ThreadStatusEnum.BUSY
+        return self.repository.update(thread_id, thread)
 
     def _pin_agent(
         self,
@@ -287,88 +296,23 @@ class ThreadService:
         thread.basic_chat_model_id = None
         return thread
 
-    def update_thread_state(
-        self,
-        thread_id: str,
-        update: ThreadStateUpdate,
-    ) -> Thread:
-        """Update thread state"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
+    def update_thread_state(self, thread_id: str, update: ThreadStateUpdate) -> Thread:
+        def change(thread):
+            if update.values:
+                thread.values.update(update.values)
+            if update.metadata:
+                thread.metadata = {**(thread.metadata or {}), **update.metadata}
+        return mutate_thread(self, thread_id, change)
 
-        # Merge values
-        if update.values:
-            if thread.values is None:
-                thread.values = {}
-            thread.values.update(update.values)
-        
-        # Merge metadata if provided
-        if update.metadata:
-            if thread.metadata is None:
-                thread.metadata = {}
-            thread.metadata.update(update.metadata)
+    def update_thread_status(self, thread_id: str, status: ThreadStatusEnum) -> Thread:
+        def change(thread):
+            thread.status = status
+        return mutate_thread(self, thread_id, change)
 
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
+    def update_thread_messages(self, thread_id: str, messages: List[Dict[str, Any]]) -> Thread:
+        return save_messages(self, thread_id, messages)
 
-    def update_thread_status(
-        self,
-        thread_id: str,
-        status: ThreadStatusEnum,
-    ) -> Thread:
-        """Update thread status"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
-        
-        thread.status = status
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
-
-    def update_thread_messages(
-        self,
-        thread_id: str,
-        messages: List[Dict[str, Any]],
-    ) -> Thread:
-        """Update thread messages - saves both human and AI messages"""
-        thread = self.repository.get(thread_id)
-        if not thread:
-            raise ValueError(f"Thread {thread_id} not found")
-        
-        if thread.values is None:
-            thread.values = {}
-        if "messages" not in thread.values:
-            thread.values["messages"] = []
-        
-        existing_messages = thread.values["messages"]
-        
-        # Update messages: replace messages with same ID and type, or add new
-        # Preserve order by finding and replacing in place, or appending at the end
-        for new_msg in messages:
-            if isinstance(new_msg, dict) and new_msg.get("id") and new_msg.get("type"):
-                msg_id = new_msg.get("id")
-                msg_type = new_msg.get("type")
-                
-                # Find and replace existing message with same ID and type
-                found = False
-                for i, existing_msg in enumerate(existing_messages):
-                    if isinstance(existing_msg, dict) and existing_msg.get("id") == msg_id and existing_msg.get("type") == msg_type:
-                        existing_messages[i] = new_msg
-                        found = True
-                        break
-                
-                # If not found, append new message (maintains order)
-                if not found:
-                    existing_messages.append(new_msg)
-            else:
-                # Messages without ID or type are always added (for backward compatibility)
-                existing_messages.append(new_msg)
-        
-        thread.values["messages"] = existing_messages
-        thread.updated_at = datetime.utcnow().isoformat()
-        return self.repository.update(thread_id, thread)
-
+    @retry_conflicts
     def merge_thread_values(
         self,
         thread_id: str,

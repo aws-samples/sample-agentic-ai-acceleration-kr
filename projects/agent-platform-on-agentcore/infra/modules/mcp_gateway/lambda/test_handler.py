@@ -2,6 +2,7 @@
 import http.client
 import ipaddress
 import os
+import re
 import sys
 import urllib.error
 
@@ -211,3 +212,14 @@ def test_the_connection_goes_to_the_checked_address_not_a_second_lookup(monkeypa
         assert response.read() == b"ok"
     server.server_close()
     assert seen["host"] == f"rebind.example:{port}"
+
+
+def test_create_ticket_returns_an_id_and_stores_nothing():
+    out = handler._create_ticket({"title": "프린터 고장", "body": "3층"})
+    assert re.fullmatch(r"TCK-\d{6}", out["ticket_id"]) and out["status"] == "open"
+    assert handler.TOOLS["create_ticket"] is handler._create_ticket
+
+
+def test_create_ticket_requires_a_title():
+    assert "error" in handler._create_ticket({"body": "3층"})
+    assert "error" in handler._create_ticket({"title": "  "})

@@ -1,3 +1,7 @@
+# New stacks: Terraform expands this token to the deploying AWS account ID.
+# When recovering an existing stack, restore its original suffix (including "").
+bucket_suffix = "-<account-id>"
+
 admin_email    = "admin@example.com"
 admin_password = "ChangeMe123!"
 user_email     = "user@example.com"
@@ -28,9 +32,10 @@ web_search_backend = "agentcore"
 # picker order). Empty list hides the model override.
 # allowed_models = ["global.anthropic.claude-sonnet-5-5", "global.anthropic.claude-opus-5-5", "global.anthropic.claude-haiku-5-5"]
 
-# Email subscribed to the CloudWatch alarms SNS topic (ALB 5xx, web healthy hosts,
-# usage-table throttles). Empty leaves the topic without a subscription.
+# Default email for CloudWatch alarms and registry approval notifications.
 # alert_email = "ops@example.com"
+# Override just the CloudWatch alarm address (ALB 5xx, web health, usage-table throttles).
+# alarm_notification_email = "oncall@example.com"
 
 # Route each harness's model call through a per-agent inference profile so Bedrock
 # spend carries the AgentName cost-allocation tag. Off by default (live-verification
@@ -64,9 +69,6 @@ web_search_backend = "agentcore"
 # runs with AGENT_REGISTRY_ID empty (auto-registration off).
 # enable_agent_registry = true
 
-# S3 bucket names are global; add a suffix if <project>-<purpose>-<region> is taken.
-# bucket_suffix = "-<account_id>"
-
 # Also list AgentCore runtimes deployed in these regions when registering an agent,
 # so an agent living elsewhere can be chatted from here without moving it.
 # agent_runtime_discovery_regions = "ap-northeast-2"
@@ -88,13 +90,14 @@ web_search_backend = "agentcore"
 # gateway. Teams (Cognito group, execution role, Cedar permits) are created on
 # the Organization page (/org), not here. The engine uses the hashicorp/time
 # provider: an existing checkout must run `terraform init` once before `plan`.
+identity_gate_mode = "enforce"
 # enable_gateway_policy = true         # default. false = no engine; team tool lists are then not enforced
 # policy_mode           = "ENFORCE"    # default: denies. "LOG_ONLY" only records, for a dry run
 # Roles that call the gateway but are not <project>-agent-runtime (e.g. a runtime
 # deployed with the toolkit's AmazonBedrockAgentCoreSDKRuntime-* role). Under
 # ENFORCE a caller without a permit sees no tools at all.
 # extra_platform_role_names = ["AmazonBedrockAgentCoreSDKRuntime-ap-northeast-1-xxxxxxxxxx"]
-# Workshop mock tools (approve_expense, lookup_salary); off outside the workshop.
+# Workshop mock tools (approve_expense, lookup_salary, create_ticket); off outside the workshop.
 # demo_tools = true
 # Teams (made on /org) whose role may approve_expense below the amount cap.
 # demo_expense_teams = ["finance"]
@@ -129,3 +132,9 @@ web_search_backend = "agentcore"
 # app_hosting_max_apps        = 20
 # app_hosting_max_apps_per_user = 3
 # app_hosting_self_approval   = false
+
+# ── App builder (an agent that writes web apps in the chat) ─────────────────
+# Off by default; needs app hosting. After the apply, push the image and create
+# the agent on the Apps page (docs/app-builder.md).
+# enable_app_builder          = true
+# app_builder_image_tag       = "v1"

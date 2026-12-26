@@ -137,6 +137,13 @@ const ACTIONS = {
   "user.update_limit": "비용 한도 변경",
   "tool.approve": "툴 실행 허용",
   "tool.deny": "툴 실행 거부",
+  "tool.attributes": "툴 속성 변경",
+  "team.tool_reason": "팀 툴 사유 변경",
+  "tool_grant.request": "툴 권한 요청",
+  "tool_grant.approve": "툴 권한 승인",
+  "tool_grant.reject": "툴 권한 반려",
+  "tool_grant.revoke": "툴 권한 회수",
+  "tool_grant.grant": "툴 권한 부여",
   "user.disable": "비활성화",
   "user.enable": "복구",
   "user.reset_password": "비밀번호 초기화",
@@ -188,10 +195,13 @@ const DRIFT = {
   provisioning_error: "프로비저닝 오류",
   stale_provisioning: "프로비저닝 멈춤",
   stale_deleting: "삭제 멈춤",
+  platform_forbid: "팀 전용 도구 정책 불일치",
 };
 
+/** Platform-wide items (no team) read as the title alone. */
 export function driftTitle(item) {
-  return `${DRIFT[item.kind] || item.kind} · ${item.team}`;
+  const title = DRIFT[item.kind] || item.kind;
+  return item.team ? `${title} · ${item.team}` : title;
 }
 
 export function parseEmails(text) {
@@ -205,11 +215,11 @@ export function parseEmails(text) {
 
 /**
  * The Organization directory's pick, as the address holds it: `?team=<name>`,
- * `?view=users|noteam|limits|audit`, or nothing for 모든 팀. The page tabs the
+ * `?view=users|noteam|limits|audit|tools|grants`, or nothing for 모든 팀. The page tabs the
  * directory replaced still land: `?tab=users` on 모든 사용자, `?tab=audit` on
- * 감사 로그.
+ * 감사 로그; `?tab=tools` and `?tab=grants` open 도구 and 권한 요청.
  *
- * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "limits"} | {kind: "audit"} | {kind: "team", name: string}} OrgView
+ * @typedef {{kind: "teams"} | {kind: "users"} | {kind: "noteam"} | {kind: "limits"} | {kind: "audit"} | {kind: "tools"} | {kind: "grants"} | {kind: "team", name: string}} OrgView
  * @param {URLSearchParams} params
  * @returns {OrgView}
  */
@@ -217,11 +227,11 @@ export function viewFromParams(params) {
   const team = params.get("team");
   if (team) return { kind: "team", name: team };
   const tab = params.get("tab");
-  const view = params.get("view") ?? (tab === "users" || tab === "audit" ? tab : null);
+  const view = params.get("view") ?? (tab === "users" || tab === "audit" || tab === "tools" || tab === "grants" ? tab : null);
   return ORG_VIEWS.has(view) ? { kind: view } : { kind: "teams" };
 }
 
-const ORG_VIEWS = new Set(["users", "noteam", "limits", "audit"]);
+const ORG_VIEWS = new Set(["users", "noteam", "limits", "audit", "tools", "grants"]);
 
 /** @param {OrgView} view @returns {string} the `/org` query for it, `""` for 모든 팀. */
 export function viewQuery(view) {

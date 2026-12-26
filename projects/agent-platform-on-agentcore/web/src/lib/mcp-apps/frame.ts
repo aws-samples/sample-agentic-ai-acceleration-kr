@@ -38,16 +38,55 @@ export function messageText(content: unknown): string {
   return texts.join("\n");
 }
 
+/** A mounted app can only receive data from the unique call named in its binding. */
+export function boundAppCall<T extends { id: string; name: string }>(
+  calls: T[],
+  app: { recordId?: string; recordRevision?: string; toolCallId?: string; toolName?: string; serverToolName?: string },
+): T | undefined {
+  if (!app.recordId || !app.recordRevision || !app.toolCallId || !app.serverToolName) return undefined;
+  const matches = calls.filter((call) => call.id === app.toolCallId);
+  if (matches.length === 1 && matches[0].name === app.toolName) return matches[0];
+}
+
+/** Adapt the original runtime or harness result to the MCP Apps notification shape. */
+export function asCallToolResult(result: unknown): Record<string, unknown> {
+  if (result && typeof result === "object" && !Array.isArray(result) && "content" in result) {
+    return result as Record<string, unknown>;
+  }
+  const blocks = Array.isArray(result) ? result : [result];
+  let structured: Record<string, unknown> | undefined;
+  const content = blocks.map((item: unknown) => {
+    let value = item;
+    if (item && typeof item === "object") {
+      if ("text" in item) value = item.text;
+      else if ("json" in item) value = item.json;
+    }
+    const text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+    try {
+      const parsed: unknown = typeof value === "string" ? JSON.parse(value) : value;
+      if (!structured && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        structured = parsed as Record<string, unknown>;
+      }
+    } catch { /* A plain text block needs no structured content. */ }
+    return { type: "text", text };
+  });
+  return structured ? { content, structuredContent: structured } : { content };
+}
+
 /**
  * 스트림이 실은 툴 결과가 실제 결과가 아니라 그 자리를 대신하는 안내문인가.
  *
  * harness 는 큰 툴 결과를 모델 컨텍스트 밖으로 빼고 `[Offloaded: 4 blocks, ~1,632
  * tokens] Tool result was offloaded …` 라는 문장을 남긴다 (draw.io 의 create_diagram
  * 에서 실측, 2026-12-06). 스트림에는 그 문장만 오므로 앱에 그대로 넘기면 앱은 데이터
- * 대신 안내문을 받는다. 이때는 결과가 없는 것으로 보고 호스트가 릴레이로 가져온다.
+ * 대신 안내문을 받는다. 이때는 원래 결과를 표시할 수 없다고 알린다.
  */
 export function isStandInResult(result: unknown): boolean {
-  return typeof result === "string" && result.trimStart().startsWith("[Offloaded:");
+  if (Array.isArray(result) && result.length === 1) {
+    return isStandInResult(result[0]?.text);
+  }
+  return typeof result === "string" && (result.trimStart().startsWith("[Offloaded:") ||
+    result.endsWith(" …[clipped to fit the 400 KB store]"));
 }
 
 /**

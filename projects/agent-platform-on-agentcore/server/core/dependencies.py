@@ -35,6 +35,9 @@ from services.budget_service import BudgetService
 from services.grounding_service import GroundingService
 from core import config as _config
 from services.team_service import TeamService
+from services.gateway_tool_catalog import GatewayToolCatalog
+from services.tool_attribute_service import ToolAttributeService
+from services.tool_grant_service import ToolGrantService
 from services.collector_service import CollectorService
 from services.observability_service import ObservabilityService
 from services.directory_service import DirectoryService
@@ -74,6 +77,7 @@ from core.config import (
     POLICY_ENGINE_ID,
     MCP_GATEWAY_ARN,
     TEAM_SHARED_ACTIONS,
+    PLATFORM_ROLE_NAMES,
     SKILLS_BUCKET,
     ALLOWED_MODELS,
     BEDROCK_MODEL_ID,
@@ -192,7 +196,8 @@ run_repository = (
 )
 run_broker = RunBroker(
     leases=(
-        RunLeases(run_repository, port=SERVER_PORT, lease_seconds=RUN_LEASE_SECONDS)
+        RunLeases(run_repository, port=SERVER_PORT, lease_seconds=RUN_LEASE_SECONDS,
+                  threads_table=thread_repository.table_name)
         if run_repository is not None
         else None
     ),
@@ -262,6 +267,25 @@ team_repository = (
     else None
 )
 team_service = TeamService(repository=team_repository)
+
+
+def _fetch_gateway_tools():
+    # Lazy: routes.org imports this module, and it owns the gateway walk.
+    from routes.org import fetch_gateway_tools
+    return fetch_gateway_tools()
+
+
+# Gateway tool names (cached) and the admin's per-tool write / team-only marks.
+gateway_tool_catalog = GatewayToolCatalog(fetch=_fetch_gateway_tools)
+tool_attribute_service = ToolAttributeService(team_repository)
+# Personal, time-limited grants of write / team-only tools. Shared and
+# argument-conditioned tools never go through it (their rights come from Cedar).
+tool_grant_service = ToolGrantService(
+    team_repository, gateway_tool_catalog,
+    shared_actions=TEAM_SHARED_ACTIONS,
+    conditioned_actions=_config.TEAM_CONDITIONED_ACTIONS,
+    max_days=_config.TOOL_GRANT_MAX_DAYS,
+)
 # Attached here because streaming_service is built above, before teams exist (module order).
 streaming_service.team_service = team_service
 # Daily cost limits (per person and per team), checked at the start of each
@@ -312,6 +336,7 @@ team_provisioner = TeamProvisioner(
     policy_engine_id=POLICY_ENGINE_ID,
     gateway_arn=MCP_GATEWAY_ARN,
     shared_actions=TEAM_SHARED_ACTIONS,
+    platform_role_names=PLATFORM_ROLE_NAMES,
 )
 
 audit_service = AuditService(repository=team_repository)
@@ -353,6 +378,44 @@ user_repository = (
 token_revocations = (
     TokenRevocations(user_repository.table) if user_repository is not None else None
 )
+
+# Identity gate: for each running turn the server writes who is in the chat, and
+# the gate Lambda on every gateway checks each tool call against it
+# (infra/modules/identity_gate). Off skips pass issuance. Enforce requires the table.
+from repositories.pass_repository import PassRepository
+from services.turn_pass_service import TurnPassService, platform_gateways
+
+pass_repository = (
+    PassRepository(table_name=_config.TURN_PASS_TABLE, region_name=AWS_REGION)
+    if _config.TURN_PASS_TABLE
+    else None
+)
+turn_pass_service = TurnPassService(
+    repository=pass_repository,
+    mode=_config.IDENTITY_GATE_MODE,
+    teams=team_service,
+    knowledge=knowledge_service,
+    platform_gateway_ids=platform_gateways(MCP_GATEWAY_ID or MCP_GATEWAY_ARN, _config.IDENTITY_GATE_PLATFORM_GATEWAYS),
+    revocations=token_revocations,
+    server_role=_config.IDENTITY_GATE_SERVER_ROLE,
+    managed_gateway=MCP_GATEWAY_ID or MCP_GATEWAY_ARN,
+    shared_actions=TEAM_SHARED_ACTIONS,
+    conditioned_teams={
+        action: _config.DEMO_EXPENSE_TEAMS if action == f"{_config.PLATFORM}-platform-tools___approve_expense" else []
+        for action in _config.TEAM_CONDITIONED_ACTIONS
+    },
+    # Write / team-only marks and personal grants (decided in services/tool_access.py).
+    tool_attributes=tool_attribute_service,
+    tool_grants=tool_grant_service,
+    policy_engine=bool(POLICY_ENGINE_ID),
+    platform_roles=PLATFORM_ROLE_NAMES,
+    registry_target=_config.REGISTRY_GATEWAY_TARGET,
+)
+streaming_service.turn_pass_service = turn_pass_service
+# A gateway call this server signs (MCP app button, admin tool tester) gets a
+# one-call pass naming the person who asked for it.
+shared_relay().turn_pass_service = turn_pass_service
+
 _cognito_client = boto3.client("cognito-idp", region_name=COGNITO_REGION)
 directory_service = DirectoryService(
     cognito=_cognito_client,
@@ -425,6 +488,27 @@ app_site_store = AppSiteStore(
 )
 if APP_HOSTING_ENABLED and not app_site_store.configured:
     logger.error("APP_HOSTING_ENABLED but the site store is not fully configured; app hosting stays off")
+# The app builder: an agent that writes web apps (terraform: enable_app_builder).
+# Unconfigured, no harness is ever its harness and the Apps page offers nothing.
+from agents.harness_command_client import HarnessCommandClient
+from services.app_builder_service import AppBuilderService
+from services.harness_service import HarnessService
+
+_app_builder_harness = HarnessService()
+_app_builder_harness.teams = team_service
+app_builder_service = AppBuilderService(
+    harness=_app_builder_harness,
+    commands=HarnessCommandClient(),
+    artifacts=artifact_service,
+    image_uri=_config.APP_BUILDER_IMAGE_URI,
+    role_arn=_config.APP_BUILDER_ROLE_ARN,
+    name=_config.APP_BUILDER_HARNESS_NAME,
+    subnets=_config.APP_BUILDER_SUBNETS,
+    security_groups=_config.APP_BUILDER_SECURITY_GROUPS,
+)
+harness_output_service.builder = app_builder_service
+streaming_service.app_builder_service = app_builder_service
+
 app_hosting_service = AppHostingService(
     repository=app_repository,
     store=app_site_store,
@@ -432,8 +516,8 @@ app_hosting_service = AppHostingService(
     region=AWS_REGION,
     enabled=APP_HOSTING_ENABLED,
     teams=team_service,
-    # A live group read, not the session's claim: someone just removed from a
-    # team must not get a new pass.
+    # Cognito team membership is read live. OIDC uses the verified and mapped
+    # groups on the request because the directory snapshot reflects past logins.
     team_member_subs=org_directory_service.member_subs,
     # Likewise the role and whether the account is still enabled.
     person=org_directory_service.get_user,

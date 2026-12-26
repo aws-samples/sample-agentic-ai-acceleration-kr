@@ -248,6 +248,14 @@ resource "aws_dynamodb_table" "teams" {
     name = "sk"
     type = "S"
   }
+
+  # Personal tool grant rows (pk = "GRANT", sk = "<sub>#<tool>") carry `purge_at`, 30 days
+  # after they expire or are decided. Every other row here lacks it and is kept.
+  # Deliberately not `expires_at`: a grant's own expiry must stay readable.
+  ttl {
+    attribute_name = "purge_at"
+    enabled        = true
+  }
 }
 
 # Which server task is running a chat turn on which thread (server/services/run_leases.py).

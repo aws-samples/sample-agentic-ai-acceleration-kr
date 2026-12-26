@@ -8,9 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { pickableModels } from "@/lib/models";
-import { createOrgTeam, fetchGatewayTools } from "@/lib/org";
+import { createOrgTeam, fetchGatewayTools, type GatewayTools } from "@/lib/org";
 import { shortTool } from "../orgTable.mjs";
 import { ToolPatternControls } from "./ToolPatternControls";
+import { WriteToolReasons } from "./WriteToolReasons";
+import { changedReasons } from "../toolGrants.mjs";
 
 const NAME_RE = /^[a-z0-9-]{2,32}$/;
 
@@ -33,7 +35,8 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
   const [tools, setTools] = useState<string[]>([]);
   const [alert, setAlert] = useState("");
   const [limit, setLimit] = useState("");
-  const [known, setKnown] = useState<{ tools: string[]; shared: string[]; conditioned: string[] } | null>(null);
+  const [known, setKnown] = useState<GatewayTools | null>(null);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +44,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
     if (!open) return;
     setError(null);
     fetchGatewayTools().then(setKnown).catch((e) => {
-      setKnown({ tools: [], shared: [], conditioned: [] });
+      setKnown({ tools: [], shared: [], conditioned: [], write: [], team_only: [], stale: [], teams_using: {} });
       setError(e instanceof Error ? e.message : String(e));
     });
   }, [open]);
@@ -61,12 +64,13 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
         description: description || undefined,
         allowed_models: models,
         allowed_tools: tools,
+        tool_reasons: changedReasons(selectedWrite, reasons, {}),
         daily_cost_alert_usd: alert.trim() === "" ? null : Number(alert),
         daily_cost_limit_usd: limit.trim() === "" ? null : Number(limit),
       });
       onCreated();
       onOpenChange(false);
-      setName(""); setLabel(""); setDescription(""); setModels([]); setTools([]); setAlert(""); setLimit("");
+      setName(""); setLabel(""); setDescription(""); setModels([]); setTools([]); setReasons({}); setAlert(""); setLimit("");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -77,6 +81,8 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
   // Shared and conditioned tools are shown but never selectable: the server refuses both.
   const unselectable = new Set([...(known?.shared ?? []), ...(known?.conditioned ?? [])]);
   const selectable = (known?.tools ?? []).filter((t) => !unselectable.has(t));
+  const writeTools = new Set(known?.write ?? []);
+  const selectedWrite = tools.filter((t) => writeTools.has(t));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -132,7 +138,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
             <Label>
               허용 툴{" "}
               <span className="text-muted-foreground">
-                {policiesEnabled ? "(하네스 allowedTools 와 게이트웨이 정책에 함께 적용)" : "(이 배포에는 정책 엔진이 없어 하네스 allowedTools 에만 적용)"}
+                {policiesEnabled ? "(하네스 allowedTools 와 게이트웨이 정책에 함께 적용)" : "(하네스 allowedTools에 적용 · Cedar 정책 엔진 미연결)"}
               </span>
             </Label>
             {known === null ? (
@@ -147,7 +153,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
                     onClick={() => toggle(tools, setTools, t)}
                     className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}
                   >
-                    {shortTool(t)}
+                    {shortTool(t)}{writeTools.has(t) && <span className="ml-1 text-warning">쓰기</span>}
                   </button>
                 ))}
                 {known.shared.map((t) => (
@@ -162,6 +168,7 @@ export function TeamCreateDialog({ open, onOpenChange, onCreated, policiesEnable
                 ))}
               </div>
             )}
+            <WriteToolReasons tools={selectedWrite} typed={reasons} onChange={(t, text) => setReasons((r) => ({ ...r, [t]: text }))} />
             <ToolPatternControls id="t-builtin" tools={tools} gatewayTools={selectable} onChange={setTools} />
           </div>
           {error && <p className="text-xs text-destructive">{error}</p>}

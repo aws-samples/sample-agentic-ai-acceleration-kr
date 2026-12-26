@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,19 +115,23 @@ class FakeRuntimeClient:
         yield {"event": {"messageStop": {"messageId": "msg-1", "fullText": "done"}}}
 
 
-def build(outputs, harness=True):
+def build(outputs):
+    class Registry:
+        def chattable_record(self, record_id):
+            return SimpleNamespace(status="APPROVED", harness_arn=HARNESS_ARN if record_id == "h" else None,
+                                   agent_runtime_arn=None if record_id == "h" else "arn:…:runtime/x")
     service = StreamingService(
         thread_service=StubThreadService(),
         agentcore_client=None,
         artifact_service=None,
         harness_output_service=outputs,
+        registry_service=Registry(),
     )
-    service._require_approved = lambda record_id, name: None
     return service
 
 
 def request(harness=True):
-    config = {"harness_arn": HARNESS_ARN} if harness else {"agent_runtime_arn": "arn:…:runtime/x"}
+    config = {"registry_record_id": "h" if harness else "r"}
     return StreamRequest(values=VALUES, config=config)
 
 

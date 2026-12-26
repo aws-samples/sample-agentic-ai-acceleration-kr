@@ -123,7 +123,7 @@ def test_config_cognito_only(deployment, monkeypatch):
 
 def test_session_records_oidc_user_and_returns_profile(deployment, monkeypatch):
     repo = StubRepo()
-    user = auth.AuthUser(sub="e-1", username="alice@corp.com", email="alice@corp.com",
+    user = auth.AuthUser(sub="e-1", issuer=ENTRA.issuer, idp_sub="source", username="alice@corp.com", email="alice@corp.com",
                          name="Alice", groups=["PlatformAdmin"], role="admin", provider="entra")
     res = _client(monkeypatch, user=user, repo=repo).post("/api/auth/session")
     assert res.status_code == 200
@@ -132,7 +132,7 @@ def test_session_records_oidc_user_and_returns_profile(deployment, monkeypatch):
         "role": "admin", "groups": ["PlatformAdmin"], "provider": "entra", "teams": [],
     }
     assert repo.calls == [{
-        "sub": "e-1", "provider": "entra", "email": "alice@corp.com", "name": "Alice",
+        "sub": "e-1", "provider": "entra", "issuer": ENTRA.issuer, "idp_sub": "source", "email": "alice@corp.com", "name": "Alice",
         "groups": ["PlatformAdmin"], "role": "admin",
     }]
 

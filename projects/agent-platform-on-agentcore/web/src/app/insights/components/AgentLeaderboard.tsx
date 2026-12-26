@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, X, TriangleExclamationPoint } from "lucide-react";
+import { ChevronDown, ChevronUp, ChevronRight, TriangleExclamationPoint } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   errorTone,
@@ -21,10 +20,9 @@ import type { LeaderboardRow } from "@/lib/insights";
 /**
  * The columns, in the order the question is usually asked.
  *
- * `vended` marks the four that come from CloudWatch and are therefore empty
- * until a reader fetches the metered tier. They keep their place rather than
- * appearing on load: a table that grows columns is a table whose earlier
- * state looked complete.
+ * The summary starts with five comparison columns. A CloudWatch read adds
+ * latency, error rate and its invocation denominator; the full table always
+ * includes their columns, with dashes until that first read.
  *
  * **`invocations` is here because `error_rate`'s denominator has to be.** The
  * table showed 턴 (our counter) beside 오류율 (CloudWatch errors ÷ CloudWatch
@@ -42,6 +40,10 @@ import type { LeaderboardRow } from "@/lib/insights";
  * "가격 미등록" says why a cost cell has no number instead of showing $0; a dash
  * is a figure that could not be stated.
  */
+const SUMMARY_COLUMNS: ReadonlySet<keyof LeaderboardRow> = new Set([
+  "name", "turns", "distinct_users", "total_cost_micros", "failed_turns",
+]);
+
 const COLUMNS: {
   key: keyof LeaderboardRow;
   label: string;
@@ -245,30 +247,31 @@ function TurnsCell({ row, max }: { row: LeaderboardRow; max: number }) {
 
 export function AgentLeaderboard({
   rows,
-  selected,
   onSelect,
   vendedLoaded = false,
   unclaimed = null,
-  children,
 }: {
   rows: LeaderboardRow[];
-  selected: string | null;
-  onSelect: (recordId: string | null) => void;
+  onSelect: (recordId: string) => void;
   /** Whether the CloudWatch tier has been fetched in this session. */
   vendedLoaded?: boolean;
   /** Runtime cost in the KPI total that belongs to no row here. */
   unclaimed?: { micros: number; runtimes: { runtime: string; runtime_cost_micros: number }[] } | null;
-  children?: React.ReactNode;
 }) {
+  const [detailed, setDetailed] = useState(false);
+  const columns = COLUMNS.filter((column) =>
+    detailed || SUMMARY_COLUMNS.has(column.key) ||
+    (vendedLoaded && (column.vended || column.key === "invocations")),
+  );
   const [sortKey, setSortKey] = useState<keyof LeaderboardRow>("turns");
   const [direction, setDirection] = useState<"asc" | "desc">("desc");
 
+  const activeSort = columns.some((column) => column.key === sortKey) ? sortKey : "turns";
+  const sortDirection = activeSort === sortKey ? direction : "desc";
   const sorted = useMemo(
-    () => sortRows(rows, sortKey, direction) as LeaderboardRow[],
-    [rows, sortKey, direction],
+    () => sortRows(rows, activeSort, sortDirection) as LeaderboardRow[],
+    [rows, activeSort, sortDirection],
   );
-
-  const selectedRow = rows.find((row) => row.record_id === selected) ?? null;
 
   const maxTurns = useMemo(
     () => rows.reduce((max, row) => Math.max(max, row.turns), 0),
@@ -276,33 +279,26 @@ export function AgentLeaderboard({
   );
 
   const toggle = (key: keyof LeaderboardRow) => {
-    if (key === sortKey) {
-      setDirection(direction === "desc" ? "asc" : "desc");
-    } else {
-      setSortKey(key);
-      setDirection("desc");
-    }
+    setSortKey(key);
+    setDirection(key === activeSort && sortDirection === "desc" ? "asc" : "desc");
   };
 
   return (
     <div className="space-y-3">
-      {/*
-       * The table is the instrument, and it is the only ranking on this card now.
-       * There used to be a "턴 상위 에이전트" bar chart directly above it, ranked by
-       * turns — the same figure the `턴` column already draws as a bar in every row.
-       * Two marks for one value cost a screenful and told the reader nothing the
-       * second time, so the chart is gone and the column bar stayed: it is the one
-       * that survives a re-sort by cost or latency.
-       */}
-      {/* Capped and scrolled with the header pinned: a row per agent made the
-          card as tall as the registry, and the drill-down a click opens below
-          sat a screen or more away from the row that opened it. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="text-muted-foreground">에이전트 {rows.length.toLocaleString("ko-KR")}개</span>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input type="checkbox" checked={detailed} onChange={(event) => setDetailed(event.target.checked)} />
+          전체 지표 표시
+        </label>
+      </div>
       <div className="max-h-[26rem] overflow-auto rounded-md border border-border">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-[1] bg-card shadow-[inset_0_-1px_0_hsl(var(--border))]">
             <tr className="text-muted-foreground">
-              {COLUMNS.map((column) => (
+              {columns.map((column) => (
                 <th
+                  scope="col"
                   key={column.key as string}
                   className={cn(
                     // `whitespace-nowrap`, because the scroller is the answer to a
@@ -313,17 +309,17 @@ export function AgentLeaderboard({
                     "cursor-pointer select-none whitespace-nowrap px-3 py-2 font-medium",
                     column.numeric ? "text-right" : "text-left",
                   )}
-                  onClick={() => toggle(column.key)}
+                  aria-sort={activeSort === column.key ? (sortDirection === "desc" ? "descending" : "ascending") : undefined}
                 >
-                  <span className="inline-flex items-center gap-1">
+                  <button type="button" className="inline-flex items-center gap-1" onClick={() => toggle(column.key)}>
                     {column.label}
-                    {sortKey === column.key &&
-                      (direction === "desc" ? (
+                    {activeSort === column.key &&
+                      (sortDirection === "desc" ? (
                         <ChevronDown className="size-3" />
                       ) : (
                         <ChevronUp className="size-3" />
                       ))}
-                  </span>
+                  </button>
                 </th>
               ))}
             </tr>
@@ -332,15 +328,10 @@ export function AgentLeaderboard({
             {sorted.map((row) => (
               <tr
                 key={row.record_id}
-                className={cn(
-                  "cursor-pointer border-b border-border/50 hover:bg-muted/40",
-                  selected === row.record_id && "bg-muted/60",
-                )}
-                onClick={() =>
-                  onSelect(selected === row.record_id ? null : row.record_id)
-                }
+                className="cursor-pointer border-b border-border/50 hover:bg-muted/40"
+                onClick={() => onSelect(row.record_id)}
               >
-                {COLUMNS.map((column) => (
+                {columns.map((column) => (
                   <td
                     key={column.key as string}
                     className={cn(
@@ -348,7 +339,19 @@ export function AgentLeaderboard({
                       column.numeric ? "text-right" : "text-left",
                     )}
                   >
-                    {column.vended && !vendedLoaded ? (
+                    {column.key === "name" ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 font-medium text-info hover:underline"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelect(row.record_id);
+                        }}
+                        aria-label={`${row.name} 사용량 보기`}
+                      >
+                        {row.name}<ChevronRight className="size-3" />
+                      </button>
+                    ) : column.vended && !vendedLoaded ? (
                       // Not "추정 불가" and not 0: nobody has asked CloudWatch
                       // yet, which is a fact about this page rather than about
                       // the agent.
@@ -390,9 +393,7 @@ export function AgentLeaderboard({
 
       {!vendedLoaded ? (
         <p className="text-xxs text-muted-foreground">
-          런타임 호출 · Runtime 비용 · p90 지연 · 오류율 은 CloudWatch 값입니다.
-          조회할 때마다 요금이 붙는 유일한 항목이라 자동으로 읽지 않고, 위의
-          &ldquo;CloudWatch&rdquo; 를 누를 때만 채웁니다.
+          p90 지연과 오류율은 CloudWatch 조회 시 표시됩니다. 조회 요금이 부과됩니다.
         </p>
       ) : (
         /* The two denominators, named. 실패 is ours over 턴; 오류율 is CloudWatch's
@@ -404,39 +405,6 @@ export function AgentLeaderboard({
         </p>
       )}
 
-      {/*
-       * The drill-down, outside the scroll container on purpose.
-       *
-       * It used to be a `<td colSpan={10}>` inside the table, and that is the whole
-       * reason the span timeline ran off the right edge: a cell in an auto-layout
-       * table is as wide as the table, the table is wider than the card, and every
-       * `flex-1`/`1fr` inside the panel resolved against *that* width. Charts drawn
-       * at 1600px inside a 900px card had nowhere to go but under the horizontal
-       * scrollbar. Out here the panel is as wide as the card and no wider.
-       */}
-      {selectedRow && (
-        <section className="rounded-md border border-border">
-          <header className="flex items-center gap-2 border-b border-border px-4 py-2">
-            <h3 className="min-w-0 truncate text-xs font-semibold">
-              {selectedRow.name}
-            </h3>
-            <span className="shrink-0 text-xxs text-muted-foreground">
-              턴 {selectedRow.turns.toLocaleString("ko-KR")} · 사용자{" "}
-              {selectedRow.distinct_users.toLocaleString("ko-KR")}
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="ml-auto shrink-0"
-              onClick={() => onSelect(null)}
-              aria-label="닫기"
-            >
-              <X className="size-3.5" />
-            </Button>
-          </header>
-          <div className="@container p-4">{children}</div>
-        </section>
-      )}
     </div>
   );
 }

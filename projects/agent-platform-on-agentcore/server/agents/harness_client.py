@@ -16,7 +16,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from agents.agentcore_client import iter_blocking_stream, open_stream_with_retry, stream_boto_config
+from agents.agentcore_client import close_stream_response, iter_blocking_stream, open_stream_with_retry, stream_boto_config
 from agents.agent_config import AgentConfig
 from agents.base import AgentClient
 from agents.formatters.event_formatter import EventFormatter
@@ -87,8 +87,14 @@ def endpoint_tools_override(
     return None if exact and stored == safe else safe
 
 
+# How much of a conversation is sent to a harness that keeps no memory.
+HISTORY_MAX_CHARS = 120_000
+
+
 class HarnessClient(AgentClient):
     """Client for agents backed by an AgentCore managed harness."""
+
+    bind_app_sources = False
 
     def __init__(
         self,
@@ -172,10 +178,11 @@ class HarnessClient(AgentClient):
         _STORED_OVERRIDES[harness_arn] = (time.monotonic(), override)
         return override
 
-    def _read_harness(self, harness_arn: str) -> Dict[str, Any]:
-        """GetHarness for this ARN, cached for _STORED_OVERRIDE_SECONDS. Raises."""
+    def _read_harness(self, harness_arn: str, fresh: bool = False) -> Dict[str, Any]:
+        """GetHarness for this ARN, cached for _STORED_OVERRIDE_SECONDS unless
+        `fresh`. Raises."""
         hit = _HARNESS_READS.get(harness_arn)
-        if hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
+        if not fresh and hit and time.monotonic() - hit[0] < _STORED_OVERRIDE_SECONDS:
             return hit[1]
         # GetHarness takes the id, the last path segment of the ARN.
         harness = self.control_client.get_harness(
@@ -203,6 +210,38 @@ class HarnessClient(AgentClient):
         except Exception as exc:
             logger.warning("Could not read the turn limit of %s: %s", self.harness_arn, exc)
             return None
+
+    def turn_context(self, harness_arn: str, qualifier: Optional[str] = None) -> Dict[str, Any]:
+        """What a turn's pass says about this harness: its id, the name of the
+        role its tool calls arrive under, and the gateways attached to it.
+        Resolve the endpoint's serving version on every turn, including DEFAULT
+        during a rollout. An endpoint without a live version cannot vouch for a
+        role or its tools.
+        """
+        harness = self._live_harness(harness_arn, qualifier)
+        gateway_ids: List[str] = []
+        for tool in harness.get("tools") or []:
+            config = (tool.get("config") or {}).get("agentCoreGateway") if isinstance(tool, dict) else None
+            arn = (config or {}).get("gatewayArn") if isinstance(config, dict) else None
+            if arn and arn.rsplit("/", 1)[-1] not in gateway_ids:
+                gateway_ids.append(arn.rsplit("/", 1)[-1])
+        return {
+            "harness_id": harness_arn.rsplit("/", 1)[-1],
+            "role_name": (harness.get("executionRoleArn") or "").rsplit("/", 1)[-1],
+            "gateway_ids": gateway_ids,
+        }
+
+    def _live_harness(self, harness_arn: str, qualifier: Optional[str]):
+        if self.control_client is None:
+            self.control_client = self._new_control_client()
+        harness_id = harness_arn.rsplit("/", 1)[-1]
+        endpoint = self.control_client.get_harness_endpoint(
+            harnessId=harness_id, endpointName=qualifier or self.qualifier or "DEFAULT",
+        ).get("endpoint") or {}
+        version = endpoint.get("liveVersion")
+        if not version:
+            raise ValueError("The harness endpoint has no live version")
+        return self.control_client.get_harness(harnessId=harness_id, harnessVersion=version)["harness"]
 
     def _tools_override(self, harness_arn: str, qualifier: Optional[str]) -> Optional[List[str]]:
         """endpoint_tools_override for this harness. Blocking; never raises.
@@ -259,19 +298,49 @@ class HarnessClient(AgentClient):
                 return MessageUtils.build_strands_conversation([msg])
         return []
 
+    @staticmethod
+    def _history(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The conversation itself, for a harness that keeps no memory.
+
+        Text only: what its tools did is in its workspace. Newest first up to
+        HISTORY_MAX_CHARS, then put in the shape the model takes: it starts with
+        the person, and the two sides alternate (a turn that produced no text
+        leaves two questions in a row, which become one).
+        """
+        kept: List[Dict[str, Any]] = []
+        room = HISTORY_MAX_CHARS
+        for message in reversed(MessageUtils.build_strands_conversation(messages)):
+            text = "\n".join(b["text"] for b in message["content"] if (b.get("text") or "").strip())
+            if not text:
+                continue
+            if kept and len(text) > room:
+                break
+            room -= len(text)
+            if kept and kept[-1]["role"] == message["role"]:
+                kept[-1]["content"][0]["text"] = f"{text}\n\n{kept[-1]['content'][0]['text']}"
+            else:
+                kept.append({"role": message["role"], "content": [{"text": text}]})
+        kept.reverse()
+        return kept[1:] if kept and kept[0]["role"] != "user" else kept
+
     async def execute_stream(
         self,
         thread_id: str,
         values: Dict[str, Any],
         config: Optional[Dict[str, Any]] = None,
         actor_id: Optional[str] = None,
+        pass_key: Optional[str] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
+        """`history`: the stored conversation, for a harness that keeps no
+        memory. An argument and not a `config` key: `config` carries whatever
+        the browser sent."""
         harness_arn = (config.get("harness_arn") if config else None) or self.harness_arn
         if not harness_arn:
             yield EventFormatter.error("Harness ARN is required to invoke this agent.")
             return
 
-        messages = self._latest_user_message(values)
+        messages = self._history(history) if history else self._latest_user_message(values)
         if not messages:
             yield EventFormatter.error("No messages provided")
             return
@@ -294,6 +363,12 @@ class HarnessClient(AgentClient):
             invoke_params["actorId"] = actor_id
         if qualifier and qualifier != "DEFAULT":
             invoke_params["qualifier"] = qualifier
+        # AgentCore puts this on the `baggage` header of every gateway call the
+        # harness makes, next to `harness.id` and `session.id` (measured on
+        # 2026-12-13). The gate reads the pass key there: a harness has no other
+        # channel to a gateway that its model does not write.
+        if pass_key:
+            invoke_params["baggage"] = f"platform.pass={pass_key}"
 
         # Per-turn overrides. InvokeHarness replaces `model`/`systemPrompt` for
         # this request only — no new harness version — so a thread can try the
@@ -339,7 +414,19 @@ class HarnessClient(AgentClient):
                 )
                 break
 
-        adapter = HarnessEventAdapter()
+        # Pin the same tool definitions for both execution and UI provenance.
+        # Reading the endpoint after InvokeHarness would race an endpoint rollout.
+        app_tools = []
+        if self.bind_app_sources:
+            try:
+                definition = await asyncio.to_thread(self._live_harness, harness_arn, qualifier)
+                tools = definition.get("tools") or []
+                if any(t.get("type") in ("remote_mcp", "agentcore_gateway") for t in tools):
+                    invoke_params["tools"] = app_tools = tools
+            except Exception:
+                logger.warning("Could not bind MCP app sources for this turn", exc_info=True)
+        adapter = HarnessEventAdapter(app_tools=app_tools)
+        response = None
 
         try:
             logger.info(
@@ -375,5 +462,8 @@ class HarnessClient(AgentClient):
             logger.error(f"Unexpected error in HarnessClient: {e}")
             logger.error(f"Traceback: {traceback.format_exc()}")
             yield EventFormatter.error(f"Unexpected error: {str(e)}")
+        finally:
+            if response is not None:
+                await asyncio.to_thread(close_stream_response, response)
 
         yield EventFormatter.end("completed")

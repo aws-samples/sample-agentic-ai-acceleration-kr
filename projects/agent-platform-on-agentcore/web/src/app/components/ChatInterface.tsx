@@ -11,7 +11,7 @@ import React, {
   Fragment,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { Square, ArrowUp, Circle, Paperclip, LoaderCircle, CircleCheck, Clock, File } from "lucide-react";
+import { Square, ArrowUp, Circle, Paperclip, LoaderCircle, CircleCheck, Clock, File, ListPlus } from "lucide-react";
 import { ChatMessage } from "@/app/components/ChatMessage";
 import { assignArtifactsToMessages } from "@/app/components/messageArtifacts.mjs";
 import type { TodoItem, ToolCall } from "@/app/types/types";
@@ -27,7 +27,10 @@ import { useStickToBottom } from "use-stick-to-bottom";
 import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 import { AgentSwitcher } from "@/app/components/AgentSwitcher";
 import { ThreadOverrides } from "@/app/components/ThreadOverrides";
+import { ToolAccessChip } from "@/app/components/ToolAccessChip";
 import { AttachmentBar } from "@/app/components/AttachmentBar";
+import { QueuedTurns } from "@/app/components/QueuedTurns";
+import { toast } from "sonner";
 import { AgentStatusLine } from "@/app/components/AgentStatusLine";
 import {
   ACCEPT_ATTRIBUTE,
@@ -128,7 +131,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const [dragDepth, setDragDepth] = useState(0);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    const { agentConfig } = useChatContext();
+    const { agentConfig, stream: { ensureThread } } = useChatContext();
     // A harness cannot receive binary at all: InvokeHarness's content block has
     // only text/toolUse/toolResult/reasoningContent. Disabling the control is
     // honest; accepting files and dropping them silently is not.
@@ -139,8 +142,13 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     // an upload the harness then drops.
     const attachmentsSupported = !readOnly && !agentConfig?.harnessArn;
 
-    // Uploads target the current thread, or the one this turn will create.
-    const pendingThreadIdRef = useRef<string | null>(null);
+    // Attachment references belong to the thread under which they were uploaded.
+    useEffect(() => {
+      setAttachments((current) => {
+        current.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+        return [];
+      });
+    }, [threadId]);
 
     useEffect(() => {
       const timeout = setTimeout(() => void textareaRef.current?.focus());
@@ -161,67 +169,57 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       (files: File[]) => {
         if (!attachmentsSupported || files.length === 0) return;
 
-        if (!pendingThreadIdRef.current && !threadId) {
-          // randomId(), not crypto.randomUUID: the ALB serves plain HTTP, which
-          // is not a secure context.
-          pendingThreadIdRef.current = randomId();
-        }
-        const targetThread = threadId ?? pendingThreadIdRef.current!;
+        const room = MAX_FILES - attachments.length;
+        const accepted = files.slice(0, Math.max(0, room));
 
-        setAttachments((prev) => {
-          const room = MAX_FILES - prev.length;
-          const accepted = files.slice(0, Math.max(0, room));
+        const staged: PendingAttachment[] = accepted.map((file) => {
+          const localId = randomId();
+          const tooBig = file.size > MAX_BYTES;
+          const wrongType = !isAllowed(file);
+          const previewUrl = file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : undefined;
 
-          const staged: PendingAttachment[] = accepted.map((file) => {
-            const localId = randomId();
-            const tooBig = file.size > MAX_BYTES;
-            const wrongType = !isAllowed(file);
-            const previewUrl = file.type.startsWith("image/")
-              ? URL.createObjectURL(file)
-              : undefined;
+          if (tooBig || wrongType) {
+            return {
+              localId,
+              file,
+              state: "error",
+              error: tooBig
+                ? `${file.name} is larger than 4.5 MB`
+                : `${file.name} is not a supported file type`,
+              previewUrl,
+            };
+          }
+          return { localId, file, state: "uploading", previewUrl };
+        });
 
-            if (tooBig || wrongType) {
-              return {
-                localId,
-                file,
-                state: "error",
-                error: tooBig
-                  ? `${file.name} is larger than 4.5 MB`
-                  : `${file.name} is not a supported file type`,
-                previewUrl,
-              };
-            }
-            return { localId, file, state: "uploading", previewUrl };
-          });
-
-          staged
-            .filter((item) => item.state === "uploading")
-            .forEach((item) => {
-              uploadAttachment(targetThread, item.file)
-                .then((ref) =>
-                  setAttachments((current) =>
-                    current.map((entry) =>
-                      entry.localId === item.localId
-                        ? { ...entry, state: "ready", ref }
-                        : entry
-                    )
+        setAttachments((prev) => [...prev, ...staged]);
+        staged
+          .filter((item) => item.state === "uploading")
+          .forEach((item) => {
+            ensureThread().then((id) => uploadAttachment(id, item.file))
+              .then((ref) =>
+                setAttachments((current) =>
+                  current.map((entry) =>
+                    entry.localId === item.localId
+                      ? { ...entry, state: "ready", ref }
+                      : entry
                   )
                 )
-                .catch((error: Error) =>
-                  setAttachments((current) =>
-                    current.map((entry) =>
-                      entry.localId === item.localId
-                        ? { ...entry, state: "error", error: error.message }
-                        : entry
-                    )
+              )
+              .catch((error: Error) =>
+                setAttachments((current) =>
+                  current.map((entry) =>
+                    entry.localId === item.localId
+                      ? { ...entry, state: "error", error: error.message }
+                      : entry
                   )
-                );
-            });
-
-          return [...prev, ...staged];
-        });
+                )
+              );
+          });
       },
-      [attachmentsSupported, threadId]
+      [attachmentsSupported, ensureThread, attachments.length]
     );
 
     const removeAttachment = useCallback((localId: string) => {
@@ -266,6 +264,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       status,
       interrupt,
       sendMessage,
+      queued,
+      queueMessage,
+      sendQueued,
+      dropQueued,
       setAppModelContext,
       continueStream,
       stopStream,
@@ -303,7 +305,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
 
     // readOnly blocks the send outright: the server would refuse this thread's
     // turn with a 409, so accepting the message would only lose it.
-    const submitDisabled = isLoading || !!readOnly;
+    // While a turn runs the request waits for it instead (handleSubmit).
+    const submitDisabled = !!readOnly;
 
     // A turn the server refused before it started (a daily cost limit, most
     // often) never ran and saved nothing. Put back what was sent — the text,
@@ -313,7 +316,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
     const lastSentRef = useRef<{
       text: string;
       attachments: typeof attachments;
-      pendingThreadId: string | null;
     } | null>(null);
     const dropLastSent = useCallback(() => {
       lastSentRef.current?.attachments.forEach((item) => {
@@ -328,7 +330,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       if (sent.text && !(textareaRef.current?.value ?? "")) setInput(sent.text);
       setAttachments((current) => {
         if (current.length === 0) {
-          pendingThreadIdRef.current = sent.pendingThreadId;
           return sent.attachments;
         }
         sent.attachments.forEach((item) => {
@@ -351,7 +352,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
         const messageText = currentValue.trim();
         // An attachment alone is a valid message; the server synthesises prompt
         // text for it, because Bedrock rejects a document block without text.
-        if ((!messageText && readyRefs.length === 0) || isLoading) return;
+        if (!messageText && readyRefs.length === 0) return;
         if (uploading) return;
 
         // Set clearing flag to prevent onChange from restoring the value
@@ -369,26 +370,39 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
           isClearingRef.current = false;
         }, 100);
 
+        if (isLoading) {
+          const waiting = attachments;
+          setAttachments([]);
+          appDraftPendingRef.current = false;
+          queueMessage(messageText, readyRefs.length > 0 ? readyRefs : undefined)
+            .then(() => waiting.forEach((item) => {
+              if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+            }))
+            .catch((error: Error) => {
+              toast.error(error.message);
+              if (messageText && !(textareaRef.current?.value ?? "")) setInput(messageText);
+              setAttachments((current) => (current.length === 0 ? waiting : current));
+            });
+          return;
+        }
+
         // The previous turn's copy is no longer wanted once another goes out.
         dropLastSent();
         lastSentRef.current = {
           text: messageText,
           attachments,
-          pendingThreadId: pendingThreadIdRef.current,
         };
         // sendMessage is now async, but we don't need to await it
         sendMessage(
           messageText,
-          readyRefs.length > 0 ? readyRefs : undefined,
-          pendingThreadIdRef.current ?? undefined
+          readyRefs.length > 0 ? readyRefs : undefined
         );
 
         // Not revoked here: a refused turn hands these back (lastSentRef).
         setAttachments([]);
-        pendingThreadIdRef.current = null;
         appDraftPendingRef.current = false;
       },
-      [input, isLoading, sendMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]
+      [input, isLoading, sendMessage, queueMessage, setInput, submitDisabled, readyRefs, uploading, attachments, dropLastSent]
     );
 
     const handleKeyDown = useCallback(
@@ -501,7 +515,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
               const defaultStatus = interrupt ? "interrupted" : "pending";
               
               // Get result from toolCall (updated by useStream) or existingToolCall
-              const result = (toolCall as any).result || existingToolCall?.result;
+              const result = (toolCall as any).result ?? existingToolCall?.result;
               // Where this call sat in the answer text. Preserved rather than
               // recomputed: only the moment the call opened knows it, and that
               // moment is long past by the time this runs.
@@ -600,6 +614,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
       [processedMessages, artifacts]
     );
 
+    const callCounts = useMemo(() => {
+      const counts = new Map<string, number>();
+      for (const { toolCalls } of processedMessages) {
+        for (const call of toolCalls) counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
+      }
+      return counts;
+    }, [processedMessages]);
+
     const toggle = !hideInternalToggle && (
       <div className="flex w-full justify-center">
         <div className="flex h-7 w-[150px] items-center gap-0.5 overflow-hidden rounded-md bg-muted p-0.5 text-xs">
@@ -694,21 +716,10 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
             ) : (
               <>
                 {processedMessages.map((data, index) => {
-                  // Filter UI resources by message_id OR by tool_call_id
-                  const toolCallIds = data.toolCalls.map((tc: any) => tc.id);
-                  const matchesMessage = (meta: any) => {
-                    if (meta?.message_id === data.message.id) {
-                      return true;
-                    }
-                    if (meta?.tool_call_id && toolCallIds.includes(meta.tool_call_id)) {
-                      return true;
-                    }
-                    return false;
-                  };
-                  const messageMcpApps = mcpApps?.filter((m: any) => matchesMessage({
-                    message_id: m.messageId,
-                    tool_call_id: m.toolCallId,
-                  }));
+                  const messageMcpApps = mcpApps?.filter((app: any) =>
+                    (app.messageId && app.messageId === data.message.id) ||
+                    (callCounts.get(app.toolCallId) === 1 && data.toolCalls.some((call) => call.id === app.toolCallId))
+                  );
                   const messageArtifacts = artifactsByMessage[index];
 
                   return (
@@ -997,6 +1008,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 beneath is disabled, and an explanation that follows the thing it
                 disables reads as an unrelated footer. */}
             {banner && <div className="mb-2">{banner}</div>}
+            <QueuedTurns
+              items={queued}
+              held={!isLoading}
+              onSend={sendQueued}
+              onRemove={(id) => {
+                dropQueued(id).catch((error: Error) => toast.error(error.message));
+              }}
+            />
             <form
               onSubmit={handleSubmit}
               className={cn(
@@ -1034,7 +1053,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   readOnly
                     ? "이 대화는 이어갈 수 없습니다"
                     : isLoading
-                      ? "응답을 생성하는 중…"
+                      ? "응답을 생성하는 중… 다음 요청을 예약할 수 있습니다"
                       : "메시지를 입력하세요"
                 }
                 className="font-inherit field-sizing-content max-h-56 flex-1 resize-none border-0 bg-transparent px-5 pb-2 pt-4 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70 disabled:cursor-not-allowed"
@@ -1044,6 +1063,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                 <div className="flex min-w-0 items-center gap-2">{controls}</div>
 
                 <div className="flex flex-shrink-0 items-center gap-1.5">
+                  <ToolAccessChip />
                   {/* Harness agents only; renders nothing for a runtime. */}
                   <ThreadOverrides />
                   <AgentSwitcher />
@@ -1073,6 +1093,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(
                   >
                     <Paperclip size={18} />
                   </Button>
+                  {isLoading && (input.trim() || readyRefs.length > 0) && (
+                    <Button size="sm" type="submit" disabled={submitDisabled || uploading}>
+                      <ListPlus size={15} />
+                      <span>예약</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     type={isLoading ? "button" : "submit"}

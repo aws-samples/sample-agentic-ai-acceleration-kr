@@ -264,6 +264,25 @@ RUN_LEASE_SECONDS = float(os.getenv("RUN_LEASE_SECONDS", "60"))
 # is asked, and a harness cannot be given confirm patterns.
 TOOL_APPROVAL_TABLE = os.getenv("TOOL_APPROVAL_TABLE", "").strip()
 TOOL_APPROVAL_LAMBDA_ARN = os.getenv("TOOL_APPROVAL_LAMBDA_ARN", "").strip()
+
+# Identity gate (services/turn_pass_service.py): for each running turn the
+# server writes who is in the chat into TURN_PASS_TABLE, and the gate Lambda on
+# every gateway checks each tool call against it (infra/modules/identity_gate).
+# off = no passes are written. log_only = written, the gate only records what
+# it would refuse. enforce = a turn does not start without its pass.
+# An explicitly unauthenticated local server can run without the gateway.
+IDENTITY_GATE_MODE = (os.getenv("IDENTITY_GATE_MODE") or ("enforce" if AUTH_ENFORCED else "off")).strip().lower()
+TURN_PASS_TABLE = os.getenv("TURN_PASS_TABLE", "").strip()
+# The roles a tool call must arrive under: the runtime's for a runtime agent,
+# this server's task role for a call the server makes itself (an MCP app
+# button, the admin tool tester). Names or ARNs.
+IDENTITY_GATE_RUNTIME_ROLE = os.getenv("IDENTITY_GATE_RUNTIME_ROLE", "").strip()
+IDENTITY_GATE_SERVER_ROLE = os.getenv("IDENTITY_GATE_SERVER_ROLE", "").strip()
+# The gate Lambda, attached to each knowledge base gateway the server creates.
+IDENTITY_GATE_LAMBDA_ARN = os.getenv("IDENTITY_GATE_LAMBDA_ARN", "").strip()
+# Gateways every agent may reach besides MCP_GATEWAY_ID (ids or ARNs, comma-separated):
+# the built-in tools gateway, which infra/builtin_tools_gateway/deploy.py makes.
+IDENTITY_GATE_PLATFORM_GATEWAYS = os.getenv("IDENTITY_GATE_PLATFORM_GATEWAYS", "").strip()
 RUN_HEARTBEAT_SECONDS = float(os.getenv("RUN_HEARTBEAT_SECONDS", "15"))
 # The port other tasks reach this one on: uvicorn's (server/Dockerfile).
 SERVER_PORT = int(os.getenv("SERVER_PORT", "8000"))
@@ -281,6 +300,18 @@ TEAM_SHARED_ACTIONS = _csv("TEAM_SHARED_ACTIONS")
 # carries an argument condition. The server refuses them in a team's list: its
 # generated policies have none.
 TEAM_CONDITIONED_ACTIONS = _csv("TEAM_CONDITIONED_ACTIONS")
+# Longest a personal grant of a write / team-only tool may last, in days
+# (services/tool_grant_service.py).
+TOOL_GRANT_MAX_DAYS = int(os.getenv("TOOL_GRANT_MAX_DAYS", "90") or "90")
+# Role names (not ARNs) of the platform callers the gateway policy engine
+# recognises — the same list Terraform's gateway_policies module gets. The
+# platform forbid policy the server writes is conditioned on them.
+PLATFORM_ROLE_NAMES = _csv("PLATFORM_ROLE_NAMES")
+# The gateway target that carries the Agent Registry's tools, when it is on the
+# gateway (infra: registry_target_name). Terraform forbids its tools to the
+# platform roles, so a personal grant cannot open them on a platform agent.
+REGISTRY_GATEWAY_TARGET = os.getenv("REGISTRY_GATEWAY_TARGET", "").strip()
+DEMO_EXPENSE_TEAMS = _csv("DEMO_EXPENSE_TEAMS")
 
 # AgentCore Agent Registry (created by infra/modules/agent_registry)
 AGENT_REGISTRY_ID = os.getenv("AGENT_REGISTRY_ID", "")
@@ -355,6 +386,13 @@ HARNESS_OUTPUT_COMMAND_TIMEOUT = int(os.getenv("HARNESS_OUTPUT_COMMAND_TIMEOUT",
 # hour to the bucket's 7-day expiry, not to forever. Unset -> that route reports
 # 503 and the UI keeps whatever the live URL showed.
 BROWSER_SCREENSHOT_BUCKET = os.getenv("BROWSER_SCREENSHOT_BUCKET", "")
+# The stored tool names whose result may name an object in those buckets, as the
+# gateway writes them: "<target>___<tool>". The default is the target the bridge
+# Lambda is deployed under (infra/builtin_tools_gateway/deploy.py). Comma-separated;
+# change it only if a stack deploys that target under another name.
+BROWSER_SCREENSHOT_TOOLS = os.getenv(
+    "BROWSER_SCREENSHOT_TOOLS", "builtin-tools___browser_screenshot"
+)
 
 # Knowledge bases (infra/modules/s3_knowledge, knowledge_roles, dynamodb).
 # All four are required together; with any of them missing the knowledge routes
@@ -432,3 +470,15 @@ APP_HOSTING_RECONCILE_SECONDS = int(os.getenv("APP_HOSTING_RECONCILE_SECONDS", "
 # Browser session after each deploy (services/app_thumbnailer.py). On wherever
 # app hosting is; "false" leaves every card with the drawn placeholder.
 APP_HOSTING_THUMBNAILS = os.getenv("APP_HOSTING_THUMBNAILS", "true").lower() == "true"
+
+# ── App builder (terraform: enable_app_builder) ──────────────────────────────
+# The image an app-builder session works in and the role it runs as. Off unless
+# both are set. Subnets and security groups are optional: without them the
+# workspace is on AgentCore's own network, outside this VPC.
+APP_BUILDER_IMAGE_URI = os.getenv("APP_BUILDER_IMAGE_URI", "").strip()
+APP_BUILDER_ROLE_ARN = os.getenv("APP_BUILDER_ROLE_ARN", "").strip()
+APP_BUILDER_HARNESS_NAME = os.getenv("APP_BUILDER_HARNESS_NAME", "").strip() or "app_builder"
+APP_BUILDER_SUBNETS = [v.strip() for v in os.getenv("APP_BUILDER_SUBNETS", "").split(",") if v.strip()]
+APP_BUILDER_SECURITY_GROUPS = [
+    v.strip() for v in os.getenv("APP_BUILDER_SECURITY_GROUPS", "").split(",") if v.strip()
+]

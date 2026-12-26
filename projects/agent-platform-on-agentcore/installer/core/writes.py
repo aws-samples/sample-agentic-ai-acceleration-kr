@@ -7,6 +7,7 @@ the failure this removes.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from installer.core import files, probe
@@ -115,6 +116,10 @@ def env_updates_from_outputs(
     server = {
         key: outputs[name] for name, key in _SERVER_KEYS.items() if outputs.get(name)
     }
+    if outputs.get("identity_gate_server_env"):
+        server.update(json.loads(outputs["identity_gate_server_env"]))
+        if server.get("IDENTITY_GATE_MODE") == "enforce":
+            server["AUTH_ENFORCED"] = "true"
     runtime = {
         key: outputs[name] for name, key in _RUNTIME_KEYS.items() if outputs.get(name)
     }

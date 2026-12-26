@@ -4,6 +4,7 @@ an S3 that is a dict."""
 import copy
 import io
 import zipfile
+import uuid
 from typing import Any, Dict, List, Optional
 
 from core.auth import AuthUser
@@ -61,8 +62,21 @@ class FakeRepo:
         self.items[app.app_id] = copy.deepcopy(app)
         return app
 
-    def delete(self, app_id):
-        self.items.pop(app_id, None)
+    def delete(self, app):
+        if self.items[app.app_id].rev != app.rev:
+            raise Conflict("stale delete")
+        self.items.pop(app.app_id)
+
+    def queue_global_revocation(self):
+        self.revocation = uuid.uuid4().hex
+        return self.revocation
+
+    def pending_global_revocation(self):
+        return getattr(self, "revocation", None)
+
+    def finish_global_revocation(self, token):
+        if self.pending_global_revocation() == token:
+            self.revocation = None
 
     def use_ticket(self, ticket_id, expires_at):
         used = self.__dict__.setdefault("tickets", set())
@@ -92,6 +106,10 @@ class FakeS3:
 
     def copy_object(self, Bucket, Key, CopySource):
         self.objects[Key] = self.objects[CopySource["Key"]]
+
+    def list_objects_v2(self, Bucket, Prefix, StartAfter=""):
+        keys = sorted(k for k in self.objects if k.startswith(Prefix) and k > StartAfter)
+        return {"Contents": [{"Key": k} for k in keys[:1000]], "IsTruncated": len(keys) > 1000}
 
     def delete_object(self, Bucket, Key):
         self.objects.pop(Key, None)
@@ -158,6 +176,7 @@ class FakeSiteS3(FakeS3):
     def delete_objects(self, Bucket, Delete):
         for item in Delete["Objects"]:
             self.objects.pop(item["Key"], None)
+        return {}
 
 
 _KEY_PEM: Optional[str] = None

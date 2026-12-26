@@ -18,12 +18,17 @@
  * convenience, not a control.
  */
 
+import { randomId } from "@/lib/utils";
+import { sha256Bytes } from "@/lib/oidcCore.mjs";
+
 export type Role = "admin" | "user";
 
 /** The provider id the server uses for the Cognito password login. */
 export const COGNITO_PROVIDER_ID = "cognito";
 
 export interface AuthTokens {
+  /** Browser login identifier, retained across token rotation. */
+  sessionId?: string;
   accessToken: string;
   idToken: string;
   refreshToken: string;
@@ -109,11 +114,19 @@ export function userFromIdToken(idToken: string, providerId?: string): AuthUser 
     : Array.isArray(claims["groups"])
       ? claims["groups"]
       : [];
-  const role: Role = groups.includes("admin") ? "admin" : "user";
+  const cognito = !providerId || providerId === COGNITO_PROVIDER_ID;
+  const role: Role = cognito && groups.includes("admin") ? "admin" : "user";
   const email = claims["email"] || claims["preferred_username"];
 
+  // Matches server/core/identity.py for owner labels, self checks and the
+  // session's UI cache. The API authorizes requests with the verified bearer.
+  const { iss, sub } = claims;
+  if (typeof iss !== "string" || !iss || typeof sub !== "string" || !sub) return null;
+  const pair = JSON.stringify([iss.replace(/\/+$/, ""), sub]);
+  const digest = sha256Bytes(new TextEncoder().encode(pair));
+  const principal = "p1-" + Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   return {
-    sub: typeof claims["sub"] === "string" ? claims["sub"] : "",
+    sub: principal,
     username:
       claims["cognito:username"] || claims["username"] || claims["preferred_username"] || claims["sub"] || "",
     email: typeof email === "string" && email.includes("@") ? email : undefined,
@@ -130,15 +143,18 @@ export function loadTokens(): AuthTokens | null {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as AuthTokens;
+    const stored = JSON.parse(raw) as AuthTokens;
+    if (!stored || typeof stored.idToken !== "string") return null;
+    return stored.sessionId ? stored : saveTokens(stored);
   } catch {
     return null;
   }
 }
 
-export function saveTokens(tokens: AuthTokens): void {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+export function saveTokens(tokens: AuthTokens): AuthTokens {
+  const next = tokens.sessionId ? tokens : { ...tokens, sessionId: randomId() };
+  if (typeof window !== "undefined") localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  return next;
 }
 
 export function clearTokens(): void {
@@ -164,8 +180,8 @@ export function isExpiring(tokens: AuthTokens, skewMs = 60_000): boolean {
  * both, but the access token is the API authorisation token. OIDC: the
  * id_token, which is the one carrying groups and the audience the server checks.
  */
-export function authHeaders(): Record<string, string> {
-  const token = apiToken(loadTokens());
+export function authHeaders(tokens = loadTokens()): Record<string, string> {
+  const token = apiToken(tokens);
   if (!token) return {};
   return { Authorization: `Bearer ${token}` };
 }
@@ -207,7 +223,16 @@ const sessionListeners = new Set<SessionListener>();
 
 export function onSessionChange(listener: SessionListener): () => void {
   sessionListeners.add(listener);
-  return () => sessionListeners.delete(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea === localStorage && (event.key === STORAGE_KEY || event.key === null)) {
+      listener(loadTokens());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    sessionListeners.delete(listener);
+  };
 }
 
 function emitSessionChange(tokens: AuthTokens | null): void {
@@ -223,91 +248,81 @@ function emitSessionChange(tokens: AuthTokens | null): void {
  * responses race, and the losers write a stale token back to storage. Holding
  * one promise means the first 401 refreshes and the rest await that result.
  */
-let inFlightRefresh: Promise<AuthTokens | null> | null = null;
+let inFlightRefresh: { tokens: AuthTokens; promise: Promise<AuthTokens | null> } | null = null;
 
-/**
- * Exchange the refresh token for a new access token, or clear the session when
- * that fails. Returns the new tokens, or null when re-login is required.
- *
- * Deliberately fetches directly rather than going through ApiClient: this is
- * called *from* ApiClient's 401 handler, and routing back through it would make
- * a failing refresh recurse.
- */
-export async function refreshSession(): Promise<AuthTokens | null> {
-  if (inFlightRefresh) return inFlightRefresh;
+export function sameCredential(a: AuthTokens | null, b: AuthTokens | null): boolean {
+  return !!a && !!b && a.sessionId === b.sessionId && a.refreshToken === b.refreshToken &&
+    a.accessToken === b.accessToken && a.idToken === b.idToken;
+}
 
-  const current = loadTokens();
-  if (!current?.refreshToken) {
+async function exchangeRefreshToken(current: AuthTokens): Promise<AuthTokens | null> {
+  if (!current.refreshToken) return null;
+  if (isOidcSession(current)) {
+    const { refreshTokens } = await import("@/lib/oidc");
+    return refreshTokens(current.refreshToken, current.providerId!);
+  }
+  const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
+  const response = await fetch(`${apiBase}/api/auth/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: current.refreshToken }),
+  });
+  if (!response.ok) throw new Error(`refresh failed: ${response.status}`);
+  const data = await response.json();
+  // Only the refresh handler's explicit rejection ends this login. An edge
+  // block or an incomplete token response leaves the credential available.
+  if (data.success === false) return null;
+  if (data.success !== true || !data.access_token || !data.id_token) {
+    throw new Error("Incomplete refresh response");
+  }
+  return {
+    ...current,
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || current.refreshToken,
+    idToken: data.id_token,
+    expiresAt: expiresAtFrom(data.expires_in),
+  };
+}
+
+async function refreshCurrent(current: AuthTokens): Promise<AuthTokens | null> {
+  const initial = loadTokens();
+  if (!initial || initial.sessionId !== current.sessionId) return null;
+  if (!sameCredential(initial, current)) return initial;
+  let next: AuthTokens | null;
+  try {
+    next = await exchangeRefreshToken(current);
+  } catch {
+    // A transient outage leaves the session available for a later attempt.
+    return null;
+  }
+  const stored = loadTokens();
+  if (!stored || current.sessionId !== stored.sessionId) return null;
+  if (!sameCredential(stored, current)) return stored;
+  if (!next?.idToken) {
     clearTokens();
     emitSessionChange(null);
     return null;
   }
+  const saved = saveTokens({ ...next, sessionId: current.sessionId });
+  emitSessionChange(saved);
+  return saved;
+}
 
-  inFlightRefresh = (async () => {
-    try {
-      if (isOidcSession(current)) {
-        // Refresh against the IdP's own token endpoint. Dynamic import keeps
-        // auth.ts ↔ oidc.ts from being a static cycle (oidc.ts imports this).
-        const { refreshTokens } = await import("@/lib/oidc");
-        const next = await refreshTokens(current.refreshToken, current.providerId!);
-        if (!next || !next.idToken) {
-          // null = the IdP rejected the refresh token (4xx). The session is over.
-          clearTokens();
-          emitSessionChange(null);
-          return null;
-        }
-        saveTokens(next);
-        emitSessionChange(next);
-        return next;
-      }
-
-      const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "";
-      const response = await fetch(`${apiBase}/api/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: current.refreshToken }),
-      });
-      // 4xx means Cognito rejected the refresh token itself: the session is
-      // over and no retry will change that, so clear it and let the UI fall
-      // back to the login screen. A 5xx or a transport failure is transient
-      // (the backend may just be restarting), so the tokens are kept and the
-      // caller's retry can still succeed.
-      if (response.status >= 400 && response.status < 500) {
-        clearTokens();
-        emitSessionChange(null);
-        return null;
-      }
-      if (!response.ok) throw new Error(`refresh failed: ${response.status}`);
-
-      const data = (await response.json()) as {
-        success?: boolean;
-        access_token?: string;
-        id_token?: string;
-        expires_in?: number;
-      };
-      if (!data.success || !data.access_token || !data.id_token) {
-        clearTokens();
-        emitSessionChange(null);
-        return null;
-      }
-
-      // Cognito does not return a new refresh token here; keep the existing one.
-      const next: AuthTokens = {
-        accessToken: data.access_token,
-        idToken: data.id_token,
-        refreshToken: current.refreshToken,
-        expiresAt: expiresAtFrom(data.expires_in),
-        providerId: COGNITO_PROVIDER_ID,
-      };
-      saveTokens(next);
-      emitSessionChange(next);
-      return next;
-    } catch {
-      return null;
-    } finally {
-      inFlightRefresh = null;
-    }
-  })();
-
-  return inFlightRefresh;
+/** Join a refresh only for the credential that started this request. */
+export async function refreshSession(current = loadTokens()): Promise<AuthTokens | null> {
+  const stored = loadTokens();
+  if (!current || !stored || current.sessionId !== stored.sessionId) return null;
+  if (!sameCredential(stored, current)) return stored;
+  if (inFlightRefresh && sameCredential(inFlightRefresh.tokens, current)) return inFlightRefresh.promise;
+  // A rotating refresh token is single-use across tabs as well as within one.
+  const promise = typeof navigator !== "undefined" && navigator.locks
+    ? navigator.locks.request(`agent-platform-refresh-${current.sessionId}`, () => refreshCurrent(current))
+    : refreshCurrent(current);
+  const flight = { tokens: current, promise };
+  inFlightRefresh = flight;
+  try {
+    return await flight.promise;
+  } finally {
+    if (inFlightRefresh === flight) inFlightRefresh = null;
+  }
 }

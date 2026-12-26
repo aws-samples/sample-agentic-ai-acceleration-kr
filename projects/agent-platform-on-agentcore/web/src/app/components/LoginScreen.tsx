@@ -25,6 +25,7 @@ export function LoginScreen() {
   const [providers, setProviders] = useState<LoginProvider[] | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [challenge, setChallenge] = useState<{ username: string; session: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The provider id in progress ("cognito" for the form); disables the rest.
   const [submitting, setSubmitting] = useState<string | null>(null);
@@ -52,9 +53,12 @@ export function LoginScreen() {
     e.preventDefault();
     setError(null);
     setSubmitting("cognito");
-    const result = await login(username.trim(), password);
+    const result = await login(challenge?.username ?? username.trim(), password, challenge?.session);
     setSubmitting(null);
-    if (!result.ok) {
+    if (result.challenge) {
+      setChallenge(result.challenge);
+      setPassword("");
+    } else if (!result.ok) {
       setError(result.error || "로그인에 실패했습니다.");
     }
   };
@@ -111,20 +115,20 @@ export function LoginScreen() {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="사용자 이름 또는 이메일"
-                  disabled={submitting !== null}
+                  disabled={submitting !== null || !!challenge}
                   required
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="password">비밀번호</Label>
+                <Label htmlFor="password">{challenge ? "새 비밀번호" : "비밀번호"}</Label>
                 <Input
                   id="password"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={challenge ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="비밀번호"
+                  placeholder={challenge ? "앞으로 사용할 비밀번호" : "비밀번호"}
                   disabled={submitting !== null}
                   required
                 />
@@ -136,8 +140,14 @@ export function LoginScreen() {
                 className="mt-1"
               >
                 <LogIn className="size-4" />
-                {submitting === "cognito" ? "로그인 중…" : "로그인"}
+                {submitting === "cognito" ? "로그인 중…" : challenge ? "새 비밀번호 설정 및 로그인" : "로그인"}
               </Button>
+              {challenge && (
+                <Button type="button" variant="outline" disabled={submitting !== null}
+                  onClick={() => { setChallenge(null); setPassword(""); setError(null); }}>
+                  처음부터 다시 로그인
+                </Button>
+              )}
             </form>
           )}
 

@@ -13,9 +13,11 @@ import {
   addTeamMember, deleteOrgTeam, fetchGatewayTools, fetchTeamMembers, fetchTeamRecords,
   removeTeamMember, updateOrgTeam, type OrgTeam, type OrgUser, type TeamRecord,
 } from "@/lib/org";
+import { changedReasons } from "../toolGrants.mjs";
 import { isToolPattern, providerLabel, shortTool, sortUsers, teamStatusLabel, managedByLabel } from "../orgTable.mjs";
 import { budgetLabel, budgetTone, changedAmount, formatBudgetCell, formatUsd } from "../teamBudget.mjs";
 import { ToolPatternControls } from "./ToolPatternControls";
+import { WriteToolReasons } from "./WriteToolReasons";
 import { ToneBadge } from "./ToneBadge";
 import { TeamUsage } from "./TeamUsage";
 import { TypeMarker, typeDescriptor } from "@/app/registry/components/types";
@@ -58,7 +60,9 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
   // The amounts the form was filled from. A save sends an amount only when it
   // differs from these, so an untouched field never overwrites someone else's edit.
   const loaded = useRef<{ alert: number | null; limit: number | null }>({ alert: null, limit: null });
-  const [known, setKnown] = useState<{ tools: string[]; shared: string[]; conditioned: string[] } | null>(null);
+  const [known, setKnown] = useState<{ tools: string[]; shared: string[]; conditioned: string[]; write?: string[] } | null>(null);
+  // Reasons typed this session, by tool; what the server stores is `team.tool_reasons`.
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const [members, setMembers] = useState<OrgUser[] | null>(null);
   const [records, setRecords] = useState<TeamRecord[] | null>(null);
   const [pick, setPick] = useState("");
@@ -79,9 +83,9 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
     setLimit(team.daily_cost_limit_usd?.toString() ?? "");
     setGroups((team.entra_group_ids ?? []).join("\n"));
     loaded.current = { alert: team.daily_cost_alert_usd, limit: team.daily_cost_limit_usd };
-    setNote(null); setError(null); setMembers(null); setRecords(null);
+    setNote(null); setError(null); setMembers(null); setRecords(null); setReasons({});
     // On a failed read keep the team's gateway names pickable; its patterns are ToolPatternControls'.
-    fetchGatewayTools().then(setKnown).catch(() => setKnown({ tools: team.allowed_tools.filter((t) => !isToolPattern(t)), shared: [], conditioned: [] }));
+    fetchGatewayTools().then(setKnown).catch(() => setKnown({ tools: team.allowed_tools.filter((t) => !isToolPattern(t)), shared: [], conditioned: [], write: [] }));
     setLoadFailed(false);
     fetchTeamMembers(team.name).then((r) => setMembers(r.members)).catch(() => { setMembers(null); setLoadFailed(true); });
     fetchTeamRecords(team.name).then((r) => setRecords(r.records)).catch(() => { setRecords(null); setLoadFailed(true); });
@@ -109,11 +113,13 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
   const save = () => run("save", async () => {
     const saved = await updateOrgTeam(team.name, {
       label, description, allowed_models: models, allowed_tools: tools,
+      tool_reasons: changedReasons(selectedWrite, reasons, team.tool_reasons),
       daily_cost_alert_usd: changedAmount(alert, loaded.current.alert),
       daily_cost_limit_usd: changedAmount(limit, loaded.current.limit),
       ...(showGroups ? { entra_group_ids: groupIds } : {}),
     });
     loaded.current = { alert: saved.daily_cost_alert_usd, limit: saved.daily_cost_limit_usd };
+    setReasons({});
   }, () => setNote("저장됨"));
 
   // null members/records means "unknown" (loading or failed): never allow delete on unknown.
@@ -128,6 +134,9 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
   const notMembers = users.filter((c) => c.provider === "cognito" && !c.teams.includes(team.name));
   // Shared and conditioned tools are shown but never selectable: the server refuses both.
   const unselectable = new Set([...(known?.shared ?? []), ...(known?.conditioned ?? [])]);
+  const writeTools = new Set(known?.write ?? []);
+  // The selected tools the admin marked "write": each needs the team's reason.
+  const selectedWrite = tools.filter((t) => writeTools.has(t));
   // The directory row carries the 30-day figures; the member read is the live membership.
   const memberRows: OrgUser[] = members === null ? [] : sortUsers(members.map((m) => ({ ...(users.find((u) => u.sub === m.sub) ?? m), email: m.email || m.sub })), sort.key, sort.dir);
   const th = (key: UserSortKey, label: string, right = false) => <SortTh label={label} sortKey={key} sort={sort} onSort={toggleSort} right={right} />;
@@ -245,7 +254,7 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
         </TabsContent>
         <TabsContent value="settings" className="mt-3">
           <section className="grid gap-3">
-            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만든 팀입니다. 허용 모델·툴은 하네스에만 반영되고, 삭제는 이 행만 지웁니다.</p>}
+            {external && <p className="text-xxs text-muted-foreground">실행 역할과 게이트웨이 정책은 외부({team.managed_by})에서 만든 팀입니다. 이 화면의 변경은 외부 역할과 Cedar 정책을 갱신하지 않습니다. 팀 삭제 시 이 행을 지웁니다.</p>}
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2 grid gap-1"><Label>표시 이름</Label><Input value={label} onChange={(e) => setLabel(e.target.value)} /></div>
               <div className="grid gap-1"><Label>일일 비용 경고 (USD)</Label><Input type="number" min="0" step="0.5" value={alert} onChange={(e) => setAlert(e.target.value)} /></div>
@@ -266,14 +275,17 @@ export function TeamDetail({ team, users, showProvider, hasEntra, reloadKey, onO
             </div>
             <div className="grid gap-1">
               <Label>허용 툴</Label>
+              <p className="text-xxs text-muted-foreground">사용자 권한 검사를 enforce로 설정하면, 플랫폼 Gateway의 일반 도구는 선택한 팀의 구성원만 호출할 수 있습니다. 마지막 팀에서 해제하면 일반 사용자의 접근이 차단됩니다.</p>
               <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                 {(known?.tools ?? []).filter((t) => !unselectable.has(t)).map((t) => (
                   <button key={t} type="button" title={t} onClick={() => toggle(tools, setTools, t)}
-                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}>{shortTool(t)}</button>
+                    className={`rounded-md border px-2 py-1 text-xxs ${tools.includes(t) ? "border-primary/40 bg-primary-tint text-primary" : "border-border text-muted-foreground"}`}>{shortTool(t)}{writeTools.has(t) && <span className="ml-1 text-warning">쓰기</span>}</button>
                 ))}
                 {(known?.shared ?? []).map((t) => <span key={t} title={t} className="rounded-md border border-dashed px-2 py-1 text-xxs text-muted-foreground">{shortTool(t)} · 공유</span>)}
                 {(known?.conditioned ?? []).map((t) => <span key={t} title={t} className="rounded-md border border-dashed px-2 py-1 text-xxs text-muted-foreground">{shortTool(t)} · 조건 정책</span>)}
               </div>
+              <WriteToolReasons tools={selectedWrite} typed={reasons} stored={team.tool_reasons}
+                onChange={(t, text) => setReasons((r) => ({ ...r, [t]: text }))} />
               {known !== null && (
                 <ToolPatternControls id="ts-builtin" tools={tools} gatewayTools={(known.tools).filter((t) => !unselectable.has(t))} onChange={setTools} />
               )}

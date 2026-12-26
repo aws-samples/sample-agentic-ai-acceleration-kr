@@ -9,6 +9,8 @@ import { test } from "node:test";
 
 import {
   addressHint,
+  appOfArtifact,
+  builderOffer,
   appIdProblem,
   canPublish,
   fileProblem,
@@ -182,4 +184,67 @@ test("placeholderArt: first letter of the title, a hue fixed by the id", () => {
   assert.equal(placeholderArt("app-sales-dash", "새 이름").hue, a.hue);
   assert.notEqual(placeholderArt("app-glossary", "x").hue, a.hue);
   assert.ok(a.hue >= 0 && a.hue < 360);
+});
+
+test("a version says what it was made from: the artifact when there is one, else the file", async () => {
+  const { sourceHref, sourceLine, artifactBundleName } = await import("./appsLogic.mjs");
+  const source = { artifact_id: "a1", artifact_version: 2, thread_id: "t 1/x", title: "분기 보고서" };
+  assert.equal(sourceLine({ source, filename: "x.html" }), '대화의 artifact "분기 보고서" v2');
+  assert.equal(sourceLine({ source: null, filename: "dist.zip" }), "dist.zip");
+  assert.equal(sourceLine({}), "");                       // older versions recorded neither
+  assert.equal(sourceHref(source), "/?threadId=t%201%2Fx");
+  assert.equal(sourceHref(null), null);
+  assert.equal(artifactBundleName("분기/보고서"), "분기 보고서.html");
+  assert.equal(artifactBundleName("  "), "artifact.html");
+});
+
+test("opening the same app in two tabs leaves two independent short-lived host cookies", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { runInNewContext } = await import("node:vm");
+  const template = await readFile(new URL("../../../../infra/modules/app_hosting/pages/denied.html", import.meta.url), "utf8");
+  const script = template.match(/<script>([\s\S]+)<\/script>/)[1].replaceAll("${platform_url}", "https://platform.example");
+  const cookies = new Map();
+  for (const path of ["/first", "/second"]) {
+    let redirect;
+    let cookie;
+    const storage = new Map();
+    runInNewContext(script, {
+      crypto: globalThis.crypto,
+      location: { host: "demo.apps.example", pathname: path, search: "", hash: "", replace: (url) => { redirect = url; } },
+      document: { set cookie(value) { cookie = value; } },
+      sessionStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) },
+    });
+    const target = openTarget(new URL(redirect).search);
+    const [, selector, proof] = /^v2-([a-f0-9]{12})([a-f0-9]{48})$/.exec(target.nonce);
+    assert.equal(target.path, path);
+    assert.equal(cookie, `__Host-gate-${selector}=v2-${selector}${proof}; Secure; Path=/; SameSite=Lax; Max-Age=300`);
+    cookies.set(selector, proof);
+  }
+  assert.equal(cookies.size, 2);
+});
+
+test("publishing again finds the app the page was last published as", () => {
+  const app = (id, can_manage, ...versions) => ({
+    id, can_manage, versions: versions.map(([artifact_id, uploaded_at]) => ({ uploaded_at, source: artifact_id ? { artifact_id } : null })),
+  });
+  const apps = [
+    app("older", true, ["a", "2026-12-01"], [null, "2026-12-30"]),
+    app("newer", true, ["a", "2026-12-02"]),
+    app("not-mine", false, ["a", "2026-12-31"]),
+    { id: "listed-only", can_manage: true },
+  ];
+  assert.equal(appOfArtifact(apps, "a").id, "newer");
+  assert.equal(appOfArtifact(apps, "b"), null);
+});
+
+test("the builder is offered once it can answer, its setup only to an admin", () => {
+  const builder = (over) => ({ configured: true, harness_arn: "arn", status: "READY", outdated: false, ...over });
+  assert.deepEqual(builderOffer(null, true), { chat: false, setup: null, waiting: false });
+  assert.deepEqual(builderOffer(builder({ configured: false }), true), { chat: false, setup: null, waiting: false });
+  assert.equal(builderOffer(builder({ harness_arn: null, status: null }), true).setup, "create");
+  assert.equal(builderOffer(builder({ harness_arn: null, status: null }), false).setup, null);
+  assert.deepEqual(builderOffer(builder({ status: "CREATING" }), true), { chat: false, setup: null, waiting: true });
+  assert.deepEqual(builderOffer(builder(), false), { chat: true, setup: null, waiting: false });
+  assert.equal(builderOffer(builder({ outdated: true }), true).setup, "update");
+  assert.deepEqual(builderOffer(builder({ status: "UPDATING", outdated: true }), true), { chat: true, setup: null, waiting: true });
 });

@@ -17,6 +17,7 @@ listed as open in tests/test_route_auth.py.
 """
 import logging
 import traceback
+from typing import Optional
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -26,8 +27,9 @@ from starlette.background import BackgroundTasks
 
 from core.auth import AuthUser, current_user, require_admin
 from core.aws_errors import client_error_http
-from core.dependencies import app_hosting_service
-from models.hosted_app import BundleReport, PublishBody, ReasonBody
+from core.dependencies import app_builder_service, app_hosting_service, artifact_service, thread_service
+from models.hosted_app import BundleReport, PublishBody, ReasonBody, VersionSource
+from routes.edit_ledger import begin_edit, fail_edit
 from services.app_bundle_service import MAX_BUNDLE_BYTES
 from services.app_hosting_service import (
     AppBusy,
@@ -35,8 +37,13 @@ from services.app_hosting_service import (
     AppHostingService,
     AppInvalid,
     AppNotFound,
+    RevocationPending,
 )
 from services.app_site_store import NONCE_COOKIE, HostingNotConfigured
+from services.app_builder_service import AppBuilderError
+from services.artifact_service import ArtifactNotFound, ArtifactsNotConfigured
+from services.audit_service import audit
+from services.thread_service import ThreadForbidden, ThreadNotFound
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +67,14 @@ def _fail(exc: Exception) -> None:
         raise HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, AppBusy):
         raise HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, RevocationPending):
+        raise HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, AppInvalid):
         raise HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, (ArtifactNotFound, ArtifactsNotConfigured, ThreadNotFound)):
+        raise HTTPException(status_code=404, detail="출처로 지정한 artifact를 찾을 수 없습니다.")
+    if isinstance(exc, ThreadForbidden):
+        raise HTTPException(status_code=403, detail="출처로 지정한 artifact가 본인의 대화에 속하지 않습니다.")
     if isinstance(exc, ClientError):
         raise client_error_http(exc)
     logger.error("Apps route error: %s", exc)
@@ -75,6 +88,29 @@ def _read(file: UploadFile) -> bytes:
     if len(body) > MAX_BUNDLE_BYTES:
         raise HTTPException(status_code=413, detail=f"파일이 너무 큽니다. 한도는 {MAX_BUNDLE_BYTES // (1024 * 1024)} MB입니다.")
     return body
+
+
+def _source(artifact_id: str, artifact_version: int, user: AuthUser,
+            body: bytes, filename: str) -> Optional[VersionSource]:
+    """The artifact a version is published from, when the panel's button sent
+    one. Which conversation it belongs to is read from the artifact's record
+    and the caller must own that conversation (as in routes/artifacts.py): the
+    form only names the artifact, it does not get to say where it came from.
+    A source that cannot be confirmed refuses the upload rather than being
+    dropped, so a version never looks self-made when it was not."""
+    if not artifact_id:
+        if artifact_version:
+            raise AppInvalid("출처 artifact ID가 필요합니다.")
+        return None
+    artifact_service._require_configured()
+    record = artifact_service._require_version(artifact_id, artifact_version)
+    thread_service.require_owned(record.thread_id, user.sub, is_admin=user.is_admin)
+    if record.kind != "html" or not filename.lower().endswith((".html", ".htm")):
+        raise AppInvalid("HTML artifact만 앱의 출처로 지정할 수 있습니다.")
+    if record.size_bytes != len(body) or artifact_service.binary_body(artifact_id, artifact_version)[0] != body:
+        raise AppInvalid("올린 파일이 출처 artifact의 내용과 다릅니다.")
+    return VersionSource(artifact_id=record.artifact_id, artifact_version=record.version,
+                         thread_id=record.thread_id, title=(record.title or "")[:200])
 
 
 @router.get("")
@@ -114,15 +150,70 @@ def create_app(
     title: str = Form(""),
     description: str = Form(""),
     file: UploadFile = File(...),
+    artifact_id: str = Form(""),
+    artifact_version: int = Form(0),
     user: AuthUser = Depends(current_user),
 ):
     try:
         service = _service()
-        app = service.create(user, app_id, title, description, _read(file), file.filename or "")
+        service._require()
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.create(user, app_id, title, description, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:
         _fail(exc)
+
+
+def _builder_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, (AppBuilderError, ValueError)):
+        return HTTPException(status_code=409, detail=str(exc))
+    logger.error("App builder: %s", exc, exc_info=True)
+    return HTTPException(status_code=502, detail="앱 빌더의 상태를 확인하지 못했습니다.")
+
+
+@router.get("/builder")
+def builder_status(_: AuthUser = Depends(current_user)):
+    """Whether this deployment has an app builder, and the agent to chat with."""
+    try:
+        return app_builder_service.status()
+    except Exception as exc:
+        raise _builder_error(exc) from exc
+
+
+@router.post("/builder")
+def ensure_builder(user: AuthUser = Depends(require_admin)):
+    """Create the app builder, or move it to the deployment's current image."""
+    # The second-approver rule for the builder's record reads the edit under the
+    # harness id, written before the change (routes/harness.py does the same).
+    edit: dict = {}
+
+    def before_update(harness_id: str) -> None:
+        edit["id"] = harness_id
+        edit["op"] = begin_edit(user, "agent.update", harness_id)
+
+    try:
+        created = app_builder_service.ensure(user, before_update=before_update)
+    except HTTPException:
+        raise  # the edit could not be recorded, so nothing was changed
+    except Exception as exc:
+        if "id" in edit:
+            # AWS may have taken the update before failing, so it still counts.
+            fail_edit(user, "agent.update", edit["id"], None, exc)
+        raise _builder_error(exc) from exc
+    audit(user, "agent.compose" if created else "agent.update", edit.get("id") or _builder_id(),
+          after={"image": app_builder_service.image_uri})
+    return builder_status(user)
+
+
+def _builder_id() -> str:
+    """The harness id the audit entry is filed under; the name when it cannot be read."""
+    try:
+        found = app_builder_service.find()
+    except Exception:  # noqa: BLE001
+        found = None
+    return found.harness_id if found else app_builder_service.name
 
 
 @router.get("/admin/overview")
@@ -168,11 +259,13 @@ _PASS_COOKIES = ("CloudFront-Policy", "CloudFront-Signature", "CloudFront-Key-Pa
 
 
 @router.get("/gate/enter")
-def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/")):
+def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/"),
+               attempt: Optional[str] = Query(None, pattern=r"^[0-9a-f]{12}$")):
     """Reached as `https://<app host>/__gate/enter`. Sets the cookies CloudFront
     checks, on the host the browser asked for, and sends it to the page."""
+    nonce_cookie = f"{NONCE_COOKIE}-{attempt}" if attempt else NONCE_COOKIE
     try:
-        location, cookies, max_age, host = _service().enter(ticket, path, request.cookies.get(NONCE_COOKIE, ""))
+        location, cookies, max_age, host = _service().enter(ticket, path, request.cookies.get(nonce_cookie, ""))
     except Exception as exc:
         _fail(exc)
     response = RedirectResponse(location, status_code=302)
@@ -184,7 +277,7 @@ def gate_enter(request: Request, ticket: str = Query(""), path: str = Query("/")
     for name, value in cookies.items():
         # Host-only (no Domain), so they are sent to this app and no other.
         response.set_cookie(name, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
-    response.set_cookie(NONCE_COOKIE, "", max_age=0, path="/", secure=True, samesite="lax")
+    response.set_cookie(nonce_cookie, "", max_age=0, path="/", secure=True, samesite="lax")
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -214,12 +307,26 @@ def get_thumbnail(app_id: str, n: int, user: AuthUser = Depends(current_user)):
     })
 
 
+@router.get("/{app_id}/versions/{n}/files")
+def version_files(app_id: str, n: int, user: AuthUser = Depends(current_user)):
+    """What a version is made of. For those who manage the app, like the rest
+    of what is known about its versions."""
+    try:
+        return _service().version_files(user, app_id, n)
+    except Exception as exc:
+        _fail(exc)
+
+
 @router.post("/{app_id}/versions")
 def add_version(app_id: str, background: BackgroundTasks, file: UploadFile = File(...),
+                artifact_id: str = Form(""), artifact_version: int = Form(0),
                 user: AuthUser = Depends(current_user)):
     try:
         service = _service()
-        app = service.add_version(user, app_id, _read(file), file.filename or "")
+        service.get_for(app_id, user, manage=True)      # the app first: its answer is the one to give
+        body, filename = _read(file), file.filename or ""
+        source = _source(artifact_id, artifact_version, user, body, filename)
+        app = service.add_version(user, app_id, body, filename, source)
         background.add_task(service.converge, app.app_id)
         return service.view(app, user)
     except Exception as exc:

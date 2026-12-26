@@ -47,6 +47,8 @@ class Settings(Screen):
                 )
                 self._inputs[variable.name] = widget
                 yield widget
+                if variable.name == "bucket_suffix":
+                    yield Button("새 스택에 계정 ID 접미사 사용", id="use-account-suffix")
                 yield Static("", id=f"err-{variable.name}")
 
     async def on_mount(self) -> None:
@@ -83,7 +85,9 @@ class Settings(Screen):
         set_text(self.query_one(f"#err-{name}", Static), message or "")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "save":
+        if event.button.id == "use-account-suffix":
+            self._inputs["bucket_suffix"].value = "-<account-id>"
+        elif event.button.id == "save":
             self.run_worker(self.action_save())
 
     async def action_save(self) -> None:

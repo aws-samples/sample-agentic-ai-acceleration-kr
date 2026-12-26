@@ -69,7 +69,7 @@ class _CapturingTable:
     def __init__(self):
         self.item = None
 
-    def put_item(self, Item):  # noqa: N803 — boto3's parameter name
+    def put_item(self, Item, ConditionExpression, **kwargs):  # noqa: N803 — boto3's parameter name
         self.item = Item
 
 
@@ -243,11 +243,12 @@ def test_a_status_write_keeps_the_agent(app, repo):
 # --- pinning and enforcement -------------------------------------------------
 
 
-def test_a_new_thread_is_pinned_to_the_agent_that_starts_it(app, repo):
-    assert _stream(app, "t-fresh", AGENT_A).status_code == 200
+def test_a_new_thread_is_pinned_to_the_agent_that_starts_it(app, repo, service):
+    thread_id = service.create_thread(OWNER.sub).thread_id
+    assert _stream(app, thread_id, AGENT_A).status_code == 200
 
-    assert repo.agent_of("t-fresh") == AGENT_A[0]
-    assert repo.name_of("t-fresh") == AGENT_A[1]
+    assert repo.agent_of(thread_id) == AGENT_A[0]
+    assert repo.name_of(thread_id) == AGENT_A[1]
 
 
 def test_the_same_agent_may_continue(app):
@@ -327,20 +328,21 @@ def test_a_turn_naming_no_agent_is_left_alone(app, repo):
 def test_a_thread_started_without_an_agent_stays_adoptable(service, repo):
     """Pinning is skipped, not recorded as "no agent", so a later turn that does
     name one can still claim the thread while it has no turns."""
+    thread_id = service.create_thread(OWNER.sub).thread_id
     service.get_or_create_thread(
-        thread_id="t-anon", owner_sub=OWNER.sub, initial_values=None
+        thread_id=thread_id, owner_sub=OWNER.sub, initial_values=None
     )
-    assert repo.agent_of("t-anon") is None  # unpinned: attribute omitted
+    assert repo.agent_of(thread_id) is None  # unpinned: attribute omitted
 
     service.get_or_create_thread(
-        thread_id="t-anon",
+        thread_id=thread_id,
         owner_sub=OWNER.sub,
         initial_values=None,
         agent_record_id=AGENT_A[0],
         agent_name=AGENT_A[1],
     )
 
-    assert repo.agent_of("t-anon") == AGENT_A[0]
+    assert repo.agent_of(thread_id) == AGENT_A[0]
 
 
 # --- the service-level contract ---------------------------------------------

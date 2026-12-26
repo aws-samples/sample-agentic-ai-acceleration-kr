@@ -36,6 +36,17 @@ Pass only the endpoint to the runtime (no `COGNITO_*` / `BEARER_TOKEN`):
 MCP_GATEWAY_URL=<gateway_url without /mcp>   # the runtime appends /mcp
 ```
 
+### Identity gate
+
+SigV4 tells the gateway which execution role is calling, not which person is in the
+chat. With `attach_interceptor = true` the gateway runs `interceptor_lambda_arn`
+(`modules/identity_gate`) as its REQUEST interceptor with `passRequestHeaders`, and the
+gateway role gets `lambda:InvokeFunction` on it. The Lambda checks every `tools/call`
+against the pass the server wrote for the turn and records who called which tool; in
+`enforce` it refuses a call whose pass is missing, expired, for another role, for
+another gateway, or for a tool the person's team may not use. A gateway takes one
+REQUEST interceptor, so this module cannot carry a second one.
+
 > `authorizer_type` is **create-only** — flipping it replaces the gateway resource
 > (a cutover, not an in-place update).
 
@@ -91,8 +102,9 @@ Switching is a plain `terraform apply`: the connector target is gated by the val
 
 ## Workshop mock tools (`demo_tools`)
 
-`approve_expense` and `lookup_salary` are canned mocks for the team/policy
-workshop. They stay in `tools.json` but the upsert drops them
+`approve_expense`, `lookup_salary` and `create_ticket` are canned mocks for the
+team/policy workshop (`create_ticket` is the write-type one: nothing marks it as
+a write tool but an admin on the Organization page). They stay in `tools.json` but the upsert drops them
 (`--drop-tool`) unless `demo_tools = true`. Flipping the flag re-runs the
 upsert through `null_resource.target_tool_set`, which updates the live target in
 place (the target itself is not replaced). Anything that names these tools —

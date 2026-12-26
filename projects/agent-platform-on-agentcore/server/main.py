@@ -21,11 +21,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Import routers
-from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps
+from routes import health, threads, mcp_apps, mcp, auth, registry, harness, artifacts, knowledge, insights, config, settings, org, apps, tool_grants
 from core.config import APP_HOSTING_RECONCILE_SECONDS, BLOCKING_THREADS, COLLECTOR_ENABLED, COLLECTOR_INTERVAL_SECONDS
 from core import config as _config
 from core.deploy_guard import refuse_auth_bypass
-from core.dependencies import app_hosting_service, collector_service, streaming_service, verify_tables
+from core.dependencies import (app_hosting_service, collector_service, streaming_service, team_provisioner,
+                               team_service, tool_attribute_service, verify_tables)
 
 
 def _refresh_team_roles() -> None:
@@ -37,6 +38,15 @@ def _refresh_team_roles() -> None:
             logger.warning("Team role policies not refreshed: %s", ", ".join(failed))
     except Exception:  # noqa: BLE001 — never a reason to refuse to start
         logger.warning("Team role policy refresh skipped", exc_info=True)
+
+
+async def _reconcile_tool_policy():
+    while True:
+        try:
+            await asyncio.to_thread(tool_attribute_service.reconcile, team_provisioner)
+        except Exception:
+            logger.exception("Platform tool policy reconciliation failed")
+        await asyncio.sleep(30)
 
 
 @asynccontextmanager
@@ -80,6 +90,7 @@ async def lifespan(app: FastAPI):
     refresh = asyncio.create_task(asyncio.to_thread(_refresh_team_roles))
     # Keeps every hosted app's sign-in gate equal to its record (and closed when
     # it cannot be). Not started when the feature is off.
+    tool_reconciler = asyncio.create_task(_reconcile_tool_policy()) if team_service.configured else None
     app_reconciler = None
     if app_hosting_service.configured:
         app_reconciler = asyncio.create_task(app_hosting_service.run_forever(APP_HOSTING_RECONCILE_SECONDS))
@@ -99,6 +110,8 @@ async def lifespan(app: FastAPI):
             heartbeat.cancel()
         if task is not None:
             task.cancel()
+        if tool_reconciler is not None:
+            tool_reconciler.cancel()
         if app_reconciler is not None:
             app_reconciler.cancel()
 
@@ -137,6 +150,7 @@ app.include_router(knowledge.router)
 app.include_router(insights.router)
 app.include_router(settings.router)
 app.include_router(org.router)
+app.include_router(tool_grants.router)
 app.include_router(apps.router)
 
 

@@ -54,22 +54,10 @@ resource "awscc_bedrockagentcore_policy" "platform" {
 
 # Team roles are not known here: the Organization page creates each team's role
 # and its Cedar permit at runtime (server/services/team_provisioner.py), with
-# the same principal condition as above. The platform permit covers every
-# action, so without this a teamless caller (basic chat, a shared harness)
-# could approve any amount or read salary bands — more than any team. Cedar
-# forbid wins over permit, so the team-only tools stay with the team policies.
-resource "awscc_bedrockagentcore_policy" "platform_team_only" {
-  count            = length(var.team_only_actions) > 0 ? 1 : 0
-  name             = "${local.name_prefix}_platform_team_only_forbid"
-  policy_engine_id = var.policy_engine_id
-  enforcement_mode = "ACTIVE"
-  validation_mode  = "FAIL_ON_ANY_FINDINGS"
-  definition = {
-    cedar = {
-      statement = "forbid(principal is AgentCore::IamEntity, action in [${join(", ", [for n in var.team_only_actions : "AgentCore::Action::\"${var.target_name}___${n}\""])}], resource == ${local.gateway}) when { ${local.platform_cond} };"
-    }
-  }
-}
+# the same principal condition as above. The same page writes the forbid that
+# keeps tools marked team-only away from the platform roles, so no tool name is
+# fixed in this module (the registry forbid below is the one exception: it is
+# about registry visibility, not a tool classification).
 
 # The registry target searches the whole catalog with the gateway's own role, so
 # it cannot apply the per-team visibility the server enforces on /registry: a

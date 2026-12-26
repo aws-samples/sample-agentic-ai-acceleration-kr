@@ -25,7 +25,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
@@ -207,12 +207,51 @@ def cedar_statement(gateway_arn: str, account_id: str, role_name_: str, actions:
             f'resource == AgentCore::Gateway::"{gateway_arn}") when {{ {cond} }};')
 
 
+def platform_forbid_name(project: str) -> str:
+    """Not Terraform's `<project>_platform_team_only_forbid`: both may exist side
+    by side while the Terraform one is retired, and neither may adopt the other."""
+    return f"{project.replace('-', '_')}_platform_restricted"
+
+
+def platform_forbid_statement(gateway_arn: str, account_id: str, role_names: List[str], actions: List[str]) -> str:
+    """The forbid that keeps the platform roles off team-only tools — same shape
+    as `platform_team_only` in infra/modules/gateway_policies. Cedar forbid beats
+    the platform permit, so the tools stay reachable only through team permits.
+    Actions are sorted: the same set always yields the same text."""
+    if not role_names:
+        raise ValueError("a platform forbid policy needs at least one platform role")
+    if not actions:
+        raise ValueError("a platform forbid policy needs at least one action")
+    for r in role_names:
+        if not SAFE_ROLE_RE.fullmatch(r or ""):
+            raise ValueError(f"unsafe role name for a Cedar policy: {r!r}")
+    for a in actions:
+        if not SAFE_ACTION_RE.fullmatch(a or ""):
+            raise ValueError(f"unsafe action name for a Cedar policy: {a!r}")
+    if not gateway_arn or '"' in gateway_arn or "\\" in gateway_arn or "\n" in gateway_arn:
+        raise ValueError("unsafe gateway ARN for a Cedar policy")
+    conds = []
+    for r in role_names:
+        sts = f"arn:aws:sts::{account_id}:assumed-role/{r}"
+        conds.append(f'(principal.id == "{sts}" || principal.id like "{sts}/*")')
+    action_list = ", ".join(f'AgentCore::Action::"{a}"' for a in sorted(set(actions)))
+    return (f"forbid(principal is AgentCore::IamEntity, action in [{action_list}], "
+            f'resource == AgentCore::Gateway::"{gateway_arn}") when {{ {" || ".join(conds)} }};')
+
+
+# The platform forbid is a guardrail: see sync_platform_forbid.
+_FORBID_VALIDATION = "IGNORE_ALL_FINDINGS"
+# Validation takes about half a minute on a live engine.
+_POLICY_POLL_SECONDS = 3
+_POLICY_POLLS = 40
+
+
 # ── the provisioner ────────────────────────────────────────────────────────
 class TeamProvisioner:
     def __init__(self, cognito, iam, agentcore, *, user_pool_id: str, project: str, region: str,
                  account_id: str, boundary_arn: str, skills_bucket: str, policy_engine_id: str,
                  gateway_arn: str, shared_actions: List[str], propagation_seconds: int = 10,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep, platform_role_names: List[str] = ()):
         self._cognito, self._iam, self._agentcore = cognito, iam, agentcore
         self._pool = user_pool_id
         self._project, self._region, self._account = project, region, account_id
@@ -220,6 +259,7 @@ class TeamProvisioner:
         self._engine, self._gateway = policy_engine_id, gateway_arn
         self._shared = [a for a in shared_actions if a]
         self._wait, self._sleep = propagation_seconds, sleep
+        self._platform_roles = [r for r in platform_role_names if r]
 
     @property
     def enabled(self) -> bool:
@@ -454,6 +494,104 @@ class TeamProvisioner:
         except ClientError as exc:
             if _code(exc) not in _MISSING:
                 raise ProvisionError(STEP_GROUP, f"{_code(exc)}: {exc}") from exc
+
+    def _await_gone(self, policy_id: str) -> None:
+        for _ in range(_POLICY_POLLS):
+            if not self._policy_exists(policy_id):
+                return
+            self._sleep(_POLICY_POLL_SECONDS)
+        raise ProvisionError(STEP_POLICY, "the failed policy could not be removed in time")
+
+    def _write_forbid(self, name, statement, existing, got):
+        definition = {"cedar": {"statement": statement}}
+        if existing and got.get("status") == "CREATE_FAILED":
+            self._delete_policy(existing)
+            self._await_gone(existing)
+            existing = None
+        if existing:
+            self._agentcore.update_policy(policyEngineId=self._engine, policyId=existing, definition=definition,
+                                          validationMode=_FORBID_VALIDATION)
+        else:
+            created = self._agentcore.create_policy(
+                policyEngineId=self._engine, name=name, description="Platform roles: team-only tools forbidden",
+                definition=definition, validationMode=_FORBID_VALIDATION, enforcementMode="ACTIVE")
+            existing = str(created["policyId"])
+        # An ACTIVE response must be for the desired statement before the
+        # other policy can be retired. UpdatePolicy validates asynchronously.
+        for _ in range(_POLICY_POLLS):
+            result = self._agentcore.get_policy(policyEngineId=self._engine, policyId=existing)
+            status = result.get("status", "ACTIVE")
+            if status == "ACTIVE" and result["definition"] == definition:
+                return existing
+            if status.endswith("_FAILED"):
+                if status == "CREATE_FAILED":
+                    self._delete_policy(existing)
+                raise ProvisionError(STEP_POLICY, f"{status}: {result.get('statusReasons', [])}")
+            self._sleep(_POLICY_POLL_SECONDS)
+        raise ProvisionError(STEP_POLICY, "the desired policy did not become ACTIVE in time")
+
+    def _named_forbid(self, name):
+        pid = self._find_policy_id(name)
+        if not pid:
+            return None, {}
+        return pid, self._agentcore.get_policy(policyEngineId=self._engine, policyId=pid)
+
+    def sync_platform_forbid(self, actions: List[str]) -> Optional[str]:
+        """Keep an active guard while replacing the canonical policy.
+
+        The two names are private to this writer. After a crash or rejected
+        update, the surviving guard is retained until the canonical policy
+        enforces the desired statement.
+        """
+        if not self.policies_enabled:
+            return None
+        name = platform_forbid_name(self._project)
+        guard_name = name + "_guard"
+        try:
+            current, policy = self._named_forbid(name)
+            guard, backup = self._named_forbid(guard_name)
+            if actions:
+                statement = platform_forbid_statement(self._gateway, self._account, self._platform_roles, actions)
+                definition = {"cedar": {"statement": statement}}
+                if policy.get("definition") != definition or policy.get("status", "ACTIVE") != "ACTIVE":
+                    if current and policy.get("status", "ACTIVE") == "ACTIVE":
+                        if backup.get("definition") != definition or backup.get("status", "ACTIVE") != "ACTIVE":
+                            guard = self._write_forbid(guard_name, statement, guard, backup)
+                    current = self._write_forbid(name, statement, current, policy)
+            elif current:
+                self._delete_policy(current)
+                self._await_gone(current)
+                current = None
+            if guard:
+                self._delete_policy(guard)
+                self._await_gone(guard)
+            return current
+        except ValueError as exc:
+            raise ProvisionError(STEP_POLICY, str(exc)) from exc
+        except ClientError as exc:
+            # Includes a create conflict if ListPolicies has not caught up yet.
+            # The durable generation stays pending for a fresh reconciliation.
+            raise ProvisionError(STEP_POLICY, f"{_code(exc)}: {exc}") from exc
+
+    def platform_forbid_actions(self) -> Optional[List[str]]:
+        """What the live platform forbid policy forbids, sorted; None when the
+        policy (or the engine) is absent or the policy is not ACTIVE — a
+        rejected policy keeps its statement but enforces nothing."""
+        if not self.policies_enabled:
+            return None
+        try:
+            pid = self._find_policy_id(platform_forbid_name(self._project))
+            if not pid:
+                return None
+            got = self._agentcore.get_policy(policyEngineId=self._engine, policyId=pid)
+        except ClientError as exc:
+            if _code(exc) in _MISSING:
+                return None
+            raise ProvisionError(STEP_POLICY, f"{_code(exc)}: {exc}") from exc
+        if str(got.get("status") or "ACTIVE") != "ACTIVE":
+            return None
+        statement = str(((got.get("definition") or {}).get("cedar") or {}).get("statement", ""))
+        return sorted(set(re.findall(r'AgentCore::Action::"([^"]+)"', statement)))
 
     # ── probes (drift) ─────────────────────────────────────────────────────
     def group_exists(self, team_name: str) -> bool:

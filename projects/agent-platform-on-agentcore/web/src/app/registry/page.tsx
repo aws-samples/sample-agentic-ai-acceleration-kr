@@ -277,10 +277,14 @@ export default function RegistryPage() {
 
   // Approval goes through the review dialog: the server refuses one that does
   // not carry the confirmed items. A failure rejects so the dialog can show it.
-  const [approveTarget, setApproveTarget] = useState<{ id: string; name: string } | null>(null);
+  const [approveTarget, setApproveTarget] = useState<{
+    id: string;
+    name: string;
+    digest?: string | null;
+  } | null>(null);
   const approve = useCallback(
-    async (id: string, review: string[]) => {
-      await updateRegistryRecordStatus(id, "approve", review);
+    async (id: string, review: string[], digest?: string | null) => {
+      await updateRegistryRecordStatus(id, "approve", { review, reviewed_digest: digest });
       // Approval only reaches search once the index catches up, so the
       // record can look unchanged for a while after this succeeds.
       toast.success("승인되었습니다. 검색 색인 반영까지 수 초에서 수 분이 걸릴 수 있습니다.");
@@ -293,7 +297,8 @@ export default function RegistryPage() {
   const onStatus = useCallback(
     async (id: string, action: StatusAction) => {
       if (action === "approve") {
-        setApproveTarget({ id, name: detail?.record_id === id ? detail.name : id });
+        const shown = detail?.record_id === id ? detail : null;
+        setApproveTarget({ id, name: shown?.name ?? id, digest: shown?.review_digest });
         return;
       }
       await doStatus(id, action);

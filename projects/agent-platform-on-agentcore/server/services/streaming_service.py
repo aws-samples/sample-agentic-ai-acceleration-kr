@@ -3,31 +3,31 @@ Streaming service for thread execution
 """
 import json
 import asyncio
-import uuid
 import functools
 import logging
 import time
 from datetime import datetime
-from typing import AsyncIterator, Dict, Any, Optional, List
+from typing import AsyncIterator, Callable, Dict, Any, Optional, List, Set, Tuple
 from fastapi.responses import StreamingResponse
 
 from services.artifact_service import ArtifactService
-from services.mcp_apps_service import McpAppsRelay
+from services.mcp_apps_service import McpAppsRelay, gateway_mcp_url
 from mcp_core.model_context import inject_app_model_context
-from services.registry_service import (
-    RegistryNotConfigured,
-    RegistryService,
-    is_registry_unavailable,
-)
-from services.thread_service import ThreadService, ThreadForbidden
-from services.run_broker import HEARTBEAT_FRAME, RunAlreadyActive, RunBroker
-from services.agent_access import bind_execution, deployed_id_usable, is_record_verdict
-from services.policy_denial import is_policy_denial, resolve_turn_team
+from services.registry_service import RegistryService
+from services.thread_service import ThreadService, ThreadForbidden, ThreadNotFound, mutate_thread, save_messages
+from services.turn_queue import save_question
+from services.run_leases import current_fence, RunLeaseUnavailable
+from services.run_broker import HEARTBEAT_FRAME, ActiveRun, RunAlreadyActive, RunBroker
+from services.agent_access import AgentNotApproved, bind_execution
+from services.policy_denial import identity_denial, is_policy_denial, resolve_turn_team
 from services.grounding_service import is_knowledge_tool, source_text
-from core.auth import AuthUser
+from core.auth import AuthUser, still_signed_in
+from core.config import IDENTITY_GATE_RUNTIME_ROLE
+from services.turn_pass_service import PASS_RENEW_SECONDS, PassUnavailable
 from agents.agentcore_client import AgentCoreClient
 from agents.harness_client import HarnessClient
 from agents.base import AgentClient
+from agents.formatters.event_formatter import EventFormatter
 from models.common import StreamRequest, StreamEvent, ThreadStatus as ThreadStatusEnum
 from models.artifact import normalize_kind
 
@@ -49,6 +49,11 @@ logger = logging.getLogger(__name__)
 # turn that was going fine ends as `interrupted`. Well under the tighter of the two
 # limits, since the clock restarts from the last byte, not from the request.
 HEARTBEAT_INTERVAL_SECONDS = 10.0
+
+# How often a running turn is saved. A task killed outright runs none of the
+# handlers that store a partial answer, so this is the most a turn can lose.
+# Not shorter: every save rewrites the conversation's whole row.
+CHECKPOINT_INTERVAL_SECONDS = 15.0
 
 # Sent during a gap. An SSE comment, not an event: `:` lines are ignored by every
 # SSE parser, and useStream only reads lines beginning with `data: `, so a
@@ -403,23 +408,32 @@ class _ApprovalWatch:
     answer.
     """
 
-    def __init__(self, service: Any, session_id: str, harness_arn: str,
+    def __init__(self, service: Any, session_id: str, harness_arn: str, owner_sub: str, run_id: str,
                  turn_deadline: Optional[int] = None):
         self._service = service
         self._session_id = session_id
         # The session's rows are bound to this harness (see ToolApprovalService.listen).
         self._harness_arn = harness_arn
+        self._run_id = run_id
+        self._owner_sub = owner_sub
         # Epoch second at which the harness's own turn limit runs out, when it
         # has one. A hook may wait past it, but the harness then refuses the
         # tool and ends the turn, so an answer after it runs nothing: the card
         # shows the earlier deadline and the question lapses there.
         self._turn_deadline = turn_deadline
         self._announced: Dict[str, bool] = {}  # tool call id -> answered
+        # Tool call ids this turn's stream has carried. A question is shown, and
+        # may be answered, only for one of these: the hook can be invoked by
+        # whoever holds a harness role, with this session's id, and the row it
+        # writes would otherwise put a card in front of the person. The forger
+        # cannot know the id the harness will stream.
+        self._seen: set = set()
+        self._verified: set = set()
         self._listened_at: Optional[float] = None
         self._stopped = False
 
     def _listen(self) -> None:
-        self._service.listen(self._session_id, self._harness_arn)
+        self._service.listen(self._session_id, self._harness_arn, owner_sub=self._owner_sub, run_id=self._run_id)
         self._listened_at = time.monotonic()
 
     def start(self) -> None:
@@ -429,19 +443,32 @@ class _ApprovalWatch:
         except Exception:
             logger.warning("Could not mark session %s as listening", self._session_id, exc_info=True)
 
+    def saw(self, tool_use_id: str) -> None:
+        """The stream carried a tool call with this id."""
+        if tool_use_id:
+            self._seen.add(tool_use_id)
+
     def _poll(self) -> List[Dict[str, Any]]:
         if self._listened_at is None or time.monotonic() - self._listened_at >= APPROVAL_LISTEN_RENEW_SECONDS:
             self._listen()
         events: List[Dict[str, Any]] = []
         open_ids = set()
-        cards = self._service.pending(self._session_id, self._harness_arn)
+        cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False, run_id=self._run_id)
         if cards and self._turn_deadline is not None and time.time() >= self._turn_deadline:
-            self._service.expire_pending(self._session_id)
-            cards = self._service.pending(self._session_id, self._harness_arn)
+            self._service.expire_pending(self._session_id, run_id=self._run_id)
+            cards = self._service.pending(self._session_id, self._harness_arn, verified_only=False, run_id=self._run_id)
         for card in cards:
             call_id = card.get("toolCallId")
-            if not call_id:
+            if not call_id or call_id not in self._seen:
+                # Not (yet) a tool call of this stream: no card. A real one is
+                # picked up by a later poll, once its tool use has passed by.
                 continue
+            if call_id not in self._verified:
+                # Recorded on the row, because the answer may arrive on another
+                # server task than the one reading this stream.
+                if not self._service.verify(self._session_id, call_id, self._owner_sub, run_id=self._run_id):
+                    continue
+                self._verified.add(call_id)
             open_ids.add(call_id)
             if call_id not in self._announced:
                 self._announced[call_id] = False
@@ -471,7 +498,7 @@ class _ApprovalWatch:
         """The turn was stopped: answer every open question with a refusal, so
         the hook stops waiting. Synchronous: a closing generator cannot await."""
         try:
-            self._service.deny_all_pending(self._session_id)
+            self._service.deny_all_pending(self._session_id, run_id=self._run_id)
         except Exception:
             logger.warning("Could not release tool confirmations for session %s", self._session_id, exc_info=True)
 
@@ -481,9 +508,18 @@ class _ApprovalWatch:
             return
         self._stopped = True
         try:
-            self._service.stop_listening(self._session_id)
+            self._service.stop_listening(self._session_id, run_id=self._run_id)
         except Exception:
             logger.warning("Could not clear the listening mark of session %s", self._session_id, exc_info=True)
+
+
+def _tool_use_id_of(event: Any) -> str:
+    """The id of the tool call a stream event starts, or ""."""
+    try:
+        start = event["event"]["contentBlockStart"]["start"]
+        return str(start["toolUse"]["toolUseId"] or "")
+    except (KeyError, TypeError):
+        return ""
 
 
 async def _with_approvals(
@@ -525,6 +561,7 @@ async def _with_approvals(
                 item = task.result()
             except StopAsyncIteration:
                 break
+            watch.saw(_tool_use_id_of(item))
             yield item
         # The poll in flight may have started before the last answer landed, so
         # one more follows it — both inside a bound the end of the turn can afford.
@@ -544,14 +581,133 @@ async def _with_approvals(
                 task.cancel()
 
 
-class AgentNotApproved(Exception):
-    """The turn would pin an agent whose registry record is not APPROVED.
+# What the person reads when a turn cannot start because the server could not
+# vouch for them (identity gate in enforce mode).
+PASS_UNAVAILABLE_MESSAGE = "사용자 확인 정보를 준비하지 못해 대화를 시작할 수 없습니다. 잠시 후 다시 시도해 주세요."
 
-    Raised only when a thread is being bound to its agent — a record that loses
-    approval later does not brick the threads it already owns; the pin (409)
-    already keeps other agents out of them. Distinct from ThreadForbidden so the
-    route can say *why*: the caller's credentials are fine, the agent isn't.
+
+class _PassWatch:
+    """One turn's pass: who is in the chat, for the gate on every gateway
+    (services/turn_pass_service.py).
+
+    Written before the agent is called, renewed every PASS_RENEW_SECONDS by a
+    task of its own (so a slow client cannot let it lapse), removed when the
+    turn ends. Each renewal asks again whether the person was blocked; if so
+    the pass is gone and `on_blocked` stops the turn.
     """
+
+    def __init__(self, service: Any, *, session_id: str, turn_id: str,
+                 issue: Callable[[], str], on_blocked: Callable[[], None]):
+        self._service = service
+        self._session_id, self._turn_id = session_id, turn_id
+        self._issue, self._on_blocked = issue, on_blocked
+        self._issued = False
+        self._stopped = False
+        self._task: Optional[asyncio.Future] = None
+        self.blocked = False
+
+    def start(self) -> str:
+        """Write the pass; returns the key the agent presents. PassUnavailable
+        when it could not be written."""
+        try:
+            key = self._issue()
+        except PassUnavailable:
+            raise
+        except Exception as exc:
+            raise PassUnavailable(str(exc)) from exc
+        self._issued = True
+        if self._stopped:
+            # The turn was stopped while the write was in flight: stop() saw
+            # nothing to remove, so the pass is removed here.
+            self._service.revoke(self._session_id, self._turn_id)
+        return key
+
+    def watch(self) -> None:
+        self._task = asyncio.ensure_future(self.run())
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(PASS_RENEW_SECONDS)
+            try:
+                alive = await _off_loop(self._service.renew, self._session_id, self._turn_id)
+            except Exception:
+                # One failed renewal is not the end of the turn: the pass has
+                # two more intervals left, and the next one tries again.
+                logger.warning("Could not renew the pass of session %s", self._session_id, exc_info=True)
+                continue
+            if self._stopped:
+                return
+            if alive is False:
+                self.blocked = True
+                logger.warning("The pass for session %s is no longer authorized; stopping the turn", self._session_id)
+                self._on_blocked()
+                return
+
+    def stop(self) -> None:
+        """The turn is over, however it ended. Synchronous: a closing generator
+        cannot await."""
+        if self._stopped:
+            return
+        self._stopped = True
+        if self._task is not None:
+            self._task.get_loop().call_soon_threadsafe(self._task.cancel)
+        if self._issued:
+            self._service.revoke(self._session_id, self._turn_id)
+
+    def stop_soon(self) -> None:
+        """stop() for a caller on the event loop that cannot await (a closing
+        generator): the table write goes to a worker thread, so a slow table
+        does not hold every other turn. Falls back to stop() with no loop."""
+        if self._stopped:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.stop()
+            return
+        self._stopped = True
+        if self._task is not None:
+            self._task.get_loop().call_soon_threadsafe(self._task.cancel)
+        if self._issued:
+            loop.run_in_executor(None, self._service.revoke, self._session_id, self._turn_id)
+
+
+# Queued turns being started, so none is garbage-collected half way.
+_background: Set[asyncio.Future] = set()
+
+
+def latest_question(messages: Any) -> str:
+    """The text of the last thing the person asked, on one line."""
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if isinstance(message, dict) and message.get("type") == "human":
+            content = message.get("content")
+            blocks = content if isinstance(content, list) else [content]
+            text = " ".join(b.get("text") or "" if isinstance(b, dict) else str(b or "") for b in blocks)
+            return " ".join(text.split())
+    return ""
+
+
+class _TurnCheckpoint:
+    """When a running turn is worth saving: it changed, and the interval passed."""
+
+    def __init__(self, interval: float):
+        self._interval = interval
+        self._last = time.monotonic()
+        self._saved: Any = None
+
+    def due(self, content: str, reasoning: Optional[str], tool_uses: Dict[str, Dict[str, Any]]) -> bool:
+        if not (content or reasoning or tool_uses) or time.monotonic() - self._last < self._interval:
+            return False
+        # Everything here only grows while a message is open, so its shape
+        # stands in for the text itself.
+        shape = (len(content), len(reasoning or ""), tuple(
+            (tool_id, len(use.get("input") or ""), "result" in use, use.get("status"), use.get("approval"))
+            for tool_id, use in tool_uses.items()
+        ))
+        if shape == self._saved:
+            return False
+        self._saved, self._last = shape, time.monotonic()
+        return True
 
 
 def execution_config(request_config: Any, bound: Dict[str, Any]) -> Dict[str, Any]:
@@ -588,6 +744,27 @@ async def _off_loop(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """
     return await asyncio.to_thread(fn, *args, **kwargs)
 
+
+def turn_principal(agent_client: Any, config: Dict[str, Any]) -> Tuple[Dict[str, str], str, List[str]]:
+    """Who a turn's tool calls arrive as: `(agent, role, attached_gateway_ids)`.
+
+    The turn pass and the "my tools" view both ask this, so they cannot
+    disagree about the role or the gateways. A harness is read from the
+    control plane (blocking); a runtime needs no call.
+    """
+    record_id = config.get("registry_record_id") or ""
+    if isinstance(agent_client, HarnessClient):
+        harness_arn = config.get("harness_arn") or agent_client.harness_arn
+        context = agent_client.turn_context(harness_arn, config.get("qualifier"))
+        agent = {"kind": "harness", "id": context["harness_id"], "record_id": record_id}
+        return agent, context["role_name"], context["gateway_ids"]
+    runtime_arn = config.get("agent_runtime_arn") or getattr(agent_client, "agent_runtime_arn", "") or ""
+    agent = {"kind": "runtime", "id": runtime_arn.rsplit("/", 1)[-1], "record_id": record_id}
+    # A runtime agent reaches the platform gateway only, under the one role
+    # every runtime agent runs as.
+    return agent, IDENTITY_GATE_RUNTIME_ROLE, []
+
+
 class StreamingService:
     """Service for handling thread streaming"""
 
@@ -610,9 +787,6 @@ class StreamingService:
         self.agentcore_client = agentcore_client
         self.artifact_service = artifact_service
         self.mcp_apps_relay = mcp_apps_relay
-        # Same default as the sibling services: an unconfigured registry raises
-        # RegistryNotConfigured at call time, which the approval check treats as
-        # "records cannot exist here" rather than as a refusal.
         self.registry_service = registry_service or RegistryService()
         self.harness_output_service = harness_output_service
         # Tokens already flow through this service as `metadata.usage` events and
@@ -636,21 +810,22 @@ class StreamingService:
             return
         entry = {
             key: app.get(key)
-            for key in ("recordId", "toolCallId", "toolName", "resourceUri", "messageId")
+            for key in ("recordId", "recordRevision", "executionRecordId", "executionRevision", "gatewayTarget",
+                        "toolCallId", "toolName", "serverToolName", "resourceUri", "messageId")
         }
-        try:
-            thread = self.thread_service.get_thread(thread_id)
-            if not thread:
-                return
+
+        def save(thread):
             stored = thread.values.get("mcpApps")
             apps = [
                 a
                 for a in (stored if isinstance(stored, list) else [])
-                if isinstance(a, dict) and a.get("toolCallId") != tool_call_id
+                if isinstance(a, dict) and (a.get("toolCallId"), a.get("messageId")) != (tool_call_id, entry["messageId"])
             ]
             apps.append(entry)
             thread.values["mcpApps"] = apps
-            self.thread_service.repository.update(thread_id, thread)
+
+        try:
+            mutate_thread(self.thread_service, thread_id, save)
         except Exception:
             logger.warning(
                 "Could not store the app of tool call %s on thread %s",
@@ -660,36 +835,20 @@ class StreamingService:
             )
 
     def _resolve_app_record(self, event: Dict[str, Any]) -> Dict[str, Any]:
-        """앱 마운트 신호에 그 앱을 제공하는 MCP 레코드 id를 채운다.
-
-        런타임은 레지스트리를 모르므로 `resourceUri`까지만 보낸다. 브라우저는
-        채팅 상대인 에이전트(A2A) 레코드 id밖에 없고, 릴레이는 MCP 레코드에서만
-        엔드포인트를 얻으므로 그 값으로는 400이 된다 — 배포 환경에서 앱이 항상 오류
-        카드로 떴던 원인이다. 그래서 서버가 여기서 해석한다.
-
-        런타임이 이미 채워 보냈다면 그쪽이 이긴다. 탐색은 폴백이다.
-        """
+        """Stamp only a server-verified binding; drop upstream guesses and transport details."""
         app = event["event"]["mcpApp"]
-        if app.get("recordId") or not self.mcp_apps_relay:
-            return event
-
-        uri = app.get("resourceUri")
-        if not isinstance(uri, str) or not uri:
-            return event
-
-        try:
-            record_id = self.mcp_apps_relay.record_for_resource(uri)
-        except Exception as exc:
-            # 탐색은 레지스트리와 MCP 세션을 탄다. 그것이 대화 전체를 죽이면 안 된다.
-            logger.warning("Could not resolve the MCP record serving %s: %s", uri, exc)
-            return event
-
-        if record_id:
-            app["recordId"] = record_id
-        else:
-            # 이벤트를 삼키지 않는다: 삼키면 UI에는 아무 일도 없었던 것처럼 보인다.
-            # 내보내면 McpAppView가 릴레이 오류를 카드에 표시한다.
-            logger.warning("No registered MCP record serves %s", uri)
+        endpoint = app.pop("sourceEndpoint", None)
+        for key in ("recordId", "recordRevision", "executionRecordId", "executionRevision", "gatewayTarget", "serverToolName"):
+            app.pop(key, None)
+        if self.mcp_apps_relay and endpoint and app.get("resourceUri"):
+            try:
+                binding = self.mcp_apps_relay.app_for_source(
+                    endpoint, app.get("toolName"), resource_uri=app["resourceUri"]
+                )
+                if binding:
+                    app.update(binding)
+            except Exception:
+                logger.warning("Could not bind app for call %s", app.get("toolCallId"), exc_info=True)
         return event
 
     async def _app_signal_for(
@@ -697,22 +856,10 @@ class StreamingService:
         event: Dict[str, Any],
         message_id: Optional[str],
         already_signalled: set,
-        is_harness_stream: bool,
+        source: Optional[Dict[str, str]],
     ) -> Optional[Dict[str, Any]]:
-        """툴 호출에 앱이 붙어 있으면 마운트 신호를 만든다 (harness 전용).
-
-        harness 스트림에만 적용한다. 런타임 에이전트는 스스로 `mcpApp` 을 내므로 양쪽에서
-        발행하면 같은 앱이 두 번 마운트된다. 클라이언트 종류로 가르는 것이 타이밍에
-        의존하지 않는 유일한 방법이다.
-
-        블록이 **시작될 때** 만든다 (`contentBlockStart` 의 toolUse). 규격은 호스트가
-        앱을 미리 띄워 `ui/notifications/tool-input-partial` 로 인자를 스트리밍할 수 있게
-        하는데, 그러려면 인자가 다 모이기 전에 앱이 떠 있어야 한다. 이름과 id 는 시작
-        이벤트에 이미 실려 있으므로 그것으로 충분하다. UI 는 같은 이벤트로 툴 호출을 먼저
-        만들고 나서 이 신호를 받으므로 tool_call_id 짝 맞추기도 유지된다. 한 호출에 한 번만
-        내도록 `already_signalled` 로 막는다 — harness 는 같은 블록에 delta 를 여러 번 보낸다.
-        """
-        if not self.mcp_apps_relay or not is_harness_stream:
+        """Emit one mount for the executing harness attachment when its tool block opens."""
+        if not self.mcp_apps_relay or not source:
             return None
 
         start = event.get("event", {}).get("contentBlockStart")
@@ -726,8 +873,10 @@ class StreamingService:
             return None
 
         try:
+            endpoint = source.get("endpoint") or gateway_mcp_url(source.get("gatewayArn") or "")
             found = await asyncio.to_thread(
-                self.mcp_apps_relay.app_for_tool, tool_name
+                self.mcp_apps_relay.app_for_source, endpoint, tool_name, server_name=source.get("server"),
+                **({"pinned_peers": source["peerEndpoints"]} if "peerEndpoints" in source else {}),
             )
         except Exception as exc:
             # 탐색은 레지스트리와 MCP 세션을 탄다. 대화를 죽이면 안 된다.
@@ -737,14 +886,12 @@ class StreamingService:
         if not found:
             return None
 
-        record_id, resource_uri = found
         return {
             "event": {
                 "mcpApp": {
                     "toolCallId": tool_use_id,
                     "toolName": tool_name,
-                    "resourceUri": resource_uri,
-                    "recordId": record_id,
+                    **found,
                     "messageId": message_id,
                 }
             }
@@ -839,7 +986,7 @@ class StreamingService:
 
     @staticmethod
     def _tool_calls_for_storage(
-        tool_uses: Dict[str, Dict[str, Any]]
+        tool_uses: Dict[str, Dict[str, Any]], in_flight: bool = False
     ) -> list:
         """Convert tracked tool uses into the `tool_calls` the frontend reads.
 
@@ -872,6 +1019,11 @@ class StreamingService:
                 "args": parsed_input,
                 "status": tool_use_data.get("status") or "completed",
             }
+            # Saved while the turn runs, a call with no result yet is still
+            # going. If this copy is the last one (the task was killed), a
+            # reopened thread must not show the call as finished.
+            if in_flight and not tool_use_data.get("status") and "result" not in tool_use_data:
+                call["status"] = "interrupted"
             # Refused (or left unanswered) with nothing coming back: the tool
             # never ran, and a reopened thread must not show it as completed.
             if (
@@ -938,11 +1090,22 @@ class StreamingService:
             message["verifications"] = list(verifications)
         messages[index] = message
 
-        thread = self.thread_service.get_thread(thread_id)
-        if thread:
-            thread.values["messages"] = messages
-            thread.updated_at = datetime.utcnow().isoformat()
-            self.thread_service.repository.update(thread_id, thread)
+        save_messages(self.thread_service, thread_id, [message])
+
+    def _amend_tool_result(self, thread_id: str, messages: list, message_id: str,
+                           tool_id: str, result: Any, failed: bool) -> Optional[Dict[str, Any]]:
+        """Strands finishes a tool after saving its model's tool_use messageStop."""
+        for message in reversed(messages):
+            if not isinstance(message, dict) or message.get("type") != "ai" or message.get("id") != message_id:
+                continue
+            for call in message.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("id") == tool_id:
+                    call["result"] = result
+                    call["status"] = "error" if failed else "completed"
+                    save_messages(self.thread_service, thread_id, [message])
+                    return call
+            break
+        return None
 
     def _persist_turn(
         self,
@@ -955,11 +1118,13 @@ class StreamingService:
         tool_uses: Dict[str, Dict[str, Any]],
         charts: Optional[list] = None,
         verifications: Optional[list] = None,
+        in_flight: bool = False,
     ) -> bool:
         """Write the turn's assistant message into the stored transcript.
 
         The one writer for all three endings a turn can have — `messageStop`, a
-        stream that stopped without one, and a severed connection. They used to
+        stream that stopped without one, and a severed connection — and for the
+        checkpoints taken before any of them (`in_flight`). They used to
         carry near-copies of this, and the cancellation path carried none at all:
         the whole turn was discarded, so a thread cut mid-answer came back from
         DynamoDB as the question alone. Deliberately synchronous, because the
@@ -981,7 +1146,7 @@ class StreamingService:
         if reasoning:
             ai_message["reasoning"] = reasoning
         if tool_uses:
-            tool_calls = self._tool_calls_for_storage(tool_uses)
+            tool_calls = self._tool_calls_for_storage(tool_uses, in_flight=in_flight)
             if tool_calls:
                 ai_message["tool_calls"] = tool_calls
         # Only when present: an empty list on every message would be noise in
@@ -1004,12 +1169,7 @@ class StreamingService:
         else:
             messages.append(ai_message)
 
-        thread = self.thread_service.get_thread(thread_id)
-        if not thread:
-            return False
-        thread.values["messages"] = messages
-        thread.updated_at = datetime.utcnow().isoformat()
-        self.thread_service.repository.update(thread_id, thread)
+        save_messages(self.thread_service, thread_id, [ai_message])
         logger.info(
             "Saved AI message to thread %s: id=%s, content length=%d, "
             "tool_calls count=%d",
@@ -1108,7 +1268,7 @@ class StreamingService:
         usage["pending"] = 0
         tool_names.clear()
 
-    async def _approval_watch_for(self, agent_client: Any, thread_id: str) -> Optional[_ApprovalWatch]:
+    async def _approval_watch_for(self, agent_client: Any, thread_id: str, owner_sub: str, run_id: str) -> Optional[_ApprovalWatch]:
         """The watch for this turn, when its harness has tools marked for
         confirmation; None otherwise (then the turn does no extra work at all).
 
@@ -1135,58 +1295,35 @@ class StreamingService:
             service,
             AgentCoreClient._session_id(thread_id),
             agent_client.harness_arn,
+            owner_sub, run_id,
             turn_deadline=int(time.time()) + limit if limit is not None else None,
         )
         await _off_loop(watch.start)
         return watch
 
-    def _require_approved(self, record_id: str, name: str) -> None:
-        """Refuse to bind a thread to a registry record that is not APPROVED.
+    def _pass_watch_for(self, agent_client: Any, config: Dict[str, Any], thread_id: str,
+                        turn_id: str, caller: Optional[AuthUser], run_id: str) -> Optional[_PassWatch]:
+        """The pass for this turn, when the identity gate is deployed; None
+        otherwise (then the turn is exactly what it was). Nothing is written
+        here: `start()` does that, just before the agent is called."""
+        service = getattr(self, "turn_pass_service", None)
+        if service is None or not service.configured:
+            return None
+        if caller is None or not caller.sub:
+            # Nobody to vouch for. Under enforce the agent's tool calls would
+            # all be refused, so the turn does not start.
+            if service.enforcing:
+                raise PassUnavailable(PASS_UNAVAILABLE_MESSAGE)
+            return None
+        session_id = AgentCoreClient._session_id(thread_id)
 
-        The registry's search UI only surfaces approved records, but the request
-        names the agent directly, so only the server can actually hold the line
-        — otherwise any caller could chat with a DRAFT or REJECTED agent by id.
+        def issue() -> str:
+            agent, role, attached = turn_principal(agent_client, config)
+            return service.issue(session_id=session_id, user=caller, agent=agent, principal_role=role,
+                                 attached_gateway_ids=attached, thread_id=thread_id, turn_id=turn_id)
 
-        Fails closed: a record that cannot be fetched cannot be shown to be
-        approved. The exception is a server with no registry configured, where
-        records cannot exist at all — local runtimes are addressed by ARN alone
-        there, and that path must keep working.
-        """
-        # A deployed-resource fallback agent has no registry record to check.
-        # That is only acceptable where the fallback is what the listing serves
-        # (registry off or unreachable, or the default runtime): on a working
-        # registry the prefix would otherwise let any READY harness skip review.
-        if record_id.startswith("deployed:"):
-            if deployed_id_usable(record_id, self.registry_service):
-                return
-            raise AgentNotApproved(
-                f"Agent {name or record_id} is not registered; it cannot be used until it is approved"
-            )
-        try:
-            # The approved revision when one exists, even if the latest revision
-            # is a DRAFT opened by an edit — AWS keeps serving the approved one
-            # to consumers, and so does chat.
-            record = self.registry_service.chattable_record(record_id)
-        except RegistryNotConfigured:
-            return
-        except Exception as exc:
-            # Registry disabled or unavailable on the AWS side: cannot verify,
-            # but the same fallback that produced this binding treats the agent
-            # as usable. A verdict about the id itself (malformed, deleted) is
-            # not an outage — that record cannot be approved. Anything else
-            # stays fail-closed.
-            if is_registry_unavailable(exc) and not is_record_verdict(exc):
-                logger.warning("Registry unavailable; skipping approval check: %s", exc)
-                return
-            raise AgentNotApproved(
-                f"Agent record {record_id} could not be verified: {exc}"
-            ) from exc
-        status = (record.status or "").upper()
-        if status != "APPROVED":
-            raise AgentNotApproved(
-                f"Agent '{name or record_id}' is not approved for chat "
-                f"(status: {record.status or 'unknown'})."
-            )
+        return _PassWatch(service, session_id=session_id, turn_id=turn_id, issue=issue,
+                          on_blocked=lambda: self.run_broker.cancel(thread_id, run_id=run_id))
 
     def _set_status_quietly(self, thread_id: str, status: ThreadStatusEnum) -> None:
         """Record a terminal status without letting the write mask what caused it.
@@ -1228,23 +1365,6 @@ class StreamingService:
         same exceptions it always did; the caller releases the reservation.
         Returns (prepared_thread, requested_config, learned_target, turn_team).
         """
-        # Only a turn that would *bind* the thread to this agent needs the
-        # approval gate: a thread already pinned to the record was approved when
-        # it was pinned, and re-checking every turn would let a later revocation
-        # brick existing conversations mid-history. Checked before the target is
-        # derived so an unapproved record is refused as such, not for its ARNs.
-        requested_record_id = (
-            (getattr(request.config, "registry_record_id", None) or "") if request.config else ""
-        ) or (getattr(existing, "agent_record_id", "") or "")
-        if requested_record_id and (
-            getattr(existing, "agent_record_id", "") != requested_record_id
-        ):
-            await asyncio.to_thread(
-                self._require_approved,
-                requested_record_id,
-                (getattr(request.config, "registry_agent_name", None) or "") if request.config else "",
-            )
-
         # Decide the execution target server-side. The record (or the default
         # runtime) says which ARNs this turn may run with; a model override is
         # checked against the allow-lists; client-sent values that disagree are
@@ -1263,7 +1383,7 @@ class StreamingService:
         )
 
         # The team's daily cost limit, now that the record's team is known and
-        # before the thread row exists: a refused turn writes nothing. Raises
+        # before the thread is marked busy: a refused turn writes nothing. Raises
         # BudgetExceeded (429 at the route). The caller's own limit was checked
         # before the thread was claimed; see stream_thread_execution.
         # Worked out once and handed back: it is a read of the team rows, and
@@ -1296,7 +1416,7 @@ class StreamingService:
         # ThreadAgentMismatch / AgentNotApproved still reach the route and still
         # become 403/409/403 rather than error events on an already-200 stream.
 
-        # Get or create thread (without initial values - will be merged later).
+        # Open the allocated thread and pin its agent if this is the first turn.
         # Deliberately outside event_generator: a ThreadForbidden raised here
         # propagates to the route and becomes a 403, whereas the same failure
         # inside the generator would arrive as an error event on a 200 response,
@@ -1326,6 +1446,44 @@ class StreamingService:
 
         return prepared_thread, requested_config, learned_target, turn_team
 
+    async def start_queued_turn(self, thread_id: str, caller: AuthUser, after: Optional[ActiveRun] = None) -> bool:
+        """Start the oldest waiting request of a thread; True if a run began.
+
+        Goes through the same door as a request from the browser, so approval,
+        the cost limits and the agent binding are all decided again now. A
+        refusal leaves the request waiting, where the person can see it.
+        """
+        if after is not None and after.lease_release is not None:
+            # Only then can the thread be claimed. It is also what makes the
+            # read below final: a request added while the lease was still held
+            # is in the row by now, and one added later starts itself
+            # (routes/threads.py).
+            await after.lease_release
+        try:
+            thread = await asyncio.to_thread(self.thread_service.get_thread, thread_id)
+            waiting = getattr(thread, "queued_turns", None)
+            if not waiting:
+                return False
+            if not await asyncio.to_thread(still_signed_in, caller):
+                logger.info("Queued request on thread %s held: its sender must sign in again", thread_id)
+                return False
+            entry = waiting[0]
+            history = (thread.values or {}).get("messages") or []
+            await self.stream_thread_execution(
+                thread_id,
+                StreamRequest(values={"messages": [*history, entry["message"]]}, config=entry["config"]),
+                actor_id=caller.sub or None,
+                owner_sub=caller.sub,
+                caller=caller,
+            )
+            return True
+        except RunAlreadyActive:
+            # Someone got there first; that run looks at the queue when it ends.
+            return False
+        except Exception as exc:
+            logger.warning("Queued request on thread %s was not started: %s", thread_id, exc)
+            return False
+
     async def stream_thread_execution(
         self,
         thread_id: str,
@@ -1342,15 +1500,16 @@ class StreamingService:
         # part runs before the generator and its loop.
         t_request = time.perf_counter()
 
-        # The thread as it is now: supplies the pinned agent when the request
-        # omits one, and decides whether this turn needs the approval gate.
+        # Only a server-allocated thread can start a turn.
         existing = await asyncio.to_thread(self.thread_service.get_thread, thread_id)
+        if existing is None:
+            raise ThreadNotFound(f"Thread {thread_id} not found")
 
         # Ownership before the run check, so a guessed id on someone else's
         # busy thread is refused as foreign (403) and never learns it is busy
         # (409). get_or_create_thread enforces the full rule below; this only
         # settles the order for threads that already have an owner.
-        existing_owner = getattr(existing, "owner_sub", None) if existing is not None else None
+        existing_owner = getattr(existing, "owner_sub", None)
         if existing_owner and owner_sub and existing_owner != owner_sub:
             raise ThreadForbidden(f"Thread {thread_id} belongs to another user")
 
@@ -1360,7 +1519,7 @@ class StreamingService:
         # lets the turn through (services/budget_service.py).
         budget = getattr(self, "budget_service", None)
         if budget is not None and owner_sub:
-            await asyncio.to_thread(budget.check_user, owner_sub)
+            await asyncio.to_thread(budget.check_user, owner_sub, caller.idp_sub if caller else "")
 
         # Claim the thread for the whole setup, not just from the first frame.
         # Two requests used to be able to pass an "is a run active" check
@@ -1369,6 +1528,7 @@ class StreamingService:
         # message. Reserved, a second request is refused (409) before it writes
         # anything, and a Stop pressed during setup has a run to land on.
         reservation = await self.run_broker.claim(thread_id, owner_sub=owner_sub or None)
+        token = current_fence.set(reservation.fence)
         try:
             prepared_thread, requested_config, learned_target, turn_team = await self._prepare_run(
                 thread_id, request, existing, owner_sub, t_request, caller
@@ -1377,8 +1537,13 @@ class StreamingService:
             # No run will follow; free the thread for the next attempt.
             self.run_broker.release(reservation)
             raise
+        finally:
+            current_fence.reset(token)
 
         agent_record_id = requested_config.get("registry_record_id") or ""
+        if not agent_record_id and requested_config.get("agent_runtime_arn"):
+            # A default runtime turn also needs an agent key for spend and denial events.
+            agent_record_id = f"deployed:{requested_config['agent_runtime_arn']}"
         agent_name = requested_config.get("registry_agent_name") or ""
         # `turn_team`: the team this turn's spend and denials are attributed to,
         # decided once in _prepare_run from the caller's groups and the record's
@@ -1400,6 +1565,9 @@ class StreamingService:
                     if msg.get("id") and msg["id"] not in baseline_message_ids:
                         baseline_message_ids.append(msg["id"])
                     break
+
+        # How the turn ended, for the requests waiting behind it.
+        outcome = {"finished": False, "failed": False}
 
         async def event_generator() -> AsyncIterator[str]:
             """Generate SSE events using Bedrock"""
@@ -1427,12 +1595,15 @@ class StreamingService:
             # A harness whose builder marked tools for confirmation: this turn
             # relays the questions its hook asks. None for every other turn.
             approval_watch: Optional[_ApprovalWatch] = None
+            # This turn's pass for the identity gate. None when it is not deployed.
+            pass_watch: Optional[_PassWatch] = None
 
             # Track tool use for Strands Agent SDK
             current_tool_uses: Dict[str, Dict[str, Any]] = {}  # toolUseId -> {name, input}
             # A harness re-emits a tool result once per delta, each restamped
             # status="error"; record a denial once per toolUseId, not per delta.
             denials_recorded: set = set()
+            saved_tool_messages: Dict[str, str] = {}
             current_tool_use_id: Optional[str] = None
             # Charts and verification notes the turn produced. Kept for the whole
             # turn rather than per-message: the runtime flushes them after
@@ -1508,12 +1679,10 @@ class StreamingService:
             # blocked messaging (no assessment). Input redaction is the common path.
             turn_guardrail_stage: str = "input"
 
-            # The turn's identity for the ledger. The human message id names the
-            # request, so every flush of this request presents the same turn id
-            # and the ledger counts it once. Resolved (with the model) once the
-            # request's config is known, below.
+            # Every flush of this execution shares a ledger row. A new model
+            # invocation spends again even if the client reuses its message ID.
             turn_started_at = datetime.utcnow().isoformat() + "Z"
-            turn_id = ""
+            turn_id = f"{thread_id}:{reservation.run_id}"
             turn_model_id: Optional[str] = None
             long_threshold: Optional[int] = None
 
@@ -1532,10 +1701,7 @@ class StreamingService:
                 # Send initial event
                 yield f"data: {json.dumps({'event': 'thread_created', 'thread_id': thread_id})}\n\n"
 
-                # Reuse the thread the pre-stream block already fetched (and, for
-                # a new thread, created). It settled both the ownership and the
-                # agent question a moment ago on this same request; re-fetching
-                # here only added a second read of a row nothing else has touched.
+                # Reuse the row whose ownership and agent this request just checked.
                 thread = prepared_thread
 
                 if thread.values is None:
@@ -1566,15 +1732,7 @@ class StreamingService:
                         existing_ids = {msg.get("id") for msg in existing_messages if isinstance(msg, dict) and msg.get("id")}
                         
                         if last_user_message.get("id") not in existing_ids:
-                            existing_messages.append(last_user_message)
-                            if thread.values is None:
-                                thread.values = {}
-                            thread.values["messages"] = existing_messages
-                            thread.updated_at = datetime.utcnow().isoformat()
-                            await _off_loop(self.thread_service.repository.update, thread_id, thread)
-                            # No reload: the in-memory `thread` already holds the
-                            # list we just wrote, so re-reading it from DDB only
-                            # spends a round-trip to get back what we have.
+                            thread = await _off_loop(save_question, self.thread_service, thread_id, last_user_message)
                 else:
                     # No messages from frontend - ensure messages exist (from DDB)
                     if "messages" not in thread.values:
@@ -1589,13 +1747,6 @@ class StreamingService:
                 # model is read *now*, from the ARN this request names, because
                 # pricing at read time re-priced history at whatever the agent runs
                 # today. A lookup failure leaves the turn recorded but unpriced.
-                human_message_id = None
-                if request.values and isinstance(request.values.get("messages"), list):
-                    for msg in reversed(request.values["messages"]):
-                        if isinstance(msg, dict) and msg.get("type") == "human":
-                            human_message_id = msg.get("id")
-                            break
-                turn_id = f"{thread_id}:{human_message_id or uuid.uuid4()}"
                 # A thread-level override (`config.model_id`) is what InvokeHarness
                 # actually runs — the harness client sends it as-is — so it is what
                 # the turn is priced at. Only without one is the agent's default read.
@@ -1641,10 +1792,24 @@ class StreamingService:
                 agent_client = self._get_agent_client(config_dict)
 
                 if isinstance(agent_client, HarnessClient):
+                    agent_client.bind_app_sources = self.mcp_apps_relay is not None
                     # Only a harness leaves files behind that this server cannot
                     # see: a runtime agent emits its own `artifact` events, and
                     # sweeping as well would register each file twice.
                     sweep_harness_arn = config_dict.get("harness_arn")
+
+                # The app builder works in a project folder that has to be there
+                # before the agent looks. A failure ends the turn (as an `error`
+                # event): see WorkspaceUnavailable.
+                builder = getattr(self, "app_builder_service", None)
+                builds_app = bool(builder and sweep_harness_arn) and await _off_loop(
+                    builder.is_builder, sweep_harness_arn)
+                if builds_app:
+                    yield f"data: {json.dumps(EventFormatter.agent_status('작업 공간을 준비하는 중'))}\n\n"
+                    await _off_loop(builder.prepare, thread_id, sweep_harness_arn)
+                    # It has no Memory (see AppBuilderService.MEMORY), so the turn
+                    # carries the conversation: the stored one, not the browser's.
+                    history = list((thread.values or {}).get("messages") or [])
 
                 # Get raw stream from client (uses stream_values, not thread_messages)
                 t_invoke = time.perf_counter()
@@ -1658,13 +1823,33 @@ class StreamingService:
                 # nothing. Ride the flag in config so the client signature is
                 # untouched; AgentCoreClient forwards it into the runtime payload.
                 config_dict["skip_recall"] = not thread_has_prior_ai_message
+                # Who is in the chat, for the gate on every gateway: written now,
+                # just before the agent can make its first tool call.
+                invoke_kwargs: Dict[str, Any] = {"history": history} if builds_app else {}
+                pass_watch = self._pass_watch_for(agent_client, config_dict, thread_id, turn_id, caller, reservation.run_id)
+                if pass_watch is not None:
+                    try:
+                        invoke_kwargs["pass_key"] = await _off_loop(pass_watch.start)
+                        pass_watch.watch()
+                    except PassUnavailable as exc:
+                        pass_watch = None
+                        if self.turn_pass_service.enforcing:
+                            # Every tool call would be refused; say so once instead.
+                            logger.error("No pass for the turn on thread %s: %s", thread_id, exc)
+                            raise PassUnavailable(PASS_UNAVAILABLE_MESSAGE) from exc
+                        logger.warning("No pass for the turn on thread %s (gate is log-only): %s", thread_id, exc)
+                if reservation.fence is not None:
+                    reservation.fence.check(thread_id)
                 raw_stream = agent_client.execute_stream(
                     thread_id=thread_id,
                     values=stream_values,
                     config=config_dict,
                     actor_id=actor_id,
+                    # Only when there is one: a client written before passes
+                    # existed is called exactly as before.
+                    **invoke_kwargs,
                 )
-                approval_watch = await self._approval_watch_for(agent_client, thread_id)
+                approval_watch = await self._approval_watch_for(agent_client, thread_id, owner_sub, reservation.run_id)
                 if approval_watch is not None:
                     raw_stream = _with_approvals(raw_stream, approval_watch)
                 # Flips false once the runtime puts the first real (non-heartbeat)
@@ -1676,6 +1861,8 @@ class StreamingService:
                 # Use thread_messages for DDB storage (preserves all conversation history)
                 current_messages = thread_messages.copy()
                 
+                checkpoint = _TurnCheckpoint(CHECKPOINT_INTERVAL_SECONDS)
+
                 # AgentCoreClient already normalizes runtime output to Strands format.
                 #
                 # Wrapped so a silent tool run still puts bytes on the wire: the
@@ -1685,6 +1872,28 @@ class StreamingService:
                 async for event in _with_heartbeats(
                     raw_stream, HEARTBEAT_INTERVAL_SECONDS
                 ):
+                    if reservation.fence is not None:
+                        reservation.fence.check(thread_id)
+                    # Before the event is looked at, so a heartbeat counts too:
+                    # the long silences are the tool runs worth saving.
+                    if checkpoint.due(current_message_content, current_message_reasoning, current_tool_uses):
+                        try:
+                            await _off_loop(self._persist_turn,
+                                thread_id,
+                                current_messages,
+                                message_id=current_message_id,
+                                content=current_message_content,
+                                reasoning=current_message_reasoning,
+                                tool_uses=current_tool_uses,
+                                charts=current_charts,
+                                verifications=current_verifications,
+                                in_flight=True,
+                            )
+                        except RunLeaseUnavailable:
+                            raise
+                        except Exception:
+                            # The turn still saves itself when it ends.
+                            logger.warning("Could not checkpoint the turn on thread %s", thread_id, exc_info=True)
                     if event is _HEARTBEAT:
                         yield HEARTBEAT_FRAME
                         continue
@@ -1707,6 +1916,7 @@ class StreamingService:
                     # on the completed path. Remember it here: the turn is a
                     # failure whatever the stream's shape afterwards.
                     if isinstance(event_for_parsing, dict) and "error" in event_for_parsing:
+                        outcome["failed"] = True
                         turn_usage["failed"] = 1
                         turn_usage["pending"] = 1
                     if "metadata" in event_for_parsing:
@@ -1825,7 +2035,15 @@ class StreamingService:
                     # The browser cannot name the MCP server that serves an app, and
                     # the runtime does not know its registry record. Fill it in here,
                     # before the event goes out, or the relay rejects the lookup.
+                    start = event_for_parsing.get("contentBlockStart") if isinstance(event_for_parsing, dict) else None
+                    tool_use = ((start.get("start") or {}).get("toolUse") or {}) if start else {}
+                    source = tool_use.pop("mcpSource", None)
                     if "mcpApp" in event.get("event", {}):
+                        app = event["event"]["mcpApp"]
+                        if app.get("toolCallId") in signalled_tool_calls:
+                            continue
+                        if not app.get("messageId"):
+                            app["messageId"] = current_message_id
                         event = await asyncio.to_thread(self._resolve_app_record, event)
                         signalled_tool_calls.add(
                             event["event"]["mcpApp"].get("toolCallId")
@@ -1839,22 +2057,13 @@ class StreamingService:
                     # Pass through Strands Agent format directly
                     yield f"data: {json.dumps(event, default=str)}\n\n"
 
-                    # A harness runs its tools inside AWS, so the server only ever sees
-                    # Converse events — no tool definitions and no `_meta`. The runtime's
-                    # own `_mcp_app_event` never runs for it, which left apps unrendered
-                    # for every harness-composed agent. The tool name is the only clue
-                    # left in the stream, so derive the signal from it here.
-                    #
-                    # Emitted on `contentBlockStart`, right after the tool-use event
-                    # itself went out, so the app is mounted before its arguments
-                    # finish streaming (spec: hosts may preload the view and stream
-                    # `tool-input-partial`). Harness-only: a runtime agent sends its
-                    # own `mcpApp`, and two sources would mount the same app twice.
+                    # Only the server needs the transport endpoint. Stream the verified
+                    # registry binding to the browser immediately after the tool-use block.
                     app_signal = await self._app_signal_for(
                         event,
                         current_message_id,
                         signalled_tool_calls,
-                        isinstance(agent_client, HarnessClient),
+                        source if isinstance(agent_client, HarnessClient) else None,
                     )
                     if app_signal:
                         signalled_tool_calls.add(
@@ -1979,7 +2188,7 @@ class StreamingService:
                                     current_tool_uses[last_tool_use_id]["input"] += tool_input
                                     logger.debug(f"Updated tool use input for {last_tool_use_id} (no current ID set, using last tool)")
                                 else:
-                                    logger.warning(f"Received tool use delta but no tool uses tracked: {tool_input[:50]}")
+                                    logger.warning("Received tool use delta without a tracked tool call")
                         
                         # Handle reasoning content
                         if isinstance(reasoning_content, dict):
@@ -2011,35 +2220,41 @@ class StreamingService:
                                 knowledge_sources[result_tool_use_id] = source_text(
                                     result_info.get("result")
                                 )
-                        if result_tool_use_id in current_tool_uses:
-                            current_tool_uses[result_tool_use_id]["result"] = (
-                                result_info.get("result")
+                        failed = result_info.get("status") == "error"
+                        tracked = current_tool_uses.get(result_tool_use_id)
+                        if tracked is not None:
+                            tracked["result"] = result_info.get("result")
+                            if failed:
+                                tracked["status"] = "error"
+                        elif result_tool_use_id in saved_tool_messages:
+                            tracked = await _off_loop(
+                                self._amend_tool_result, thread_id, current_messages,
+                                saved_tool_messages[result_tool_use_id], result_tool_use_id,
+                                result_info.get("result"), failed,
                             )
-                            # A tool that failed reported an error as its result,
-                            # and storing that beside a success mark would leave a
-                            # reopened thread claiming the call worked. Only a
-                            # failure is recorded: "success" is the default the
-                            # writer already applies, and a runtime that reports
-                            # nothing must keep landing on it.
-                            if result_info.get("status") == "error":
-                                current_tool_uses[result_tool_use_id]["status"] = "error"
-                                if (
-                                    self.usage_service
-                                    and result_tool_use_id not in denials_recorded
-                                    and is_policy_denial(result_info.get("result"))
-                                ):
-                                    denials_recorded.add(result_tool_use_id)
-                                    try:
-                                        await _off_loop(self.usage_service.record_policy_denial,
-                                            agent_record_id=agent_record_id,
-                                            owner_sub=owner_sub,
-                                            team=turn_team,
-                                            tool_name=str(current_tool_uses[result_tool_use_id].get("name") or ""),
-                                            thread_id=thread_id,
-                                            turn_id=turn_id,
-                                        )
-                                    except Exception:
-                                        logger.warning("Policy denial not recorded", exc_info=True)
+                        if tracked is not None and self.usage_service and result_tool_use_id not in denials_recorded:
+                            # Two layers can refuse a gateway call. The identity
+                            # gate (the person in the chat may not make it) tags
+                            # its refusal, so it is recognised whatever status the
+                            # agent gave the result; a Cedar denial (the agent's
+                            # role may not) is matched by wording, and only on a
+                            # result that failed.
+                            gate_reason = identity_denial(result_info.get("result"))
+                            if gate_reason or (failed and is_policy_denial(result_info.get("result"))):
+                                denials_recorded.add(result_tool_use_id)
+                                kind = {"kind": "identity", "reason": gate_reason} if gate_reason else {}
+                                try:
+                                    await _off_loop(self.usage_service.record_policy_denial,
+                                        agent_record_id=agent_record_id,
+                                        owner_sub=owner_sub,
+                                        team=turn_team,
+                                        tool_name=str(tracked.get("name") or ""),
+                                        thread_id=thread_id,
+                                        turn_id=turn_id,
+                                        **kind,
+                                    )
+                                except Exception:
+                                    logger.warning("Policy denial not recorded", exc_info=True)
 
                     elif "chart" in event_dict or "verification" in event_dict:
                         # Both normally arrive *after* messageStop: the runtime ends
@@ -2117,6 +2332,7 @@ class StreamingService:
                             charts=current_charts,
                             verifications=current_verifications,
                         ):
+                            saved_tool_messages.update(dict.fromkeys(current_tool_uses, message_id))
                             # Reset tracking state
                             current_message_id = None
                             current_message_content = ""
@@ -2162,12 +2378,12 @@ class StreamingService:
                         new_messages = event.get("messages", [])
                         current_messages = new_messages
                         # Save complete message list to DDB
-                        thread = await _off_loop(self.thread_service.get_thread, thread_id)
-                        if thread:
-                            thread.values["messages"] = current_messages
-                            thread.updated_at = datetime.utcnow().isoformat()
-                            await _off_loop(self.thread_service.repository.update, thread_id, thread)
-                        
+                        # Legacy runtimes emit the complete replacement list, including
+                        # id-less messages. Preserve that API while merging other fields.
+                        def replace_messages(thread):
+                            thread.values["messages"] = new_messages
+                        await _off_loop(mutate_thread, self.thread_service, thread_id, replace_messages)
+
                         # Throttle DynamoDB updates - only update every UPDATE_INTERVAL seconds
                         current_time = asyncio.get_event_loop().time()
                         if current_time - last_update_time >= UPDATE_INTERVAL:
@@ -2314,10 +2530,17 @@ class StreamingService:
                         collected = []
                     for record in collected:
                         yield f"data: {json.dumps({'event': {'artifact': _artifact_event(record)}}, default=str)}\n\n"
+                # After the build is collected: that is what the person waits for.
+                if builds_app:
+                    await _off_loop(builder.save, thread_id, sweep_harness_arn,
+                                    latest_question(stream_values.get("messages")))
 
                 await _off_loop(self.thread_service.update_thread_status, thread_id, ThreadStatusEnum.IDLE)
+                outcome["finished"] = True
                 if approval_watch is not None:
                     await _off_loop(approval_watch.stop)
+                if pass_watch is not None:
+                    await _off_loop(pass_watch.stop)
 
                 event = StreamEvent(
                     event="end",
@@ -2344,6 +2567,9 @@ class StreamingService:
                 # from the stored record, so dropping it is what made every tool call
                 # and every token already on screen disappear, leaving the question
                 # alone. Synchronous by necessity: a closing generator cannot await.
+                if reservation.fence is not None and reservation.fence.revoked.is_set():
+                    # The session-level approval marker may already belong to the successor.
+                    raise
                 if approval_watch is not None:
                     # A hook may be waiting on a card nobody will answer now.
                     # Refuse it, and store that on the call the card was for.
@@ -2424,6 +2650,9 @@ class StreamingService:
                 self._set_status_quietly(thread_id, ThreadStatusEnum.INTERRUPTED)
                 # Never swallow either: the caller and the interpreter are both
                 # entitled to see the shutdown they asked for.
+                raise
+
+            except RunLeaseUnavailable:
                 raise
 
             except Exception as e:
@@ -2511,11 +2740,27 @@ class StreamingService:
                 )
                 yield f"data: {json.dumps(error_event.model_dump(), default=str)}\n\n"
 
+            finally:
+                # However the turn ended (finished, failed, stopped, the person
+                # blocked): its pass goes with it. Idempotent. A closing
+                # generator cannot await, so the write is handed to a thread.
+                if pass_watch is not None:
+                    pass_watch.stop_soon()
+
         # The generator is drained by the broker's task, not by this response.
         # Whatever happens to the connection below, the task runs the turn to
         # its end and the generator's own handlers save it. The response is one
         # subscriber: replay (empty for the starter) and live tail.
         run = self.run_broker.launch(reservation, event_generator(), baseline_message_ids)
+
+        def start_next(_task: asyncio.Task) -> None:
+            if caller is not None and outcome["finished"] and not outcome["failed"]:
+                following = asyncio.ensure_future(self.start_queued_turn(thread_id, caller, after=run))
+                # Held until done: the loop keeps only a weak reference.
+                _background.add(following)
+                following.add_done_callback(_background.discard)
+
+        run.task.add_done_callback(start_next)
         return StreamingResponse(
             run.subscribe(heartbeat_interval=HEARTBEAT_INTERVAL_SECONDS),
             media_type="text/event-stream",

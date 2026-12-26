@@ -175,12 +175,16 @@ def display_input(tool_input: Any) -> Tuple[str, bool]:
     """The input as the card shows it, and whether part of it is missing.
 
     A hook context over 64 KiB arrives with its large fields replaced by
-    `{"truncated": true, "preview": ...}`.
+    `{"truncated": true, "preview": ...}`. The model writes tool inputs, so it
+    can write those two keys itself, beside the ones that matter. Only that exact
+    pair is read as the marker; with anything else in it the whole input is
+    shown, and still counted as incomplete.
     """
-    if isinstance(tool_input, dict) and tool_input.get("truncated") is True and "preview" in tool_input:
+    marked = isinstance(tool_input, dict) and tool_input.get("truncated") is True and "preview" in tool_input
+    if marked and set(tool_input) == {"truncated", "preview"}:
         text, cut = str(tool_input.get("preview") or ""), True
     else:
-        text, cut = json.dumps(tool_input, ensure_ascii=False, default=str), False
+        text, cut = json.dumps(tool_input, ensure_ascii=False, default=str), marked
     if len(text) > INPUT_DISPLAY_LIMIT:
         text, cut = text[:INPUT_DISPLAY_LIMIT], True
     return text, cut

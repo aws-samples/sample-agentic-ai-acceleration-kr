@@ -58,6 +58,13 @@ export interface Thread<T extends Record<string, any> = Record<string, any>> {
   agent_name?: string;
   /** Model pinned onto a basic-chat thread; absent on older basic threads. */
   basic_chat_model_id?: string | null;
+  /** Requests sent while a turn was running, waiting for their own. */
+  queued_turns?: QueuedTurn[];
+}
+
+export interface QueuedTurn {
+  message: Message;
+  config?: Record<string, any>;
 }
 
 export interface Interrupt {

@@ -46,7 +46,7 @@ class Threads:
         self.created = []
 
     def get_thread(self, thread_id):
-        return None
+        return SimpleNamespace(owner_sub="sub-1", values={})
 
     def get_or_create_thread(self, thread_id, **kwargs):
         self.created.append(thread_id)
@@ -58,7 +58,7 @@ class Budget:
         self.user_over, self.team_over = user_over, team_over
         self.calls = []
 
-    def check_user(self, sub):
+    def check_user(self, sub, legacy_sub=""):
         self.calls.append(("user", sub))
         if self.user_over:
             raise BudgetExceeded("user", 5.0, 5_120_000, "Asia/Seoul")
@@ -212,3 +212,14 @@ def test_the_turns_team_is_worked_out_once_per_turn():
     assert budget.calls == [("user", "sub-1"), ("team", "finance")]
     assert usage.calls and usage.calls[0]["team"] == "finance"     # charged to the team that was checked
     assert CountingTeams.calls == 1
+
+
+def test_a_missing_thread_is_refused_before_budget_and_run_setup():
+    from services.thread_service import ThreadNotFound
+
+    budget = Budget()
+    svc, threads = service(budget)
+    threads.get_thread = lambda _id: None
+    with pytest.raises(ThreadNotFound):
+        start(svc, member("finance"))
+    assert budget.calls == [] and svc.run_broker.get("t-1") is None

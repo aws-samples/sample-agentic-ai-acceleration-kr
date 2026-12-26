@@ -88,8 +88,8 @@ def build(hooks=None, configured=True):
                              tool_approval=approvals)
     control = Control(log, hooks)
     service._control = control
-    service._resolve_mcp_tools = lambda ids: []
-    service._resolve_skills = lambda record_ids, paths: []
+    service._resolve_mcp_tools = lambda ids, read_record=None: []
+    service._resolve_skills = lambda record_ids, paths, read_record=None: []
     return service, control, repo, log
 
 

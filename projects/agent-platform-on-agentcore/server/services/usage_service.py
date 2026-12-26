@@ -600,8 +600,14 @@ class UsageService:
         turn_id: str = "",
         date: Optional[str] = None,
         at: Optional[str] = None,
+        kind: str = "policy",
+        reason: str = "",
     ) -> None:
         """One gateway policy denial seen in the stream (services/policy_denial.py).
+
+        `kind` says which layer refused: "policy" (the Cedar policy engine, by
+        the agent's role) or "identity" (the identity gate, by the person in the
+        chat), the latter with the gate's `reason` code. Both count as denials.
 
         Same shape as a guardrail intervention: an event that names the
         conversation, then counters per agent and per team. `team` None is
@@ -615,6 +621,7 @@ class UsageService:
         event = {
             "at": at, "day": day, "agent_record_id": agent_record_id, "owner_sub": owner_sub or "",
             "team": team or "", "tool_name": tool, "thread_id": thread_id or "", "turn_id": turn_id or "",
+            "kind": kind or "policy", "reason": reason or "",
         }
         try:
             self.repository.put_if_absent(f"POLICY_EVENTS#{shard}", f"E#{at}#{uuid.uuid4().hex[:8]}", event)
@@ -678,7 +685,9 @@ class UsageService:
                 continue
             events.extend(i for i in items if start_date <= str(i.get("day") or "") <= end_date)
         events.sort(key=lambda e: str(e.get("at", "")), reverse=True)
-        return events[:limit]
+        # Rows written before the identity gate existed carry neither field.
+        return [{**e, "kind": e.get("kind") or "policy", "reason": e.get("reason") or ""}
+                for e in events[:limit]]
 
     def record_guardrail_scan(
         self, agent_record_id: str, owner_sub: str, date: Optional[str] = None

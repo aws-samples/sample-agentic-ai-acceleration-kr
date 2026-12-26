@@ -190,6 +190,18 @@ locals {
   ] : []
 }
 
+# The gateway invokes its REQUEST interceptor (the identity gate) with this role.
+locals {
+  interceptor_iam_statements = var.attach_interceptor ? [
+    {
+      Sid      = "RequestInterceptor"
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = [var.interceptor_lambda_arn]
+    },
+  ] : []
+}
+
 # An AgentCore *runtime* running an MCP server can be attached as an mcpServer
 # target. Its endpoint requires SigV4, which the gateway signs with this role; a
 # harness `remote_mcp` tool cannot, because `remoteMcp` only accepts static
@@ -221,7 +233,7 @@ resource "aws_iam_role_policy" "gateway" {
         Action   = ["lambda:InvokeFunction"]
         Resource = [aws_lambda_function.tools.arn]
       },
-    ], local.runtime_invoke_iam_statements, local.websearch_iam_statements, local.registry_iam_statements, local.policy_engine_iam_statements)
+    ], local.runtime_invoke_iam_statements, local.websearch_iam_statements, local.registry_iam_statements, local.policy_engine_iam_statements, local.interceptor_iam_statements)
   })
 }
 
@@ -238,6 +250,19 @@ resource "awscc_bedrockagentcore_gateway" "this" {
     mode = var.policy_mode
   }
 
+  # The identity gate: every tools/call is checked against the pass the server
+  # wrote for the person in the chat, before the policy engine and the target
+  # see it. The headers must be passed on — the session id and the pass key
+  # arrive in them. The provider requires at least one entry when set.
+  # detach_identity_gate below clears the previous value when switching off.
+  interceptor_configurations = var.attach_interceptor ? [
+    {
+      interceptor         = { lambda = { arn = var.interceptor_lambda_arn } }
+      interception_points = ["REQUEST"]
+      input_configuration = { pass_request_headers = true }
+    }
+  ] : null
+
   # runtime과 harness 모두 실행 역할 SigV4로 호출한다. bearer 토큰 경로는 제거됐다
   # (agent-runtime/auth/sigv4.py). authorizer 는 생성 후 변경 불가라 이 변경은 게이트웨이를
   # 재생성한다.
@@ -251,9 +276,25 @@ resource "awscc_bedrockagentcore_gateway" "this" {
   depends_on = [aws_iam_role_policy.gateway, time_sleep.gateway_role_policy]
 }
 
-# Only when an engine is attached; re-sleeps whenever the role policy changes.
+# AWSCC retains the stored value of this optional, computed attribute when
+# omitted. Remove only this stack's gate before target operations resume.
+resource "terraform_data" "detach_identity_gate" {
+  count            = var.attach_interceptor ? 0 : 1
+  triggers_replace = awscc_bedrockagentcore_gateway.this.gateway_identifier
+  provisioner "local-exec" {
+    command = "${var.python_bin} ${path.module}/scripts/detach_identity_gate.py"
+    environment = {
+      AWS_REGION = var.region
+      GATEWAY_ID = awscc_bedrockagentcore_gateway.this.gateway_identifier
+      GATE_NAME  = "${var.project}-identity-gate"
+    }
+  }
+}
+
+# Only when an engine or an interceptor is attached (the gateway uses the role
+# for both the moment it is updated); re-sleeps whenever the role policy changes.
 resource "time_sleep" "gateway_role_policy" {
-  count           = var.attach_policy_engine ? 1 : 0
+  count           = var.attach_policy_engine || var.attach_interceptor ? 1 : 0
   create_duration = "30s"
   depends_on      = [aws_iam_role_policy.gateway]
   triggers = {
@@ -288,6 +329,7 @@ locals {
   drop_demo_tools = var.demo_tools ? [] : [
     "--drop-tool", "approve_expense",
     "--drop-tool", "lookup_salary",
+    "--drop-tool", "create_ticket",
   ]
   target_upsert_command = join(" ", concat([
     var.python_bin, local.script, "upsert",
@@ -326,7 +368,7 @@ resource "null_resource" "target" {
     command = self.triggers.delete_command
   }
 
-  depends_on = [aws_iam_role_policy.gateway, aws_lambda_permission.gateway]
+  depends_on = [aws_iam_role_policy.gateway, aws_lambda_permission.gateway, terraform_data.detach_identity_gate]
 }
 
 # Flipping demo_tools used to need `apply -replace` of the target; without it the

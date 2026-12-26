@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+:root {
+  font-family: system-ui, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  word-break: keep-all;
+}

@@ -12,7 +12,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -21,24 +21,29 @@ from core import clock
 from core.auth import AuthUser, require_admin
 from core.config import MCP_GATEWAY_ARN, TEAM_CONDITIONED_ACTIONS, TEAM_SHARED_ACTIONS
 from core.dependencies import (
-    app_hosting_service, audit_service, budget_service, org_directory_service, team_provisioner, team_service,
-    usage_service,
+    app_hosting_service, audit_service, budget_service, gateway_tool_catalog, org_directory_service,
+    team_provisioner, team_service, tool_attribute_service, usage_service,
 )
+from mcp_core.app_session import list_tools
+from routes import tool_grants
+from services.mcp_apps_service import gateway_mcp_url
 from models.team import TeamConfig, TeamConfigUpdate, TeamCreate, is_tool_pattern, validate_team_name
 from services.budget_service import MODES as BUDGET_MODES, validate_limit
 from services.org_directory_service import InviteFailed, NotCognitoUser, UserGone
+from services.governance_lock import GovernanceBusy
 from services.org_drift import compute_drift
 from services.registry_service import ReadThroughCache, RegistryNotConfigured
 from services.team_access import team_of
 from services.team_provisioner import ProvisionError
 from services.team_service import PROVISION_STALE_SECONDS, TeamStorageUnavailable, is_stale
+from services.tool_attribute_service import ToolAttributesUnavailable
 
 logger = logging.getLogger(__name__)
 
 COST_WINDOW_DAYS = 30
 
 _teams_override = _provisioner_override = _directory_override = _audit_override = None
-_usage_override = _registry_override = _known_tools_override = _budget_override = None
+_usage_override = _registry_override = _known_tools_override = _budget_override = _tool_attributes_override = None
 
 
 def _teams():
@@ -63,6 +68,10 @@ def _usage():
 
 def _budget():
     return _budget_override or budget_service
+
+
+def _tool_attributes():
+    return _tool_attributes_override or tool_attribute_service
 
 
 _registry_singleton = None
@@ -118,16 +127,28 @@ def _actor(user: AuthUser) -> str:
 
 # ── gateway tools (the allow-list the UI picks from) ───────────────────────
 def known_gateway_tools() -> List[str]:
-    """`<target>___<tool>` for every Lambda target's inline schema on the
-    platform gateway, plus the shared connector actions. Read with
-    GetGatewayTarget rather than tools/list so it needs no gateway auth."""
+    """Always fetched fresh: the admin screens must show what the gateway has now."""
     if _known_tools_override is not None:
         return _known_tools_override()
+    return gateway_tool_catalog.names(fresh=True)
+
+
+def cached_gateway_tools() -> List[str]:
+    """The shared catalog's last read (up to its TTL old), for decorative flags."""
+    if _known_tools_override is not None:
+        return _known_tools_override()
+    return gateway_tool_catalog.names()
+
+
+def fetch_gateway_tools() -> List[str]:
+    """Inline schemas include tools hidden from the server role by Cedar. For
+    targets without inline schemas, query the gateway's paginated catalog."""
     names: List[str] = []
     if MCP_GATEWAY_ARN:
         control = _harness_control()
         gateway_id = MCP_GATEWAY_ARN.rsplit("/", 1)[-1]
         token: Optional[str] = None
+        needs_catalog = False
         while True:
             params: Dict[str, Any] = {"gatewayIdentifier": gateway_id, "maxResults": 100}
             if token:
@@ -136,12 +157,20 @@ def known_gateway_tools() -> List[str]:
             for item in resp.get("items", []):
                 target = control.get_gateway_target(gatewayIdentifier=gateway_id, targetId=item["targetId"])
                 schema = (((target.get("targetConfiguration") or {}).get("mcp") or {}).get("lambda") or {}).get("toolSchema") or {}
+                if "inlinePayload" not in schema:
+                    needs_catalog = True
                 for tool in schema.get("inlinePayload") or []:
                     if tool.get("name"):
                         names.append(f"{item['name']}___{tool['name']}")
             token = resp.get("nextToken")
             if not token:
                 break
+        if needs_catalog:
+            url = gateway_mcp_url(MCP_GATEWAY_ARN)
+            if not url:
+                raise ValueError("MCP_GATEWAY_ARN does not identify a gateway")
+            names.extend(tool.name for tool in list_tools(url, timeout=10))
+            names = list(dict.fromkeys(names))
     for action in TEAM_SHARED_ACTIONS:
         if action not in names:
             names.append(action)
@@ -163,6 +192,28 @@ def _check_tools(tools: List[str]) -> None:
     if conditioned:
         raise HTTPException(status_code=400, detail=(
             f"{', '.join(conditioned)} 은 인자 조건이 붙은 정책으로만 허용되는 툴이라 팀 정책에 넣을 수 없습니다."))
+
+
+MIN_TOOL_REASON = 10
+
+
+def _check_tool_reasons(allowed_tools: List[str], reasons: Dict[str, str], already: List[str]) -> None:
+    """A write tool joining the list needs a reason of at least MIN_TOOL_REASON
+    characters; any reason sent for a tool that stays on the list must be that long.
+    A write tool already on the list without one is not refused here."""
+    write = _tool_attributes().write_tools()
+    for tool in allowed_tools:
+        text = (reasons.get(tool) or "").strip()
+        new_write = tool in write and tool not in already
+        if (new_write or tool in reasons) and len(text) < MIN_TOOL_REASON:
+            raise HTTPException(status_code=400, detail=f"쓰기 툴 {tool} 에는 사유({MIN_TOOL_REASON}자 이상)가 필요합니다")
+
+
+def _audit_tool_reasons(user: AuthUser, team: str, before: Dict[str, Any], after: Dict[str, Any]) -> None:
+    for tool, reason in after.items():
+        if tool not in before or before[tool].reason != reason.reason:
+            _audit().record(user, "team.tool_reason", team, before={tool: before[tool].reason} if tool in before else None,
+                            after={tool: reason.reason})
 
 
 def _check_limit(usd: Optional[float]) -> None:
@@ -288,6 +339,7 @@ def create_team(body: TeamCreate, user: AuthUser = Depends(require_admin)) -> Te
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     _check_tools(body.allowed_tools)
+    _check_tool_reasons(body.allowed_tools, body.tool_reasons, [])
     _check_limit(body.daily_cost_limit_usd)
     try:
         team = _teams().create(body, by=_actor(user))
@@ -296,6 +348,7 @@ def create_team(body: TeamCreate, user: AuthUser = Depends(require_admin)) -> Te
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     _audit().record(user, "team.create", team.name, after=body.model_dump())
+    _audit_tool_reasons(user, team.name, {}, team.tool_reasons)
     _run_in_background(lambda: _provision_now(team.name, user))
     return _teams().get(team.name) or team
 
@@ -343,11 +396,16 @@ def update_team(name: str, body: TeamConfigUpdate, user: AuthUser = Depends(requ
         raise HTTPException(status_code=409, detail="프로비저닝 중인 팀은 끝난 뒤 수정할 수 있습니다.")
     if body.allowed_tools is not None:
         _check_tools(body.allowed_tools)
+    if body.allowed_tools is not None or body.tool_reasons:
+        _check_tool_reasons(before.allowed_tools if body.allowed_tools is None else body.allowed_tools,
+                            body.tool_reasons or {}, before.allowed_tools)
     _check_limit(body.daily_cost_limit_usd)
     try:
         merged = svc.put(name, body, by=_actor(user))
     except TeamStorageUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc))
+    # Before the policy is re-applied: a failed apply still leaves the reasons stored.
+    _audit_tool_reasons(user, name, before.tool_reasons, merged.tool_reasons)
     # An "error" team is re-applied too: skipping it answered 200 and wrote an
     # audit entry while the Cedar policy still granted what the edit removed.
     if merged.managed_by == "platform" and merged.status in ("ready", "error") and _provisioner().enabled:
@@ -698,7 +756,14 @@ def _person_or_404(sub: str):
 
 @router.get("/users/{sub}")
 def get_user(sub: str, user: AuthUser = Depends(require_admin)) -> dict:
-    return _user_detail(_person_or_404(sub))
+    detail = _user_detail(_person_or_404(sub))
+    try:
+        detail["tool_grants"] = [g.model_dump() for g in tool_grants.service().list_for(sub)]
+    except Exception:
+        # Display only: the rest of the sheet is still worth showing.
+        logger.warning("Tool grants of %s unavailable", sub, exc_info=True)
+        detail["tool_grants"] = []
+    return detail
 
 
 def _apps_people_changed(why: str) -> None:
@@ -706,12 +771,18 @@ def _apps_people_changed(why: str) -> None:
     handed out are re-decided instead of lasting until they run out."""
     try:
         app_hosting_service.people_changed(why)
-    except Exception:
-        logger.warning("Could not revoke hosted-app passes after %s", why, exc_info=True)
+    except Exception as exc:
+        logger.error("Could neither revoke nor queue hosted-app revocation after %s", why, exc_info=True)
+        raise HTTPException(status_code=503, detail="조직 변경은 저장되었지만 앱 입장권 회수에 실패했습니다.") from exc
 
 
-def _admins_left_without(sub: str) -> int:
-    return sum(1 for p in _directory().list_users() if p.role == "admin" and p.sub != sub and p.enabled)
+def _current_account(sub):
+    try:
+        return _directory().current_account(_person_or_404(sub))
+    except NotCognitoUser as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UserGone as exc:
+        raise HTTPException(status_code=404, detail="사용자가 없습니다.") from exc
 
 
 def _check_cost_limit(limit: CostLimitUpdate) -> None:
@@ -749,11 +820,20 @@ def _restore_cost_limit(person, before: dict) -> None:
 
 @router.patch("/users/{sub}")
 def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_admin)) -> dict:
+    if body.role is not None or body.enabled is not None:
+        try:
+            with _directory().account_write():
+                return _update_user(sub, body, user, _current_account(sub))
+        except GovernanceBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _update_user(sub, body, user, _person_or_404(sub))
+
+
+def _update_user(sub, body, user, person):
     if body.role is not None:
         _check_role(body.role)
     if body.teams is not None:
         _check_teams(body.teams)
-    person = _person_or_404(sub)
     is_self = sub == user.sub
     if is_self and body.enabled is False:
         raise HTTPException(status_code=400, detail="자기 자신을 비활성화할 수 없습니다.")
@@ -761,8 +841,9 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
     # would lose this page mid-session with no confirmation.
     if is_self and body.role == "user" and person.role == "admin":
         raise HTTPException(status_code=400, detail="자기 자신의 관리자 역할은 내릴 수 없습니다.")
-    if body.role == "user" and person.role == "admin" and _admins_left_without(sub) == 0:
-        raise HTTPException(status_code=400, detail="마지막 관리자의 역할은 내릴 수 없습니다.")
+    if (person.enabled and person.role == "admin" and (body.role == "user" or body.enabled is False)
+            and not _directory().another_active_admin(sub)):
+        raise HTTPException(status_code=400, detail="마지막 관리자의 역할 또는 상태는 변경할 수 없습니다.")
     if body.cost_limit is not None:
         _check_cost_limit(body.cost_limit)
     # Two stores and no transaction between them. The limit is ours and can be
@@ -783,12 +864,20 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
             narrowed = narrowed or body.role != "admin"
             undo.append(("user.update_role", lambda: _directory().set_role(person, person.role),
                          {"role": body.role}, {"role": person.role}))
-        if body.teams is not None and sorted(body.teams) != sorted(person.teams):
-            _directory().set_teams(person, body.teams)
-            _audit().record(user, "user.update_teams", person.email or sub, before={"teams": person.teams}, after={"teams": body.teams})
-            narrowed = narrowed or bool(set(person.teams) - set(body.teams))
-            undo.append(("user.update_teams", lambda: _directory().set_teams(person, person.teams),
-                         {"teams": body.teams}, {"teams": person.teams}))
+        if body.teams is not None:
+            old_teams = None
+
+            def record_teams(before, after):
+                nonlocal narrowed, old_teams
+                narrowed = narrowed or bool(set(before) - set(after))
+                old_teams = before
+                _audit().record(user, "user.update_teams", person.email or sub,
+                                before={"teams": before}, after={"teams": after})
+
+            _directory().set_teams(person, body.teams, on_change=record_teams)
+            if old_teams is not None:
+                undo.append(("user.update_teams", lambda: _directory().set_teams(person, old_teams, on_change=record_teams),
+                             {"teams": body.teams}, {"teams": old_teams}))
         if body.enabled is not None and body.enabled != person.enabled:
             _directory().set_enabled(person, body.enabled)
             _audit().record(user, "user.enable" if body.enabled else "user.disable", person.email or sub)
@@ -799,7 +888,8 @@ def update_user(sub: str, body: UserUpdate, user: AuthUser = Depends(require_adm
         for action, put_back, changed, original in reversed(undo):
             try:
                 put_back()
-                _audit().record(user, action, person.email or sub, before=changed, after=original)
+                if action != "user.update_teams":  # record_teams audited the applied rollback
+                    _audit().record(user, action, person.email or sub, before=changed, after=original)
             except Exception:
                 logger.error("Could not undo %s for %s (now %s, was %s)", action, sub, changed, original, exc_info=True)
         if isinstance(exc, NotCognitoUser):
@@ -831,11 +921,22 @@ def reset_user_password(sub: str, user: AuthUser = Depends(require_admin)) -> No
 
 @router.delete("/users/{sub}", status_code=204)
 def delete_user(sub: str, user: AuthUser = Depends(require_admin)) -> None:
-    person = _person_or_404(sub)
+    try:
+        with _directory().account_write():
+            _delete_user(sub, user, _current_account(sub))
+    except GovernanceBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _delete_user(sub, user, person) -> None:
     if sub == user.sub:
         raise HTTPException(status_code=400, detail="자기 자신은 지울 수 없습니다.")
-    if person.role == "admin" and _admins_left_without(sub) == 0:
+    if person.enabled and person.role == "admin" and not _directory().another_active_admin(sub):
         raise HTTPException(status_code=400, detail="마지막 관리자는 지울 수 없습니다.")
+    # Before the account goes: a failure here must surface, and while the person
+    # still exists the admin can retry. A leftover grant would come back to life
+    # if the same sub ever reappeared. Removing grants never widens rights.
+    tool_grants.run(lambda: tool_grants.service().delete_for(sub))
     try:
         _directory().delete(person)
     except NotCognitoUser as exc:
@@ -896,6 +997,22 @@ def _probe(team: TeamConfig) -> Dict[str, Any]:
         return {}
 
 
+def _forbid_probe() -> Optional[Dict[str, List[str]]]:
+    """`{"live", "wanted"}` for the platform forbid policy, or None when it
+    cannot be compared (no policy engine, or a read failed: logged, not raised)."""
+    prov = _provisioner()
+    if not prov.policies_enabled:
+        return None
+    try:
+        live = prov.platform_forbid_actions()
+        # Fresh: another task's 60 s cache would show a false band right after a save.
+        attrs = _tool_attributes().all(fresh=True)
+    except Exception:
+        logger.warning("Platform forbid drift check skipped", exc_info=True)
+        return None
+    return {"live": live or [], "wanted": sorted(t for t, a in attrs.items() if a.team_only)}
+
+
 @router.get("/drift")
 def drift(user: AuthUser = Depends(require_admin)) -> dict:
     teams = _teams().list()
@@ -912,7 +1029,7 @@ def drift(user: AuthUser = Depends(require_admin)) -> dict:
     probes = {t.name: _probe(t) for t in teams if t.managed_by == "platform" and t.status == "ready"}
     now = datetime.now(timezone.utc)
     items = compute_drift(groups, teams, probes, now=now,
-                          stale_after_seconds=PROVISION_STALE_SECONDS)
+                          stale_after_seconds=PROVISION_STALE_SECONDS, forbid=_forbid_probe())
     return {"items": items, "checked_at": now.isoformat()}
 
 
@@ -925,12 +1042,150 @@ def audit(from_: str = Query("", alias="from"), to: str = Query(""), actor: str 
     return {"entries": _audit().list(start, end, actor=actor, target=target), "from": start, "to": end}
 
 
-@router.get("/tools")
-def tools(user: AuthUser = Depends(require_admin)) -> dict:
+def _tools_view() -> dict:
+    """List visible tools and separately identify marks outside the visible catalog."""
     try:
         names = known_gateway_tools()
     except Exception as exc:
         logger.warning("Gateway tool listing failed", exc_info=True)
         raise HTTPException(status_code=502, detail=f"게이트웨이 툴 목록을 읽지 못했습니다: {exc}")
+    try:
+        attrs = _tool_attributes().all(fresh=True)
+    except ToolAttributesUnavailable as exc:
+        raise HTTPException(status_code=502, detail=f"툴 속성을 읽지 못했습니다: {exc}")
+    live = set(names)
+    using: Dict[str, List[str]] = {}
+    for team in sorted(_teams().list(), key=lambda t: t.name):
+        for tool in team.allowed_tools:
+            if tool in live or tool in attrs:
+                using.setdefault(tool, []).append(team.name)
     return {"tools": names, "shared": [a for a in TEAM_SHARED_ACTIONS if a in names],
-            "conditioned": [a for a in TEAM_CONDITIONED_ACTIONS if a in names]}
+            "conditioned": [a for a in TEAM_CONDITIONED_ACTIONS if a in names],
+            "write": sorted(t for t, a in attrs.items() if a.write and t in live),
+            "team_only": sorted(t for t, a in attrs.items() if a.team_only and t in live),
+            "stale": sorted(t for t in attrs if t not in live),
+            "teams_using": using}
+
+
+@router.get("/tools")
+def tools(user: AuthUser = Depends(require_admin)) -> dict:
+    return _tools_view()
+
+
+class ToolAttributesBody(BaseModel):
+    write: bool
+    team_only: bool
+
+
+def _apply_tool_changes(changes, user):
+    try:
+        return _tool_attributes().apply(_provisioner(), changes, _actor(user))
+    except GovernanceBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ToolAttributesUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ProvisionError as exc:
+        logger.warning("Platform forbid sync pending", exc_info=True)
+        raise HTTPException(status_code=502, detail=f"정책 동기화 대기 중: {exc.message}") from exc
+
+
+@router.post("/tools/reconcile", status_code=204)
+def reconcile_tools(user: AuthUser = Depends(require_admin)) -> None:
+    _apply_tool_changes({}, user)
+
+
+@router.put("/tools/{tool}")
+def put_tool(tool: str, body: ToolAttributesBody, user: AuthUser = Depends(require_admin)) -> dict:
+    """Save the tool attributes and reconcile the platform forbid policy."""
+    view = _tools_view()
+    live = set(view["tools"])
+    marking = body.write or body.team_only
+    if marking and tool not in live:
+        raise HTTPException(status_code=400, detail="게이트웨이에 없는 툴입니다")
+    if marking and tool in TEAM_SHARED_ACTIONS:
+        raise HTTPException(status_code=400, detail="모든 팀이 함께 쓰는 툴에는 속성을 지정할 수 없습니다")
+    if body.team_only and not _provisioner().policies_enabled:
+        # Team-only means the Cedar forbid exists; without an engine nothing would enforce it.
+        raise HTTPException(status_code=400, detail="정책 엔진이 없어 팀 전용을 적용할 수 없습니다.")
+    before = _apply_tool_changes({tool: (body.write, body.team_only)}, user).get(tool)
+    _audit().record(user, "tool.attributes", tool,
+                    before={"write": bool(before and before.write), "team_only": bool(before and before.team_only)},
+                    after={"write": body.write, "team_only": body.team_only})
+    return _tools_view()
+
+
+# ── personal tool grants ───────────────────────────────────────────────────
+class GrantRevision(BaseModel):
+    request_id: str
+    version: int
+
+
+class ApproveBody(GrantRevision):
+    days: int
+    note: str = ""
+
+
+class NoteBody(GrantRevision):
+    note: str = ""
+
+
+class DirectGrantBody(BaseModel):
+    reason: str
+    days: int
+
+
+@router.get("/grants")
+def list_grants(status: str = Query(""), user: AuthUser = Depends(require_admin)) -> dict:
+    """Everyone's grants with the person joined in. `pending` counts every
+    request awaiting a decision, whatever `status` filters the list to."""
+    rows = tool_grants.run(lambda: tool_grants.service().list_all())
+    live: Optional[Set[str]]
+    try:
+        live = set(cached_gateway_tools())
+    except Exception:
+        # `stale` only decorates a row: without the listing no row is called stale.
+        logger.warning("Gateway tool listing failed; grants listed without the stale flag", exc_info=True)
+        live = None
+    try:
+        people = {p.sub: p for p in _directory().list_users()}
+    except Exception:
+        logger.warning("People unavailable for the grant list", exc_info=True)
+        people = {}
+    out = []
+    for g in rows:
+        if status and g.status != status:
+            continue
+        person = people.get(g.sub)
+        out.append({**g.model_dump(), "name": person.name if person else "",
+                    "email": person.email if person else "", "stale": live is not None and g.tool not in live})
+    return {"grants": out, "pending": sum(1 for g in rows if g.status == "requested")}
+
+
+@router.post("/grants/{sub}/{tool}/approve")
+def approve_grant(sub: str, tool: str, body: ApproveBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().approve(user, sub, tool, body.days, body.note, expected=(body.request_id, body.version)))
+    tool_grants.audit_grant(user, "tool_grant.approve", grant, days=body.days, note=body.note,
+                            expires_at=grant.expires_at)
+    return grant.model_dump()
+
+
+@router.post("/grants/{sub}/{tool}/reject")
+def reject_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().reject(user, sub, tool, body.note, expected=(body.request_id, body.version)))
+    tool_grants.audit_grant(user, "tool_grant.reject", grant, note=body.note)
+    return grant.model_dump()
+
+
+@router.post("/grants/{sub}/{tool}/revoke")
+def revoke_grant(sub: str, tool: str, body: NoteBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().revoke(user, sub, tool, body.note, expected=(body.request_id, body.version)))
+    tool_grants.audit_grant(user, "tool_grant.revoke", grant, note=body.note)
+    return grant.model_dump()
+
+
+@router.put("/grants/{sub}/{tool}")
+def put_grant(sub: str, tool: str, body: DirectGrantBody, user: AuthUser = Depends(require_admin)) -> dict:
+    grant = tool_grants.run(lambda: tool_grants.service().grant(user, sub, tool, body.reason, body.days))
+    tool_grants.audit_grant(user, "tool_grant.grant", grant, reason=grant.reason, days=body.days,
+                            expires_at=grant.expires_at)
+    return grant.model_dump()

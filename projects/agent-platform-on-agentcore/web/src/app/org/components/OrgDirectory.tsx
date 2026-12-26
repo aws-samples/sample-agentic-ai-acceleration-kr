@@ -8,16 +8,18 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/providers/AuthProvider";
 import {
-  fetchDrift, fetchOrgTeams, fetchOrgUsers, orgErrorMessage,
+  fetchDrift, fetchGrants, fetchOrgTeams, fetchOrgUsers, orgErrorMessage,
   type DriftItem, type OrgTeamsResponse, type OrgUser,
 } from "@/lib/org";
 import { isStaleInFlight, teamStatusLabel, viewFromParams, viewQuery } from "../orgTable.mjs";
 import { budgetLabel, budgetTone } from "../teamBudget.mjs";
 import { DriftBand } from "./DriftBand";
+import { GrantRequests } from "./GrantRequests";
 import { TeamCreateDialog } from "./TeamCreateDialog";
 import { TeamDetail } from "./TeamDetail";
 import { DefaultCostLimit } from "./DefaultCostLimit";
 import { TeamTable } from "./TeamTable";
+import { ToolAttributes } from "./ToolAttributes";
 import { ToneWord } from "./ToneBadge";
 import { UserList } from "./UserList";
 import { UserSheet } from "./UserSheet";
@@ -48,6 +50,8 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState("");
   const [memberReload, setMemberReload] = useState(0);
+  // Requests waiting for a decision; null until read (a failed read shows no badge, not 0).
+  const [pending, setPending] = useState<number | null>(null);
 
   const loadTeams = useCallback(async () => {
     try {
@@ -66,7 +70,10 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
       setError(orgErrorMessage(e));
     }
   }, []);
-  useEffect(() => { void loadTeams(); void loadUsers(); }, [loadTeams, loadUsers]);
+  const loadPending = useCallback(() => {
+    fetchGrants("requested").then((r) => setPending(r.pending)).catch(() => setPending(null));
+  }, []);
+  useEffect(() => { void loadTeams(); void loadUsers(); loadPending(); }, [loadTeams, loadUsers, loadPending]);
 
   // A provisioning or deleting team changes on its own; poll while one is still
   // running. A row stuck past five minutes will not change by itself (the drift
@@ -158,6 +165,9 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
             <Plus className="mr-1 size-3" />새 팀
           </Button>
           <div className="my-1.5 border-t" />
+          {railItem("tools", view.kind === "tools", () => go({ kind: "tools" }), "도구")}
+          {railItem("grants", view.kind === "grants", () => go({ kind: "grants" }), "권한 요청",
+            pending ? <span className="min-w-4 rounded-full bg-warning/15 px-1 text-center font-semibold tabular-nums text-warning">{pending}</span> : undefined)}
           {railItem("limits", view.kind === "limits", () => go({ kind: "limits" }), "기본 비용 한도")}
           {railItem("audit", view.kind === "audit", () => go({ kind: "audit" }), "감사 로그")}
         </nav>
@@ -175,9 +185,21 @@ export function OrgDirectory({ initial }: { initial: OrgView }) {
           {(view.kind === "users" || view.kind === "noteam") && (
             <div className="flex flex-col gap-3">
               <h3 className="text-base font-semibold">{view.kind === "users" ? "모든 사용자" : "팀 없음"}</h3>
-              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 인사이트에서 미귀속으로 집계됩니다.</p>}
+              {view.kind === "noteam" && <p className="text-xxs text-muted-foreground">어느 팀에도 속하지 않은 사람입니다. 이들의 턴은 에이전트 현황에서 미귀속으로 집계됩니다.</p>}
               {!users ? <p className="text-xs text-muted-foreground">불러오는 중…</p> : <UserList key={view.kind} users={users} teams={teamNames} scope={view.kind === "users" ? "all" : "none"}
                 showProvider={showProvider} onOpen={setPerson} onRefresh={() => void loadUsers(true)} />}
+            </div>
+          )}
+          {view.kind === "tools" && (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-base font-semibold">도구</h3>
+              <ToolAttributes teams={teams.teams} onChanged={() => void loadTeams()} />
+            </div>
+          )}
+          {view.kind === "grants" && (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-base font-semibold">권한 요청</h3>
+              <GrantRequests onChanged={() => { loadPending(); void loadUsers(); }} />
             </div>
           )}
           {view.kind === "limits" && (

@@ -100,3 +100,28 @@ def test_the_override_survives_botocore_validation():
         client._serializer.serialize_to_request(params, op)
     except ParamValidationError as exc:
         pytest.fail(f"InvokeHarness rejects the params we build: {exc}")
+
+
+def test_app_uses_the_same_tools_as_the_qualified_invocation(monkeypatch):
+    client = HarnessClient(harness_arn=HARNESS_ARN, region_name="us-east-1")
+    client.bind_app_sources = True
+    tools = [{"type": "remote_mcp", "name": "draw", "config": {"remoteMcp": {"url": "https://draw.example/mcp"}}}]
+    monkeypatch.setattr(client, "_tools_override", lambda *args: None)
+    def live(arn, qualifier):
+        assert (arn, qualifier) == (HARNESS_ARN, "Canary")
+        return {"tools": tools}
+    monkeypatch.setattr(client, "_live_harness", live)
+
+    def invoke(**params):
+        assert params["tools"] == tools and params["qualifier"] == "Canary"
+        client.agentcore_client._serializer.serialize_to_request(
+            params, client.agentcore_client.meta.service_model.operation_model("InvokeHarness"))
+        return {"stream": [{"contentBlockStart": {"start": {"toolUse": {
+            "name": "draw_view", "toolUseId": "c", "serverName": "draw", "type": "mcp_tool_use"}}}}]}
+    monkeypatch.setattr(client.agentcore_client, "invoke_harness", invoke)
+
+    async def drain():
+        return [event async for event in client.execute_stream("t-1", VALUES, {"qualifier": "Canary"})]
+    events = asyncio.run(drain())
+    start = next(e["event"]["contentBlockStart"] for e in events if "contentBlockStart" in e["event"])
+    assert start["start"]["toolUse"]["mcpSource"]["endpoint"] == "https://draw.example/mcp"

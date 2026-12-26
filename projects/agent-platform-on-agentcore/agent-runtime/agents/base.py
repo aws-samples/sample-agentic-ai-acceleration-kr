@@ -7,12 +7,13 @@ yielding Strands-shaped ``{"event": {...}}`` dicts. ``main.py`` consumes runners
 uniformly, so every sample shares one streaming path.
 """
 import copy
+import json
 import re
 import logging
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Union
 
 from strands import Agent
-from strands.models import BedrockModel
+from strands.models import BedrockModel, CacheConfig
 
 logger = logging.getLogger(__name__)
 
@@ -71,17 +72,62 @@ class AgentRunner(Protocol):
 class SingleAgentRunner:
     """Wraps a Strands ``Agent`` and forwards its native events unchanged."""
 
-    def __init__(self, agent: Agent):
+    def __init__(self, agent: Agent, mcp_client=None, mcp_endpoint=None):
         self.agent = agent
+        self._mcp_client = mcp_client
+        self._mcp_endpoint = mcp_endpoint
+
+    def source_for_tool(self, tool) -> Optional[str]:
+        if self._mcp_client is not None and getattr(tool, "mcp_client", None) is self._mcp_client:
+            return self._mcp_endpoint
+        return None
+
+    def close(self) -> None:
+        client, self._mcp_client = self._mcp_client, None
+        if client is not None:
+            client.__exit__(None, None, None)
 
     def get_agent(self) -> Agent:
         """Return the underlying Strands Agent for tool introspection."""
         return self.agent
 
     async def stream(self, prompt: Union[str, List[Dict[str, Any]]]) -> AsyncIterator[Dict[str, Any]]:
+        pending = set()
         async for event in self.agent.stream_async(prompt):
-            if "event" in event:
+            native = event.get("event")
+            if isinstance(native, dict):
+                start = native.get("contentBlockStart", {}).get("start", {}).get("toolUse", {})
+                if start.get("toolUseId"):
+                    pending.add(start["toolUseId"])
+                if "toolResult" in native:
+                    pending.discard(native["toolResult"].get("toolUseId"))
                 yield event
+                continue
+            # Strands emits completed tools as user message blocks, after the
+            # model's tool_use messageStop. Only relay results of this invocation.
+            message = event.get("message")
+            if not isinstance(message, dict) or message.get("role") != "user":
+                continue
+            for block in message.get("content") or []:
+                result = block.get("toolResult") if isinstance(block, dict) else None
+                if not isinstance(result, dict) or result.get("toolUseId") not in pending:
+                    continue
+                tool_id = result["toolUseId"]
+                pending.remove(tool_id)
+                content = []
+                for item in result.get("content") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    if isinstance(item.get("text"), str):
+                        content.append({"text": item["text"]})
+                    elif "json" in item:
+                        try:
+                            json.dumps(item["json"], allow_nan=False)
+                        except (TypeError, ValueError):
+                            continue
+                        content.append({"json": item["json"]})
+                yield {"event": {"toolResult": {"toolUseId": tool_id, "status": result["status"],
+                                               "result": content}}}
 
 
 def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[str]) -> BedrockModel:
@@ -126,13 +172,12 @@ def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[s
         # before redaction, which is acceptable for this platform's guardrail use.
         kwargs["guardrail_stream_processing_mode"] = "async"
 
-    # Prompt caching for the static prefix. The system prompt and the tool schemas
-    # repeat verbatim on every turn, so a cachePoint after each lets Bedrock read
-    # them back at ~1/10 the input rate instead of re-billing them — which is the
-    # whole point of the cache-read tier the insights page counts
-    # (`cacheReadInputTokens`), and why it was reading 0 until now: nothing put a
-    # cachePoint in the request. Strands inserts those markers from these two
-    # fields (`strands.models.bedrock`).
+    # Prompt caching for the system prompt, the tool schemas and the conversation.
+    # A tool loop calls the model once per step and re-sends everything before it,
+    # so a cachePoint at the end of each section lets Bedrock read that back at
+    # ~1/10 the input rate instead of re-billing it. `CacheConfig` places all three
+    # and moves the conversation's point forward as it grows; the insights page
+    # counts the result as `cacheReadInputTokens`.
     #
     # Gated to Anthropic models on purpose. A cachePoint on a model that does not
     # support prompt caching is a Converse *validation error*, not a no-op — so we
@@ -142,8 +187,7 @@ def build_bedrock_model(config, model_id: Optional[str], region_name: Optional[s
     # and the call still succeeds, so there is nothing to size-check here — a small
     # agent simply gets no caching, a large one does.
     if getattr(config, "prompt_cache", False) and "anthropic" in final_model_id.lower():
-        kwargs["cache_prompt"] = "default"
-        kwargs["cache_tools"] = "default"
+        kwargs["cache_config"] = CacheConfig(strategy="auto")
 
     # Anthropic extended thinking, off unless a budget is set (REASONING_BUDGET).
     # Strands has no dedicated thinking field, so it rides additional_request_fields

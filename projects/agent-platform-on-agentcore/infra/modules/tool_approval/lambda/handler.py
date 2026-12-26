@@ -79,10 +79,13 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
     # can invoke this function with any sessionId, and without the binding
     # could put a question on another person's conversation or ride their grant.
     granted = table.get(session, f"GRANT#{tool_name}")
-    grant = bound_to(granted, harness_arn) and int(granted.get("expires_at") or 0) > now
     marker = table.get(session, "LISTENING")
     listening = bound_to(marker, harness_arn) and int(marker.get("expires_at") or 0) > now
 
+    # The server vouched for the current conversation owner on this marker.
+    # Old grants without an owner prompt again on their next use.
+    grant = (listening and bound_to(granted, harness_arn) and bool(marker.get("owner_sub"))
+             and marker["owner_sub"] == granted.get("owner_sub") and int(granted.get("expires_at") or 0) > now)
     step = first_step(config, grant, listening, tool_name, tool_type)
     if step.startswith("allow"):
         return dict(_ALLOW)
@@ -105,6 +108,7 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
         "input_truncated": truncated,
         "input_digest": digest,
         "harness_arn": harness_arn,
+        **({"run_id": marker["run_id"]} if marker.get("run_id") else {}),
         "created_at": now,
         "deadline": deadline_at,
         "expires_at": deadline_at + CALL_TTL_SECONDS,
@@ -113,7 +117,8 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
         # A retried hook for the same call keeps the question already asked.
         # Anything else under this id is a different call: refuse it.
         existing = table.get(session, call)
-        if not bound_to(existing, harness_arn) or not same_question(existing, tool_name, digest, truncated, now):
+        if (not bound_to(existing, harness_arn) or existing.get("run_id") != marker.get("run_id")
+                or not same_question(existing, tool_name, digest, truncated, now)):
             return _deny("deny_repeat")
         deadline_at = min(deadline_at, int(existing["deadline"]))
 
@@ -125,6 +130,14 @@ def _decide(event, table, clock, sleep, remaining_ms) -> Dict[str, str]:
                 # Answered in the same instant: the stored answer stands.
                 row = table.get(session, call)
                 outcome = settle((row or {}).get("status"), clock(), deadline_at) or "deny_expired"
+        if outcome is None and marker.get("run_id"):
+            # A Stop may finish scanning before this hook inserts its question.
+            # Release that late waiter when its own turn has stopped listening.
+            current = table.get(session, "LISTENING") or {}
+            if current.get("run_id") != marker["run_id"] or int(current.get("expires_at", 0)) <= clock():
+                if table.set_status_if(session, call, "PENDING", "DENIED"):
+                    return _deny("deny_user")
+                continue
         if outcome == "allow":
             return dict(_ALLOW)
         if outcome:

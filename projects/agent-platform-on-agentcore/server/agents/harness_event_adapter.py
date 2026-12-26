@@ -18,13 +18,16 @@ already parses but differ in two ways that must be reconciled:
 """
 import json
 import time
+
+from models.harness import ENDPOINT_SAFE_BUILTINS, TOOL_CODE_INTERPRETER
 from typing import Any, Dict, List, Optional, Tuple
 
 
 class HarnessEventAdapter:
     """Stateful per-invocation translator. Not safe to share across streams."""
 
-    def __init__(self, message_id: Optional[str] = None):
+    def __init__(self, message_id: Optional[str] = None, *, app_tools=None):
+        self._app_tools = app_tools or []
         self._base_id = message_id or f"msg-{int(time.time() * 1000)}"
         self._turn = 0
         self._message_id: Optional[str] = None
@@ -155,7 +158,7 @@ class HarnessEventAdapter:
                         "contentBlockStart": {
                             "contentBlockIndex": index,
                             "start": {
-                                "toolUse": {"toolUseId": tool_use_id, "name": name}
+                                "toolUse": {"toolUseId": tool_use_id, "name": name, **self._mcp_source(tool_use)}
                             },
                         }
                     }
@@ -164,6 +167,59 @@ class HarnessEventAdapter:
             return events
 
         return []
+
+    def _mcp_source(self, tool_use):
+        """Match the MCP server named by the event to this invocation's tools."""
+        server = tool_use.get("serverName")
+        if not server and tool_use.get("type") == "tool_use":
+            return self._qualified_remote_source(tool_use.get("name") or "")
+        if not server and tool_use.get("type") != "mcp_tool_use":
+            return {}
+        if server:
+            tools = [t for t in self._app_tools if t.get("name") == server]
+        else:
+            tools = [t for t in self._app_tools if t.get("type") in ("remote_mcp", "agentcore_gateway")]
+        if len(tools) != 1 or tools[0].get("type") not in ("remote_mcp", "agentcore_gateway"):
+            return {}
+        tool = tools[0]
+        config = tool.get("config") or {}
+        return {
+            "mcpSource": {
+                "server": tool.get("name"),
+                "endpoint": (config.get("remoteMcp") or {}).get("url"),
+                "gatewayArn": (config.get("agentCoreGateway") or {}).get("gatewayArn"),
+            }
+        }
+
+    def _qualified_remote_source(self, name: str) -> Dict[str, Any]:
+        # InvokeHarness can report only <attachment>_<tool> for direct MCP.
+        # The caller must still verify every pinned endpoint's actual catalog.
+        if name in ENDPOINT_SAFE_BUILTINS or "___" in name:
+            return {}
+        endpoints = {}
+        for tool in self._app_tools:
+            alias = tool.get("name")
+            # A default managed Code Interpreter exposes a single named tool.
+            # Reserve both its managed name and its configured namespace; only
+            # the platform-composed descriptor has this known surface.
+            if (tool.get("type") == TOOL_CODE_INTERPRETER and alias == TOOL_CODE_INTERPRETER
+                    and not (set(tool) - {"type", "name", "config"})
+                    and (tool.get("config") or {}) in ({}, {"agentCoreCodeInterpreter": {}})):
+                if any(name == label or name.startswith(label + "_")
+                       for label in ("code_interpreter", TOOL_CODE_INTERPRETER)):
+                    return {}
+                continue
+            config = (tool.get("config") or {}).get("remoteMcp") or {}
+            if (tool.get("type") != "remote_mcp" or not alias or alias == "builtin"
+                    or alias in endpoints or set(config) != {"url"} or not config["url"]):
+                return {}
+            endpoints[alias] = config["url"]
+        candidates = [alias for alias in endpoints if name.startswith(alias + "_")]
+        if len(candidates) != 1 or len(set(endpoints.values())) != len(endpoints):
+            return {}
+        alias = candidates[0]
+        return {"mcpSource": {"server": alias, "endpoint": endpoints[alias],
+                              "peerEndpoints": [url for peer, url in endpoints.items() if peer != alias]}}
 
     def _on_content_block_delta(self, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
         index = payload.get("contentBlockIndex", 0)

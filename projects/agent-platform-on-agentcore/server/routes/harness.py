@@ -14,9 +14,11 @@ from models.harness import (
     UpdateHarnessRequest,
 )
 from models.llm_endpoint import CreateLlmEndpointRequest, LlmEndpoint
+from routes.edit_ledger import begin_edit, fail_edit
 from services.harness_service import HarnessNotConfigured, HarnessService
 from services.llm_endpoint_service import LlmEndpointNotFound
-from services.registry_service import RegistryNotConfigured
+from services import review_access
+from services.registry_service import RegistryNotConfigured, registry_enabled
 from services.audit_service import audit
 
 logger = logging.getLogger(__name__)
@@ -73,9 +75,9 @@ def _fail(exc: Exception) -> None:
 
 
 @router.get("/catalog")
-def get_catalog(_: AuthUser = Depends(current_user)):
+def get_catalog(user: AuthUser = Depends(current_user)):
     try:
-        return _harness().catalog()
+        return _harness().catalog(caller=user)
     except Exception as exc:
         _fail(exc)
 
@@ -132,21 +134,35 @@ def delete_llm_endpoint(name: str, user: AuthUser = Depends(require_admin)):
     return {"deleted": name}
 
 
+def _shown(harnesses: list, user: AuthUser) -> list:
+    """Without its prompt and tools, a harness no approved record points at."""
+    if user is None or user.is_admin or not registry_enabled():
+        return harnesses
+    readable = review_access.readable_deployments(_harness().registry, user)
+    return [h if {h.harness_arn, h.runtime_arn} & readable else review_access.harness_card(h) for h in harnesses]
+
+
 @router.get("")
-def list_harnesses(_: AuthUser = Depends(current_user)):
+def list_harnesses(user: AuthUser = Depends(current_user)):
+    """The harnesses the caller's teams (or nobody's) own; all of them for an admin."""
     try:
-        harnesses = _harness().list_harnesses()
+        harnesses = _shown(_harness().visible_harnesses(_harness().list_harnesses(), user), user)
         return {"harnesses": harnesses, "count": len(harnesses)}
     except Exception as exc:
         _fail(exc)
 
 
 @router.get("/{harness_id}", response_model=HarnessSummary)
-def get_harness(harness_id: str, _: AuthUser = Depends(current_user)):
+def get_harness(harness_id: str, user: AuthUser = Depends(current_user)):
     try:
-        return _harness().get_harness(harness_id)
+        summary = _harness().get_harness(harness_id)
     except Exception as exc:
         _fail(exc)
+    if not _harness().visible_to(summary, user):
+        # 404, not 403: the list does not show another team's harness either,
+        # and a 403 would confirm an id the caller only guessed.
+        raise HTTPException(status_code=404, detail=f"Harness not found: {harness_id}")
+    return _shown([summary], user)[0]
 
 
 @router.post("", response_model=ComposeHarnessResponse)
@@ -185,9 +201,15 @@ def update_harness(
     DEFAULT endpoint once the new version is READY (about two minutes,
     measured). The response is the UPDATING summary; the client polls GET.
     """
+    # The second-approver rule for the record that points here reads this entry.
+    op = begin_edit(user, "agent.update", harness_id)
     try:
         updated = _harness().update_harness(harness_id, req)
     except Exception as exc:
+        # Only a refused request surely changed nothing. AWS may have taken the
+        # update and a later step failed, so any other failure still counts.
+        refused = isinstance(exc, (ValueError, HarnessNotConfigured))
+        fail_edit(user, "agent.update", harness_id, op if refused else None, exc)
         _fail(exc)
     # What changed behind an ARN people already chat with, and who changed it.
     audit(user, "agent.update", harness_id, after=_composition(req))

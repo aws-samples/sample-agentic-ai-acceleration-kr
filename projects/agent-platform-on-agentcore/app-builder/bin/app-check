@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// Build the app and look at it the way the person will: `app-check`.
+//
+// The page is opened inside the same sandboxed frame, under the same content
+// policy, as the platform's preview (web/src/app/components/artifactFrame.mjs).
+// A page that only works outside it (localStorage, a script from elsewhere)
+// fails here instead of in front of the person. Exit code 0 = nothing found.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+const APP = join(process.env.APP_WORKSPACE ?? "/mnt/workspace", "app");
+const OUT = join(APP, ".check");
+const POLICY =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+  "font-src data:; img-src data: blob:; media-src data: blob:; worker-src 'none'; form-action 'none'; base-uri 'none'";
+const SIZES = [["desktop", 1280, 800], ["mobile", 390, 844]];
+
+const build = spawnSync("npm", ["run", "build"], { cwd: APP, encoding: "utf8" });
+if (build.status !== 0) {
+  console.log("BUILD FAILED\n" + (build.stdout + build.stderr).slice(-6000));
+  process.exit(1);
+}
+const page = join(APP, "dist", "index.html");
+if (!existsSync(page)) {
+  console.log("BUILD FAILED\ndist/index.html was not written; restore vite.config.ts from the starter.");
+  process.exit(1);
+}
+const html = readFileSync(page, "utf8");
+const framed = html.replace(/^(\s*<!doctype[^>]*>)?/i, (d) => `${d}<meta http-equiv="Content-Security-Policy" content="${POLICY}">`);
+
+const { chromium } = createRequire("/")("playwright");
+const problems = new Set();
+mkdirSync(OUT, { recursive: true });
+let browser;
+try {
+  // No GPU and a small /dev/shm: this is a microVM, not a desktop.
+  browser = await chromium.launch({ args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"] });
+  for (const [name, width, height] of SIZES) {
+    const view = await browser.newPage({ viewport: { width, height } });
+    view.on("console", (m) => m.type() === "error" && problems.add(`console: ${m.text().slice(0, 400)}`));
+    view.on("pageerror", (e) => problems.add(`error: ${String(e).slice(0, 400)}`));
+    await view.setContent('<body style="margin:0"><iframe sandbox="allow-scripts" style="border:0;width:100vw;height:100vh"></iframe>');
+    await view.evaluate((doc) => { document.querySelector("iframe").srcdoc = doc; }, framed);
+    await view.waitForTimeout(1500);
+    const frame = view.frames()[1];
+    const seen = await frame.evaluate(() => {
+      const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const label = (el) => `<${el.tagName.toLowerCase()}> "${(el.textContent ?? "").trim().slice(0, 40)}"`;
+      const past = wide > 1
+        ? [...document.body.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > document.documentElement.clientWidth + 1)
+        : [];
+      return { empty: !document.body.innerText.trim() && !document.querySelector("svg,canvas,img"), wide, past: past.slice(0, 3).map(label) };
+    });
+    if (seen.empty) problems.add(`${name}: the page is blank`);
+    if (seen.wide > 1) problems.add(`${name} (${width}px): content runs ${seen.wide}px past the right edge: ${seen.past.join(", ")}`);
+    await view.screenshot({ path: join(OUT, `${name}.png`) });
+    await view.close();
+  }
+} catch (error) {
+  // The browser's trouble, not the app's: said so, or the agent would go on
+  // changing an app that has nothing wrong with it.
+  console.log(`Built dist/index.html (${Math.round(html.length / 1024)} KB).`);
+  console.log(`NOT LOOKED AT: the check browser failed (${String(error).split("\n")[0].slice(0, 200)}). The build itself is fine; tell the person the screen was not checked.`);
+  process.exit(0);
+} finally {
+  await browser?.close().catch(() => {});
+}
+console.log(`Built dist/index.html (${Math.round(html.length / 1024)} KB). Screenshots: .check/desktop.png, .check/mobile.png`);
+if (problems.size) {
+  console.log("PROBLEMS\n- " + [...problems].join("\n- "));
+  process.exit(1);
+}
+console.log("OK: no errors, nothing past the edge at 1280px or 390px.");

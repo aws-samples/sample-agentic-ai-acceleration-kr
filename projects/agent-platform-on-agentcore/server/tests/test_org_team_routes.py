@@ -554,3 +554,104 @@ def test_a_daily_cost_limit_must_be_positive(bad):
         org.update_team("hr", TeamConfigUpdate(daily_cost_limit_usd=bad), user=ADMIN)
     assert caught.value.status_code == 400
     assert org._teams_override.get("hr").daily_cost_limit_usd is None
+
+
+# ── reasons for a team's write tools ───────────────────────────────────────
+class _Attrs:
+    def __init__(self, write):
+        self._write = set(write)
+
+    def write_tools(self):
+        return set(self._write)
+
+
+WRITE, READ = TOOLS[0], TOOLS[1]
+GOOD = "분기 정산 티켓 생성"
+
+
+def _wire_writes():
+    table = wire()
+    org._tool_attributes_override = _Attrs({WRITE})
+    return table
+
+
+def _reset_attrs():
+    org._tool_attributes_override = None
+
+
+def _http(call):
+    with pytest.raises(HTTPException) as caught:
+        call()
+    return caught.value
+
+
+def test_adding_a_write_tool_without_a_reason_is_refused():
+    table = _wire_writes()
+    try:
+        err = _http(lambda: org.update_team("finance", TeamConfigUpdate(allowed_tools=[READ, WRITE]), user=ADMIN))
+        assert err.status_code == 400 and WRITE in err.detail and "10자" in err.detail
+        err = _http(lambda: org.create_team(TeamCreate(name="hr", allowed_tools=[WRITE]), user=ADMIN))
+        assert err.status_code == 400
+        assert WRITE not in table.rows["finance"].get("allowed_tools", []) and "hr" not in table.rows
+    finally:
+        _reset_attrs()
+
+
+def test_adding_a_write_tool_with_a_reason_stores_who_and_when():
+    table = _wire_writes()
+    try:
+        out = org.update_team("finance", TeamConfigUpdate(allowed_tools=[READ, WRITE], tool_reasons={WRITE: f"  {GOOD}  "}), user=ADMIN)
+        stored = out.tool_reasons[WRITE]
+        assert stored.reason == GOOD and stored.by == "alice@example.com" and stored.at.endswith(("+00:00", "Z"))
+        assert table.rows["finance"]["tool_reasons"][WRITE]["reason"] == GOOD
+        made = org.create_team(TeamCreate(name="hr", allowed_tools=[WRITE], tool_reasons={WRITE: GOOD}), user=ADMIN)
+        assert made.tool_reasons[WRITE].reason == GOOD
+    finally:
+        _reset_attrs()
+
+
+def test_existing_unreasoned_write_tool_does_not_block_other_edits():
+    table = _wire_writes()
+    try:
+        table.rows["finance"]["allowed_tools"] = [WRITE]
+        out = org.update_team("finance", TeamConfigUpdate(allowed_tools=[WRITE, READ], label="재무"), user=ADMIN)
+        assert out.allowed_tools == [WRITE, READ] and out.tool_reasons == {}
+    finally:
+        _reset_attrs()
+
+
+def test_removing_a_tool_drops_its_reason_and_unlisted_keys_are_ignored():
+    table = _wire_writes()
+    try:
+        org.update_team("finance", TeamConfigUpdate(allowed_tools=[WRITE], tool_reasons={WRITE: GOOD}), user=ADMIN)
+        out = org.update_team("finance", TeamConfigUpdate(allowed_tools=[READ], tool_reasons={"other___tool": GOOD}), user=ADMIN)
+        assert out.tool_reasons == {} and table.rows["finance"]["tool_reasons"] == {}
+        err = _http(lambda: org.update_team("finance", TeamConfigUpdate(allowed_tools=[READ, WRITE]), user=ADMIN))
+        assert err.status_code == 400
+    finally:
+        _reset_attrs()
+
+
+def test_short_reason_is_refused():
+    _wire_writes()
+    try:
+        err = _http(lambda: org.update_team("finance", TeamConfigUpdate(allowed_tools=[WRITE], tool_reasons={WRITE: "짧음"}), user=ADMIN))
+        assert err.status_code == 400
+        err = _http(lambda: org.update_team("finance", TeamConfigUpdate(allowed_tools=[WRITE], tool_reasons={WRITE: "           x   "}), user=ADMIN))
+        assert err.status_code == 400
+    finally:
+        _reset_attrs()
+
+
+def test_reason_change_is_audited():
+    table = _wire_writes()
+    try:
+        org.update_team("finance", TeamConfigUpdate(allowed_tools=[WRITE], tool_reasons={WRITE: GOOD}), user=ADMIN)
+        org.update_team("finance", TeamConfigUpdate(label="재무팀"), user=ADMIN)
+        org.update_team("finance", TeamConfigUpdate(tool_reasons={WRITE: GOOD}), user=ADMIN)  # same text: no new entry
+        org.update_team("finance", TeamConfigUpdate(tool_reasons={WRITE: "월말 마감 데이터 입력"}), user=ADMIN)
+        entries = [e for e in table.audit if e["action"] == "team.tool_reason"]
+        assert [e["after"] for e in entries] == [{WRITE: GOOD}, {WRITE: "월말 마감 데이터 입력"}]
+        assert entries[1]["before"] == {WRITE: GOOD} and entries[0]["target"] == "finance"
+    finally:
+        _reset_attrs()

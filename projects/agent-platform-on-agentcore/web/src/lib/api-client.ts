@@ -3,6 +3,7 @@
  * Replaces LangGraph SDK Client
  */
 
+import type { QueuedTurn } from "./api-types";
 import { authedFetch } from "@/lib/http";
 
 /**
@@ -92,7 +93,7 @@ export class ApiClient {
   }
 
   async createThread(threadData?: Record<string, any>) {
-    return this.request(`/threads`, {
+    return this.request<{ thread_id: string }>(`/threads`, {
       method: "POST",
       body: JSON.stringify(threadData || {}),
     });
@@ -198,6 +199,22 @@ export class ApiClient {
     });
   }
 
+  /** Send a request while a turn is running; the server runs it afterwards. */
+  async queueTurn(threadId: string, message: { id: string; content: unknown }, config: Record<string, any>) {
+    return this.request<{ queued_turns: QueuedTurn[]; started: boolean }>(
+      `/threads/${threadId}/queued-turns`,
+      { method: "POST", body: JSON.stringify({ message, config }) }
+    );
+  }
+
+  /** Take a waiting request back. */
+  async dropQueuedTurn(threadId: string, messageId: string) {
+    return this.request<{ queued_turns: QueuedTurn[] }>(
+      `/threads/${threadId}/queued-turns/${encodeURIComponent(messageId)}`,
+      { method: "DELETE" }
+    );
+  }
+
   /**
    * Live tools/list against a registered MCP record.
    *
@@ -238,9 +255,10 @@ export class ApiClient {
   }
 
   /** App user login via Cognito USER_PASSWORD_AUTH. */
-  async login(params: { username: string; password: string }) {
+  async login(params: { username: string; password: string; session?: string }) {
     return this.request<{
       success: boolean;
+      new_password_required?: { username: string; session: string };
       access_token?: string;
       id_token?: string;
       refresh_token?: string;
@@ -258,6 +276,7 @@ export class ApiClient {
       success: boolean;
       access_token?: string;
       id_token?: string;
+      refresh_token?: string;
       expires_in?: number;
       error?: string;
     }>("/api/auth/refresh", {

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ExternalLink, RefreshCw, TriangleExclamationPoint, LoaderCircle, Trash } from "lucide-react";
+import Link from "next/link";
+import { ChevronDown, ChevronRight, ExternalLink, RefreshCw, TriangleExclamationPoint, LoaderCircle, Trash } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,11 +35,14 @@ import {
   addAppVersion,
   deleteApp,
   getApp,
+  listVersionFiles,
   publishApp,
   retryApp,
+  type AppVersion,
   type AppView,
   type AppVisibility,
   type PublishBody,
+  type VersionFile,
 } from "@/lib/apps";
 import { cn } from "@/lib/utils";
 import {
@@ -51,6 +55,8 @@ import {
   latestVersion,
   orgNeedsApproval,
   reportBlocks,
+  sourceHref,
+  sourceLine,
   stepLabel,
 } from "../appsLogic.mjs";
 import { BundlePicker, type BundleSelection } from "./BundlePicker";
@@ -575,6 +581,8 @@ function VersionsSection({
                   {formatDateTime(v.uploaded_at)} · {v.uploaded_by_email} · {formatBytes(v.size)} · 파일 {v.files}개
                 </span>
               </div>
+              <VersionOrigin version={v} />
+              <VersionFiles appId={app.app_id} n={v.n} />
               {v.warnings.map((message, i) => (
                 <p key={i} className="text-warning">
                   {message}
@@ -611,5 +619,69 @@ function VersionsSection({
         </div>
       )}
     </section>
+  );
+}
+
+/** What the version was made from: the conversation artifact, or the uploaded file. */
+function VersionOrigin({ version }: { version: AppVersion }) {
+  const line = sourceLine(version);
+  if (!line) return null;
+  const href = sourceHref(version.source);
+  return (
+    <p className="text-muted-foreground">
+      출처:{" "}
+      {href ? (
+        <Link href={href} className="text-primary hover:underline">
+          {line}
+        </Link>
+      ) : (
+        <span className="break-all">{line}</span>
+      )}
+    </p>
+  );
+}
+
+/** The files in one version, fetched the first time the list is opened. */
+function VersionFiles({ appId, n }: { appId: string; n: number }) {
+  const [open, setOpen] = useState(false);
+  const [files, setFiles] = useState<VersionFile[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (!next || files) return;
+    setError(null);
+    listVersionFiles(appId, n)
+      .then(setFiles)
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  };
+
+  return (
+    <div className="grid gap-1">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        className="inline-flex w-fit items-center gap-1 text-muted-foreground hover:text-foreground"
+      >
+        {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+        파일 목록
+      </button>
+      {open && error && <p className="text-destructive">{error}</p>}
+      {open && !error && !files && (
+        <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" />
+      )}
+      {open && files && (
+        <ul className="max-h-48 overflow-y-auto rounded-md bg-muted px-2 py-1.5 font-mono">
+          {files.map((file) => (
+            <li key={file.path} className="flex justify-between gap-3">
+              <span className="break-all">{file.path}</span>
+              <span className="shrink-0 text-muted-foreground">{formatBytes(file.size)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

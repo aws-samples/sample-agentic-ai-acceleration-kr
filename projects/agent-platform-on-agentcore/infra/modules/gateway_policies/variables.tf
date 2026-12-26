@@ -25,12 +25,6 @@ variable "platform_role_names" {
   description = "IAM role names allowed to call every tool (the agent runtime role, the default harness role)."
 }
 
-variable "team_only_actions" {
-  type        = list(string)
-  description = "Lambda-target tool names (without the target prefix) the platform roles must not call: they belong to team policies only. Rendered as one forbid policy; empty = none. Each must exist on the target, or validation fails the policy."
-  default     = []
-}
-
 variable "registry_target_name" {
   type        = string
   description = "Gateway target name of the registry MCP server, whose tools the platform roles must not call. Empty = no policy (the target is not attached; naming its tools would fail validation)."

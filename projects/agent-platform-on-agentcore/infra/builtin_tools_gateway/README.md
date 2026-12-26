@@ -45,7 +45,7 @@ lives in one idempotent script.
 ```bash
 ./deploy.py up                 # create or update everything
 ./deploy.py status             # gateway, targets, and the tool list
-./deploy.py test               # call the tools over MCP
+./deploy.py test               # list tools and check that a direct call without a turn pass is refused
 ./deploy.py down               # delete everything it created
 ```
 
@@ -57,13 +57,38 @@ Useful options:
 
 ```bash
 ./deploy.py up --no-web-search                 # skip the web search connector
-./deploy.py up --cognito-user-pool-id POOL \
+./deploy.py up --identity-gate-mode off --cognito-user-pool-id POOL \
               --cognito-client-id CLIENT       # CUSTOM_JWT instead of AWS_IAM
-./deploy.py up --shared-sessions               # one sandbox for everyone (single-user only)
+./deploy.py up --shared-sessions --identity-gate-mode off  # one sandbox for everyone (single-user only)
+./deploy.py up --identity-gate-mode enforce \
+              --pass-table TABLE               # check each call against the person in the chat
 ./deploy.py test --bearer-token "$TOKEN"       # test a CUSTOM_JWT gateway
 ./deploy.py test --scope thread-2              # test a second sandbox for the same caller
 ./deploy.py down --delete-bucket               # also remove screenshots
 ```
+
+## Identity gate
+
+The platform's identity gate (`infra/modules/identity_gate`) checks every `tools/call`
+against a pass the server writes for the turn. A gateway takes one REQUEST interceptor
+and this gateway already has one, so the gate's decision code is packaged into that
+interceptor and runs first, before the session is bound.
+
+- `--identity-gate-mode off|log_only|enforce` (default `enforce`) and `--pass-table`
+  (`terraform output identity_gate_table_name`). The default table is `<project>-turn-passes`. The interceptor role gets `dynamodb:GetItem` on pass rows only.
+- The settings are written into the package (`gate_config.json`; the function has no
+  environment variables). An `up` without flags enforces passes and retains the previously configured table name.
+  Pass `--identity-gate-mode off` or `log_only` on each deployment that needs that exception.
+- Give this gateway's id to the platform as `identity_gate_platform_gateway_ids`, or a
+  runtime that uses it as `MCP_GATEWAY_URL` has every call recorded as
+  `gateway_not_allowed`.
+- AWS_IAM only. A CUSTOM_JWT gateway and `--shared-sessions` (no interceptor) are
+  refused together with a gate mode.
+- Records go to the interceptor's own log group, in the same shape as the Terraform
+  gate's (`decision`, `reason`, `sub`, `tool`).
+- A call the server makes for a person (an MCP App button) arrives under a one-off
+  `srv-` session, so on this gateway it gets a fresh sandbox rather than the
+  conversation's.
 
 ## Inbound auth
 

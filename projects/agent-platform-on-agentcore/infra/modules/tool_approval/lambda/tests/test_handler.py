@@ -80,9 +80,9 @@ def table_with(patterns=("@builtin",), listening=True, grant=None):
     if patterns is not None:
         table.seed(f"HARNESS#{ARN}", "CONFIG", patterns=list(patterns))
     if listening:
-        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN)
+        table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN, owner_sub="u1")
     if grant:
-        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12, harness_arn=ARN)
+        table.seed(f"SESSION#{SID}", f"GRANT#{grant}", expires_at=10**12, harness_arn=ARN, owner_sub="u1")
     return table
 
 
@@ -348,3 +348,39 @@ def test_the_question_row_names_its_harness():
     table.on_read = capture
     run(table)
     assert seen["harness_arn"] == ARN
+
+
+def test_a_grant_is_valid_only_for_the_owner_of_an_active_turn():
+    table = table_with(grant="shell", listening=False)
+    assert run(table)["decision"] == "deny"
+    table.seed(f"SESSION#{SID}", "LISTENING", expires_at=10**12, harness_arn=ARN, owner_sub="u2")
+    assert run(table)["decision"] == "deny"
+    assert call_row(table) is not None
+
+
+def test_retried_call_cannot_reuse_a_previous_runs_approval():
+    table = table_with()
+    marker = table.items[(f"SESSION#{SID}", "LISTENING")]
+    marker["run_id"] = "old"
+    def allow(t, key):
+        if key == (f"SESSION#{SID}", f"CALL#{CALL}") and key in t.items:
+            t.items[key]["status"] = "ALLOWED"
+    table.on_read = allow
+    assert run(table) == {"decision": "allow"}
+    assert call_row(table)["run_id"] == "old"
+    marker["run_id"] = "next"
+    assert run(table)["decision"] == "deny"
+
+
+def test_hook_insert_after_stop_cleanup_releases_its_own_late_waiter():
+    table = table_with()
+    session = f"SESSION#{SID}"
+    table.items[session, "LISTENING"]["run_id"] = "first"
+    def switch_after_ask(t, key):
+        if key == (session, f"CALL#{CALL}"):
+            t.items[session, "LISTENING"]["run_id"] = "next"
+    table.on_read = switch_after_ask
+    assert run(table)["decision"] == "deny"
+    assert call_row(table)["run_id"] == "first"
+    assert call_row(table)["status"] == "DENIED"
+    assert table.items[session, "LISTENING"]["run_id"] == "next"

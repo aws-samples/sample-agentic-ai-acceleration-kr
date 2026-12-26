@@ -15,7 +15,10 @@ from pathlib import Path
 # tab: bedrock_model_id has a default but picking the model is a human decision.
 # The transport settings sit there too: a certificate left blank is a decision
 # (allow_insecure_http), not something to find under Advanced after the fact.
-ALWAYS_REQUIRED = frozenset({"bedrock_model_id", "certificate_arn", "public_host", "allow_insecure_http"})
+# Bucket naming is a first-install decision: changing it later replaces buckets.
+ALWAYS_REQUIRED = frozenset({
+    "bedrock_model_id", "certificate_arn", "public_host", "allow_insecure_http", "bucket_suffix",
+})
 
 
 @dataclass(frozen=True)
@@ -29,7 +32,7 @@ class TfVariable:
 
     @property
     def required(self) -> bool:
-        """Required = Terraform demands a value, plus two explicit exceptions."""
+        """Show required inputs and first-deployment choices in the Required tab."""
         return (not self.has_default) or self.name in ALWAYS_REQUIRED
 
 
@@ -206,5 +209,9 @@ def read_values(text: str) -> dict[str, str]:
     for line in text.splitlines():
         m = re.match(r"^[ \t]*([a-z_0-9]+)[ \t]*=[ \t]*(.+?)[ \t]*$", line)
         if m:
-            out[m.group(1)] = m.group(2)
+            literal = m.group(2)
+            # Keep quotes and escapes, but do not turn an inline comment into
+            # part of a saved bucket suffix or interpreter path.
+            quoted = re.fullmatch(r'("(?:\\.|[^"\\])*")\s*(?:#|//|/\*).*', literal)
+            out[m.group(1)] = quoted.group(1) if quoted else literal
     return out

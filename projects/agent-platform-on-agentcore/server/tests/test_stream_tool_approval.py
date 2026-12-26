@@ -47,24 +47,31 @@ class Approvals:
         self.calls.append(("patterns", harness_arn))
         return list(self._patterns)
 
-    def listen(self, session_id, harness_arn, ttl_seconds=60):
+    def listen(self, session_id, harness_arn, *, owner_sub, run_id, ttl_seconds=60):
         assert harness_arn == HARNESS_ARN
         self.calls.append(("listen", session_id))
 
-    def stop_listening(self, session_id):
+    def stop_listening(self, session_id, *, run_id):
         self.calls.append(("stop_listening", session_id))
 
-    def pending(self, session_id, harness_arn):
+    def pending(self, session_id, harness_arn, verified_only=True, *, run_id):
         assert harness_arn == HARNESS_ARN
+        # The stream decides what counts: it reads every open question and
+        # verifies the ones whose tool call it has seen.
+        assert verified_only is False
         self.calls.append(("pending", session_id))
         if self.fail_pending:
             raise RuntimeError("table unreachable")
         return [dict(c) for c in self.open]
 
+    def verify(self, session_id, tool_call_id, owner_sub, *, run_id):
+        self.calls.append(("verify", tool_call_id))
+        return True
+
     def outcome(self, session_id, tool_call_id):
         return self.outcomes.get(tool_call_id)
 
-    def deny_all_pending(self, session_id):
+    def deny_all_pending(self, session_id, *, run_id):
         self.calls.append(("deny_all_pending", session_id))
 
     def names(self):
@@ -307,7 +314,7 @@ def test_the_card_never_promises_more_time_than_the_turn_has(monkeypatch):
 
 def test_a_question_still_open_when_the_turn_runs_out_is_lapsed(monkeypatch):
     approvals = Approvals()
-    approvals.expire_pending = lambda sid: approvals.calls.append(("expire_pending", sid))
+    approvals.expire_pending = lambda sid, **kw: approvals.calls.append(("expire_pending", sid))
     monkeypatch.setattr(LimitedHarness, "limit", 0)
     run(turn(approvals), approvals, client_cls=LimitedHarness)
     assert ("expire_pending", SID) in approvals.calls
@@ -329,6 +336,9 @@ def test_a_slow_table_does_not_hold_back_the_turns_own_events(monkeypatch):
     monkeypatch.setattr(streaming_module, "APPROVAL_FINAL_POLL_SECONDS", 0.05)
 
     class SlowWatch:
+        def saw(self, tool_use_id):
+            pass
+
         async def poll(self):
             await asyncio.sleep(0.5)
             return []
@@ -353,7 +363,7 @@ def test_a_failed_turn_releases_the_hook_without_blocking_the_server():
     import threading
     approvals = Approvals()
     released_on = []
-    approvals.deny_all_pending = lambda sid: released_on.append(threading.current_thread())
+    approvals.deny_all_pending = lambda sid, **kw: released_on.append(threading.current_thread())
 
     class Failing(Harness):
         async def execute_stream(self, thread_id, values, config=None, actor_id=None):
@@ -363,3 +373,48 @@ def test_a_failed_turn_releases_the_hook_without_blocking_the_server():
 
     run([], approvals, client_cls=Failing)
     assert released_on and released_on[0] is not threading.main_thread()
+
+
+# --- only a question about a tool call this stream carried is shown ---------------
+
+FORGED = {**CARD, "toolCallId": "forged"}
+
+
+def test_a_question_the_stream_never_announced_is_not_shown():
+    """Whoever holds a harness role can invoke the hook with this session's id.
+    The row it writes has a tool call id the harness never streamed."""
+    approvals = Approvals()
+
+    def forge():
+        approvals.open = [FORGED]
+
+    frames, _ = run([START, forge, TEXT, STOP], approvals)
+    assert of(frames, "toolApprovalRequest") == []
+    assert ("verify", "forged") not in approvals.calls
+
+
+def test_a_question_is_shown_once_its_tool_use_appears_in_the_stream():
+    approvals = Approvals()
+    frames, _ = run(turn(approvals), approvals)
+    assert [c["toolCallId"] for c in of(frames, "toolApprovalRequest")] == ["tu-1"]
+    assert approvals.calls.count(("verify", "tu-1")) == 1
+
+
+def test_a_question_that_lands_before_its_tool_use_is_shown_after_it():
+    approvals = Approvals()
+
+    def early():
+        approvals.open = [CARD]
+
+    def answered():
+        approvals.open = []
+
+    frames, _ = run([START, early, TOOL, TOOL_STOP, lambda: None, answered, RESULT, TEXT, STOP], approvals)
+    assert [c["toolCallId"] for c in of(frames, "toolApprovalRequest")] == ["tu-1"]
+
+
+def test_a_question_that_could_not_be_verified_is_not_shown():
+    approvals = Approvals()
+    approvals.verify = lambda session_id, tool_call_id: False  # answered or gone meanwhile
+    frames, _ = run(turn(approvals), approvals)
+    assert of(frames, "toolApprovalRequest") == []

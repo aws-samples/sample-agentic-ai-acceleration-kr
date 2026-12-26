@@ -13,7 +13,10 @@ from core.auth import AuthUser, require_admin  # noqa: E402
 from services.audit_service import AuditService  # noqa: E402
 from services.org_directory_service import InviteFailed, InviteHalfCreated, NotCognitoUser, OrgUser  # noqa: E402
 from services.team_service import TeamService  # noqa: E402
-from team_table_stub import seed  # noqa: E402
+import routes.tool_grants as tool_grant_routes  # noqa: E402
+from services.gateway_tool_catalog import GatewayToolCatalog  # noqa: E402
+from services.tool_grant_service import ToolGrantService  # noqa: E402
+from team_table_stub import Table as StubTable, seed  # noqa: E402
 
 ADMIN = AuthUser(sub="s-a", username="alice", email="alice@example.com", groups=["admin"])
 ROLES = {"finance": "arn:aws:iam::1:role/f"}
@@ -43,7 +46,22 @@ class Table:
 
 
 class Directory:
+    def account_write(self):
+        from services.governance_lock import exclusive
+        return exclusive(self.accounts, "accounts")
+
+    def current_account(self, person):
+        if person.provider != "cognito":
+            raise NotCognitoUser("Entra 사용자는 Entra ID 에서 바꾸세요.")
+        return self.users[person.sub]
+
+    def another_active_admin(self, sub):
+        return any(u.sub != sub and u.role == "admin" and u.enabled for u in self.users.values())
+
+
     def __init__(self, users):
+        from team_table_stub import Table as Accounts
+        self.accounts = Accounts()
         self.users = {u.sub: u for u in users}
         self.calls = []
 
@@ -74,13 +92,16 @@ class Directory:
         self.calls.append(("role", u.sub, role))
         self.users[u.sub] = u.model_copy(update={"role": role})
 
-    def set_teams(self, u, teams):
+    def set_teams(self, u, teams, *, on_change=None):
         self._only_cognito(u)
         self.calls.append(("teams", u.sub, tuple(teams)))
+        if on_change and set(teams) != set(u.teams):
+            on_change(u.teams, sorted(teams))
 
     def set_enabled(self, u, enabled):
         self._only_cognito(u)
         self.calls.append(("enabled", u.sub, enabled))
+        self.users[u.sub] = self.users[u.sub].model_copy(update={"enabled": enabled})
 
     def reset_password(self, u):
         self._only_cognito(u)
@@ -120,11 +141,15 @@ def setup_function():
     org._audit_override = AuditService(table)
     org._usage_override = Usage()
     org._table = table
+    items = StubTable()
+    tool_grant_routes._service_override = ToolGrantService(
+        items, GatewayToolCatalog(fetch=lambda: ["t___w", "t___x"]), shared_actions=[], conditioned_actions=[])
 
 
 def teardown_function():
     for name in ("_teams_override", "_directory_override", "_audit_override", "_usage_override"):
         setattr(org, name, None)
+    tool_grant_routes._service_override = None
 
 
 def test_admin_only_on_every_user_route():
@@ -231,6 +256,46 @@ def test_reset_and_delete_audit_and_404():
     assert caught.value.status_code == 404
 
 
+def _grant(sub, tool="t___w"):
+    return tool_grant_routes._service_override.grant(ADMIN, sub, tool, "분기 정산 티켓 생성 필요", 3)
+
+
+def test_deleting_a_user_removes_their_grants():
+    _grant("s-c")
+    _grant("s-c", "t___x")
+    _grant("s-b")
+    org.delete_user("s-c", user=ADMIN)
+    assert [k for k in tool_grant_routes._service_override._repo.items] == [("GRANT", "s-b#t___w")]
+
+
+def test_a_failing_grant_cleanup_surfaces_instead_of_leaving_grants_silently():
+    def boom(sub):
+        raise RuntimeError("table down")
+
+    tool_grant_routes._service_override.delete_for = boom
+    with pytest.raises(RuntimeError):
+        org.delete_user("s-c", user=ADMIN)
+    # Still there, so the admin can retry; nothing was audited as deleted.
+    assert "s-c" in org._directory_override.users
+    assert [e["action"] for e in org._table.audit] == []
+
+
+def test_user_detail_carries_that_persons_grants():
+    _grant("s-b")
+    _grant("s-c")
+    out = org.get_user("s-b", user=ADMIN)
+    assert [(g["sub"], g["tool"], g["status"]) for g in out["tool_grants"]] == [("s-b", "t___w", "active")]
+
+
+def test_user_detail_shows_no_grants_when_the_read_fails():
+    def boom(sub):
+        raise RuntimeError("table down")
+
+    tool_grant_routes._service_override.list_for = boom
+    out = org.get_user("s-b", user=ADMIN)
+    assert out["tool_grants"] == [] and out["sub"] == "s-b"
+
+
 def test_half_created_invite_is_reported_as_failed_and_audited():
     def boom(email, teams, role, send_email=True):
         raise InviteHalfCreated("사용자는 만들어졌지만 finance 그룹에 넣지 못했습니다.")
@@ -239,3 +304,66 @@ def test_half_created_invite_is_reported_as_failed_and_audited():
     out = org.invite_users(org.InviteRequest(emails=["gina@example.com"], teams=["finance"]), user=ADMIN)
     assert out["invited"] == [] and "finance" in out["failed"][0]["detail"]
     assert org._table.audit[0]["result"] == "error"
+
+
+def test_partial_team_update_audits_applied_groups_and_invalidates_app_passes(monkeypatch):
+    d = org._directory_override
+    notified = []
+    monkeypatch.setattr(org, "_apps_people_changed", notified.append)
+    def partial(user, teams, *, on_change):
+        on_change(["finance"], [])
+        raise RuntimeError("failed adding hr")
+    monkeypatch.setattr(d, "set_teams", partial)
+    with pytest.raises(RuntimeError, match="failed adding hr"):
+        org.update_user("s-b", org.UserUpdate(teams=["hr"]), user=ADMIN)
+    entry, = org._table.audit
+    assert entry["before"] == {"teams": ["finance"]} and entry["after"] == {"teams": []}
+    assert notified == ["user.update"]
+
+
+@pytest.mark.parametrize("first", ["demote", "disable", "delete"])
+@pytest.mark.parametrize("second", ["demote", "disable", "delete"])
+def test_concurrent_last_admin_mutations_keep_a_survivor(first, second, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    d = org._directory_override
+    d.users["s-b"] = d.users["s-b"].model_copy(update={"role": "admin"})
+    actor = AuthUser(sub="operator", username="operator", groups=["admin"])
+    entered, resume = Event(), Event()
+    check = d.another_active_admin
+
+    def pause(sub):
+        entered.set()
+        assert resume.wait(2)
+        return check(sub)
+
+    def call(action, sub):
+        if action == "delete":
+            return org.delete_user(sub, user=actor)
+        body = {"role": "user"} if action == "demote" else {"enabled": False}
+        return org.update_user(sub, org.UserUpdate(**body), user=actor)
+
+    monkeypatch.setattr(d, "another_active_admin", pause)
+    with ThreadPoolExecutor() as pool:
+        change = pool.submit(call, first, "s-a")
+        assert entered.wait(2)
+        try:
+            with pytest.raises(HTTPException) as busy:
+                call(second, "s-b")
+            assert busy.value.status_code == 409
+        finally:
+            resume.set()
+        change.result()
+    with pytest.raises(HTTPException) as last_admin:
+        call(second, "s-b")
+    assert last_admin.value.status_code == 400
+    assert d.users["s-b"].role == "admin" and d.users["s-b"].enabled
+
+
+def test_unsupported_account_deletion_preserves_grants():
+    _grant("e-1")
+    with pytest.raises(HTTPException) as refused:
+        org.delete_user("e-1", user=ADMIN)
+    assert refused.value.status_code == 400
+    assert tool_grant_routes.service().active_tools("e-1") == {"t___w"}

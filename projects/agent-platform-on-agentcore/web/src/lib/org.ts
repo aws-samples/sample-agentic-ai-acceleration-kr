@@ -9,6 +9,12 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export type TeamStatus = "provisioning" | "ready" | "error" | "deleting";
 
+export interface ToolReason {
+  reason: string;
+  by: string;
+  at: string;
+}
+
 export interface OrgTeam {
   name: string;
   label: string;
@@ -16,6 +22,8 @@ export interface OrgTeam {
   execution_role_arn: string;
   allowed_models: string[];
   allowed_tools: string[];
+  /** Why the team needs each write tool it lists; a write tool without one is dropped from its rights. */
+  tool_reasons: Record<string, ToolReason>;
   daily_cost_alert_usd: number | null;
   /** Enforced: at or over it today, the team's next turn is refused. null = no limit. */
   daily_cost_limit_usd: number | null;
@@ -50,6 +58,8 @@ export interface TeamCreateBody {
   description?: string;
   allowed_models?: string[];
   allowed_tools?: string[];
+  /** Reason (10+ characters) per write tool in `allowed_tools`; a plain string, the server stamps who and when. */
+  tool_reasons?: Record<string, string>;
   daily_cost_alert_usd?: number | null;
   daily_cost_limit_usd?: number | null;
   entra_group_ids?: string[];
@@ -76,6 +86,48 @@ export interface OrgUser {
   cost_limit: UserCostLimit | null;
   /** Today's model cost. Only on a single-user read; null when the ledger was unreadable. */
   today_cost_micros?: number | null;
+  /** Only on a single-user read; empty when the grants could not be read. */
+  tool_grants?: ToolGrant[];
+}
+
+export type ToolGrantStatus = "requested" | "active" | "rejected" | "revoked";
+
+/** One person's right to one write / team-only tool (server models/tool_grant.py). */
+export interface ToolGrant {
+  request_id: string;
+  version: number;
+  sub: string;
+  tool: string;
+  status: ToolGrantStatus;
+  reason: string;
+  requested_by: string;
+  requested_at: string;
+  requested_days: number | null;
+  decided_by: string;
+  decided_at: string;
+  decision_note: string;
+  /** Epoch seconds; only an approved or direct grant has one. */
+  expires_at: number | null;
+  thread_id: string;
+}
+
+/** A grant in the admin list: the person and whether the gateway still has the tool are joined in. */
+export interface OrgGrant extends ToolGrant {
+  name: string;
+  email: string;
+  stale: boolean;
+}
+
+export interface GatewayTools {
+  tools: string[];
+  shared: string[];
+  conditioned: string[];
+  write: string[];
+  team_only: string[];
+  /** Marked tools the gateway no longer has: shown so they can be cleared, never enforced. */
+  stale: string[];
+  /** Teams listing each tool. */
+  teams_using: Record<string, string[]>;
 }
 
 /** "default" follows the org-wide limit; "custom" is this person's own amount; "unlimited" is none. */
@@ -205,5 +257,22 @@ export function fetchAudit(params: { from?: string; to?: string; actor?: string;
   const suffix = qs.toString() ? `?${qs}` : "";
   return request<{ entries: AuditEntry[]; from: string; to: string }>(`/api/org/audit${suffix}`);
 }
-export const fetchGatewayTools = () =>
-  request<{ tools: string[]; shared: string[]; conditioned: string[] }>("/api/org/tools");
+export const fetchGatewayTools = () => request<GatewayTools>("/api/org/tools");
+export const reconcileToolPolicy = () => request<void>("/api/org/tools/reconcile", { method: "POST" });
+export const updateToolAttributes = (tool: string, body: { write: boolean; team_only: boolean }) =>
+  request<GatewayTools>(`/api/org/tools/${enc(tool)}`, { method: "PUT", body: JSON.stringify(body) });
+
+export const fetchGrants = (status = "") =>
+  request<{ grants: OrgGrant[]; pending: number }>(`/api/org/grants${status ? `?status=${enc(status)}` : ""}`);
+const grantPath = (sub: string, tool: string) => `/api/org/grants/${enc(sub)}/${enc(tool)}`;
+type GrantRow = Pick<ToolGrant, "sub" | "tool" | "request_id" | "version">;
+function decideGrant(row: GrantRow, action: string, fields: { days?: number; note?: string }) {
+  return request<ToolGrant>(`${grantPath(row.sub, row.tool)}/${action}`, {
+    method: "POST", body: JSON.stringify({ ...fields, request_id: row.request_id, version: row.version }),
+  });
+}
+export const approveGrant = (row: GrantRow, body: { days: number; note?: string }) => decideGrant(row, "approve", body);
+export const rejectGrant = (row: GrantRow, note = "") => decideGrant(row, "reject", { note });
+export const revokeGrant = (row: GrantRow, note = "") => decideGrant(row, "revoke", { note });
+export const grantTool = (sub: string, tool: string, body: { reason: string; days: number }) =>
+  request<ToolGrant>(grantPath(sub, tool), { method: "PUT", body: JSON.stringify(body) });

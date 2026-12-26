@@ -17,6 +17,7 @@ from typing import Dict, Any, AsyncIterator, Optional, List, Tuple
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from agents.base import AgentClient
+from services.run_leases import current_fence
 from agents.agent_config import AgentConfig
 from agents.formatters.event_formatter import EventFormatter
 
@@ -78,6 +79,17 @@ _stream_executor = ThreadPoolExecutor(
 _STREAM_END = object()
 
 
+def close_stream_response(response) -> None:
+    """Close only the invocation's connection, including a late response to a cancelled open."""
+    for key in ("response", "stream"):
+        close = getattr((response or {}).get(key), "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                logger.warning("Could not close the invocation response", exc_info=True)
+
+
 async def call_off_loop(fn: Any, **kwargs: Any) -> Any:
     """Run one blocking boto3 call on the stream executor.
 
@@ -89,8 +101,24 @@ async def call_off_loop(fn: Any, **kwargs: Any) -> Any:
     left the log silent for 32s, and `GET /api/org/users` (0.22s idle) took
     32.2s, as did every other request that arrived in the gap.
     """
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_stream_executor, lambda: fn(**kwargs))
+    fence = current_fence.get()
+
+    def invoke():
+        if fence is not None:
+            fence.check(fence.thread_id)  # the worker may have queued past lease loss
+        return fn(**kwargs)
+
+    opening = _stream_executor.submit(invoke)
+    try:
+        return await asyncio.wrap_future(opening)
+    except asyncio.CancelledError:
+        # An in-progress SDK call cannot be cancelled while waiting for headers.
+        # Close its own connection as soon as the worker returns it.
+        def discard(future):
+            if not future.cancelled() and future.exception() is None:
+                close_stream_response(future.result())
+        opening.add_done_callback(discard)
+        raise
 
 
 # Errors that mean "not now" rather than "no": the request was refused before
@@ -162,11 +190,7 @@ async def iter_blocking_stream(blocking_iterable: Any) -> AsyncIterator[Any]:
         if item is _STREAM_END:
             return
         yield item
-    # No cleanup clause: an abandoned stream (GeneratorExit at the yield) leaves
-    # at most one worker parked in a read it cannot be interrupted out of — a
-    # blocking socket read is not cancellable — and that thread ends by itself
-    # when botocore's read timeout fires or the body closes. Waiting for it here
-    # would hang the handler for the rest of the turn every time a tab is closed.
+    # The response owner closes the SDK body in execute_stream, including on cancellation.
 
 
 def _drain(tool_use_ids: Dict[str, List[str]]) -> List[str]:
@@ -312,6 +336,7 @@ class AgentCoreClient(AgentClient):
         thread_id: Optional[str] = None,
         skip_recall: bool = False,
         model_id: Optional[str] = None,
+        pass_key: Optional[str] = None,
     ) -> bytes:
         """
         Prepare JSON payload for AgentCore Runtime.
@@ -359,6 +384,11 @@ class AgentCoreClient(AgentClient):
         # override is byte-identical to before.
         if model_id:
             payload_dict["model_id"] = model_id
+        # The runtime sends it to the gateway with every tool call, as proof
+        # that the call belongs to this person's turn. Absent when the identity
+        # gate is off, so the payload is then what it always was.
+        if pass_key:
+            payload_dict["pass_key"] = pass_key
 
         return json.dumps(payload_dict, default=_json_default).encode("utf-8")
     
@@ -368,8 +398,7 @@ class AgentCoreClient(AgentClient):
         Derive a runtimeSessionId from a thread id, injectively.
 
         The result is also the Memory session and the scope the built-in tools
-        gateway labels a sandbox with, and the client picks the id of a new
-        thread. Replacing unsupported characters and stopping there let two
+        gateway labels a sandbox with, including threads created with legacy client-selected ids. Replacing unsupported characters and stopping there let two
         thread ids share a session: a caller who knew another user's thread id
         could create one of their own differing only in such a character and
         reach that user's runtime session and sandbox.
@@ -778,6 +807,7 @@ class AgentCoreClient(AgentClient):
         values: Dict[str, Any],
         config: Optional[Dict[str, Any]] = None,
         actor_id: Optional[str] = None,
+        pass_key: Optional[str] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """
         Execute agent workflow using AgentCore Runtime InvokeAgentRuntime API
@@ -803,6 +833,7 @@ class AgentCoreClient(AgentClient):
             yield EventFormatter.error("Agent Runtime ARN is required. Please configure it in settings.")
             return
 
+        response = None
         try:
             # Only forward a system prompt when one is explicitly configured: the
             # runtime falls back to its own ORCHESTRATOR_PROMPT, and sending a
@@ -823,7 +854,7 @@ class AgentCoreClient(AgentClient):
             try:
                 payload = self._prepare_payload(
                     messages, system_prompt, actor_id, thread_id, skip_recall,
-                    model_id=model_id,
+                    model_id=model_id, pass_key=pass_key,
                 )
             except ValueError as e:
                 yield EventFormatter.error(str(e))
@@ -905,6 +936,9 @@ class AgentCoreClient(AgentClient):
             logger.error(f"Unexpected error in AgentCoreClient: {e}")
             logger.error(f"Traceback: {traceback.format_exc()}")
             yield EventFormatter.error(f"Unexpected error: {str(e)}")
-        
+        finally:
+            if response is not None:
+                await asyncio.to_thread(close_stream_response, response)
+
         # Send end event
         yield EventFormatter.end("completed")

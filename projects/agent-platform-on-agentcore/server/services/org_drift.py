@@ -18,10 +18,12 @@ def _item(kind: str, team: str, detail: str, actions: List[str]) -> Dict[str, An
 
 def compute_drift(groups: Optional[List[str]], teams: List[TeamConfig],
                   probes: Dict[str, Dict[str, Any]], now: Optional[datetime] = None,
-                  stale_after_seconds: int = PROVISION_STALE_SECONDS) -> List[Dict[str, Any]]:
+                  stale_after_seconds: int = PROVISION_STALE_SECONDS,
+                  forbid: Optional[Dict[str, List[str]]] = None) -> List[Dict[str, Any]]:
     """`groups` None = the pool is not there to compare with (an Entra-only
     stack): the two group kinds are skipped rather than reported for every team.
-    `now` None = no stale check for in-flight rows."""
+    `now` None = no stale check for in-flight rows. `forbid` is `{"live", "wanted"}`
+    for the platform forbid policy; None = it could not be compared, no item."""
     out: List[Dict[str, Any]] = []
     rows = {t.name: t for t in teams}
     group_set = set(groups or [])
@@ -64,4 +66,10 @@ def compute_drift(groups: Optional[List[str]], teams: List[TeamConfig],
                 out.append(_item("missing_role", name, "실행 역할이 없습니다.", ["retry"]))
             if any(ok is False for ok in (probe.get("policies") or {}).values()):
                 out.append(_item("missing_policy", name, "게이트웨이 Cedar 정책이 없습니다.", ["retry"]))
+    if forbid is not None and sorted(forbid["live"]) != sorted(forbid["wanted"]):
+        missing = sorted(set(forbid["wanted"]) - set(forbid["live"]))
+        extra = sorted(set(forbid["live"]) - set(forbid["wanted"]))
+        parts = ([f"정책에 빠진 툴: {', '.join(missing)}"] if missing else []) + \
+                ([f"정책에만 있는 툴: {', '.join(extra)}"] if extra else [])
+        out.append(_item("platform_forbid", "", "팀 전용 툴 정책이 저장된 속성과 다릅니다. " + " / ".join(parts), ["reapply"]))
     return out

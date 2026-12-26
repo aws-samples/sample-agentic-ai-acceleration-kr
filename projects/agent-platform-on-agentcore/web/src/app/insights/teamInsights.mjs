@@ -170,6 +170,23 @@ export function toolLabel(name) {
 }
 
 /**
+ * Why a call was refused, in a few words. Two layers refuse: the policy engine
+ * (by the agent's role: `kind` "policy") and the identity gate (by the person in
+ * the chat: `kind` "identity", with the gate's reason code). Events from before
+ * the gate carry neither field and read as policy denials.
+ *
+ * @param {string | undefined} kind
+ * @param {string | undefined} reason
+ */
+export function denialReasonLabel(kind, reason) {
+  if (kind !== "identity") return "정책";
+  if (reason === "tool_not_allowed") return "팀 전용 도구";
+  if (reason === "grant_required") return "쓰기 권한 없음";
+  if (reason === "gateway_not_allowed") return "권한 없는 지식 베이스·게이트웨이";
+  return "신원 확인 실패";
+}
+
+/**
  * Team × tool denial counts for the heatmap. Tools ordered by total, most
  * denied first; teams keep the server's order. `max` is the hottest cell, the
  * scale every cell's tint is read against.

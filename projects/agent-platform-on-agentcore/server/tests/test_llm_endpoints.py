@@ -529,3 +529,15 @@ def test_the_real_control_client_can_be_built():
     import boto3
     from agents import harness_client as hc
     assert boto3.client("bedrock-agentcore-control", region_name="us-east-1", config=hc._CONTROL_CONFIG)
+
+
+def test_an_endpoint_is_reached_over_https_only():
+    """The harness sends the stored API key to this address on every call."""
+    from pydantic import ValidationError
+
+    from models.llm_endpoint import CreateLlmEndpointRequest
+
+    fields = {"name": "corp-gateway", "api_key": "k"}
+    assert CreateLlmEndpointRequest(**fields, api_base="https://gw.example.com:4000/v1/").api_base.startswith("https://")
+    with pytest.raises(ValidationError):
+        CreateLlmEndpointRequest(**fields, api_base="http://gw.example.com/v1")

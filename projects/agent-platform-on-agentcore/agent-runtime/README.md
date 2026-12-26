@@ -6,7 +6,7 @@ module ships (`default`): a single agent that calls the platform's MCP gateway t
 conversation through AgentCore Memory, and streams Strands events back to the platform
 server. The same runtime answers the platform's **basic chat** (model picked per turn).
 
-Deploying it is optional — see [`DEPLOYMENT.md`](../DEPLOYMENT.md#runtime-에이전트와-기본-채팅)
+Deploying it is optional — see [`DEPLOYMENT.md`](../DEPLOYMENT.md#runtime-에이전트와-기본-에이전트)
 for the end-to-end procedure. This file explains how the code is put together.
 
 ## How a turn flows
@@ -27,7 +27,7 @@ The platform server sends one JSON payload per turn:
 | Key | Purpose |
 |-----|---------|
 | `prompt` | The user turn: a string, or a list of Converse content blocks (image/document bytes arrive base64-encoded and are decoded here) |
-| `actor_id` | The end user's `sub`; scopes AgentCore Memory so a warm container never mixes two people's history |
+| `actor_id` | The platform ID for the verified issuer and subject; scopes AgentCore Memory so a warm container never mixes two people's history |
 | `system_prompt` | Optional per-turn override of the module's default prompt |
 | `model_id` | Optional per-turn model. Set by the server for **basic chat** (operator-allowed model list); empty falls back to the runtime's `MODEL_ID` |
 | `skip_recall` | `true` on a thread's first turn, so Memory is not read when it provably holds nothing |
@@ -47,7 +47,13 @@ Stateful gateway tools (code interpreter, browser) keep a sandbox per *session*.
 end user presents the same execution-role identity, so `main.py` passes the
 `runtimeSessionId` down as the session scope and `AgentManager` rebuilds the runner
 when it changes — a cached runner would otherwise run one conversation's code in
-another's sandbox. How the gateway side binds that scope is described in
+another's sandbox. The payload's `pass_key` travels the same way: when the server sends
+one, every gateway request carries it as `X-Platform-Pass` next to
+`X-Agent-Session-Scope`, and the gateway's identity gate uses the pair to look up whose
+turn this is (`infra/modules/identity_gate`). The key belongs to the conversation, not
+the turn; the runner is rebuilt if it ever changes. A runtime image built before this
+header existed sends the scope without a key, is recorded as `bad_key`, and loses its
+gateway tools once the gate is set to `enforce`, so redeploy the runtime before switching. How the gateway side binds that scope is described in
 [`infra/builtin_tools_gateway`](../infra/builtin_tools_gateway/README.md#multi-user-isolation).
 
 ### Memory
@@ -121,15 +127,11 @@ becomes its own runtime, `bap_<name>`.
 
 ```python
 # agents/my_agent.py
-from strands import Agent
-from agents.base import SingleAgentRunner
+from agents.default import build as build_default
 
-def build(config, model, system_prompt, mcp_manager=None, session_scope=None):
-    tools = []
-    if mcp_manager is not None:
-        gateway_tools, _ = mcp_manager.load_tools(session_scope)
-        tools.extend(gateway_tools or [])
-    return SingleAgentRunner(Agent(model=model, tools=tools, system_prompt=system_prompt))
+def build(config, model, system_prompt, mcp_manager=None, session_scope=None, hooks=None):
+    return build_default(config, model, system_prompt or "Answer in Korean.",
+                         mcp_manager=mcp_manager, session_scope=session_scope, hooks=hooks)
 ```
 
 `AgentRuntimeName` allows `[a-zA-Z][a-zA-Z0-9_]{0,47}` — no hyphens, which is why the
@@ -167,3 +169,5 @@ agent-runtime/
 ├── scripts/                 # deploy.sh, keepwarm.sh, enable_longterm_memory.py, logs.sh, test_main.py (invoke a deployed runtime once)
 └── tests/
 ```
+
+The runtime image recipe is `Dockerfile.runtime`. The deployment script writes the selected AWS region into the generated `Dockerfile` before launch. To build the release image locally, use `docker build --pull --platform linux/arm64 -f Dockerfile.runtime .` from this directory.

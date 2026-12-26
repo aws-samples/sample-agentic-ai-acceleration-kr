@@ -41,22 +41,50 @@ function fakeNode(name = "div") {
   return node;
 }
 
+function deckWith(nodes = []) {
+  return { slides: [{ nodes }], slideLayouts: [], slideMaster: [] };
+}
+
 /** A previewer that appends a slide per call, like pptx-preview does. */
 function fakeLibrary() {
   const calls = [];
   const init = (host) => {
     calls.push(host);
     return {
-      async preview() {
-        host.appendChild(fakeNode("slide"));
-        return host;
-      },
+      load: async () => deckWith(),
+      htmlRender: { renderSlide: () => host.appendChild(fakeNode("slide")) },
     };
   };
   return { init, calls };
 }
 
 const source = { arrayBuffer: async () => new ArrayBuffer(8) };
+
+test("a pie without point styles recovers its original series using the theme accents", async () => {
+  const points = [{ name: "North", value: 3 }, { name: "East", value: 7 }];
+  class Pie {
+    options = { series: [] };
+    theme = { clrScheme: { accent1: "#123456", accent2: "#fedcba" } };
+    parsePieColors(series) {
+      return series["c:dPt"].map((point) => point.color);
+    }
+    async parseNode() {
+      this.options.color = this.parsePieColors({});
+      this.options.series = [{ type: "pie", data: points }];
+    }
+  }
+  const pie = new Pie();
+  const styled = new Pie();
+  styled.options = { color: ["#AB1234"], series: [{ type: "pie", data: points }] };
+  const load = async () => () => ({
+    load: async () => deckWith([{ nodes: [pie, styled] }]),
+    htmlRender: { renderSlide() {} },
+  });
+  await renderPptxDeck({ container: fakeNode(), source, load }).done;
+  assert.deepEqual(pie.options, { color: ["#123456", "#fedcba"], series: [{ type: "pie", data: points }] });
+  assert.equal(pie.parsePieColors, Pie.prototype.parsePieColors);
+  assert.deepEqual(styled.options.color, ["#AB1234"]);
+});
 
 test("a cancelled render leaves the live render's slides in place", async () => {
   const container = fakeNode();
@@ -100,11 +128,11 @@ test("a render cancelled mid-parse resolves to null", async () => {
   const container = fakeNode();
   let finish;
   const load = async () => (host) => ({
-    preview: () =>
+    load: () =>
       new Promise((resolve) => {
         finish = () => {
           host.appendChild(fakeNode("slide"));
-          resolve(host);
+          resolve(deckWith());
         };
       }),
   });
@@ -150,7 +178,7 @@ test("the deck is laid out at the requested size", async () => {
   const options = [];
   const load = async () => (host, opts) => {
     options.push(opts);
-    return { preview: async () => host };
+    return { load: async () => deckWith(), htmlRender: { renderSlide() {} } };
   };
 
   const render = renderPptxDeck({ container, load, source, width: 960, height: 540 });

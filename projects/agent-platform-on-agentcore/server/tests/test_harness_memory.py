@@ -65,5 +65,6 @@ def test_event_expiry_is_pinned_to_the_maximum():
 
 
 def test_truncation_strategy_is_explicit():
-    """The harness now assembles context, so its truncation governs the model."""
-    assert create_params()["truncation"] == {"strategy": "sliding_window"}
+    """The harness now assembles context, so its truncation governs the model.
+    Summaries keep the early decisions a sliding window would drop."""
+    assert create_params()["truncation"] == {"strategy": "summarization"}

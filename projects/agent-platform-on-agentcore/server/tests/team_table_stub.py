@@ -1,12 +1,18 @@
 """Shared stand-in for TeamRepository: a dict of rows and an audit list."""
 
 
+from threading import Lock
+
+
 class Table:
     def __init__(self, fail=False):
+        self.lock = Lock()
         self.rows = {}
         self.audit = []
         self.items = {}
         self.fail = fail
+        # `consistent` of each list_items call, in order.
+        self.list_reads = []
 
     def _check(self):
         if self.fail:
@@ -28,7 +34,7 @@ class Table:
         self._check()
         self.rows.pop(name, None)
 
-    def get_item(self, pk, sk):
+    def get_item(self, pk, sk, *, consistent=False):
         self._check()
         item = self.items.get((pk, sk))
         return dict(item) if item else None
@@ -41,9 +47,36 @@ class Table:
         self._check()
         self.items.pop((pk, sk), None)
 
-    def list_items(self, pk):
+    def compare_item(self, pk, sk, expected, fields):
+        with self.lock:
+            row = self.get_item(pk, sk)
+            if (row is None) != (expected is None):
+                return False
+            if any(row.get(k) != v for k, v in (expected or {}).items()):
+                return False
+            if fields is None:
+                self.delete_item(pk, sk)
+            else:
+                self.put_item(pk, sk, fields)
+            return True
+
+    def commit_tool_policy(self, changes, previous_generation):
+        with self.lock:
+            state = self.get_item("GOVERNANCE", "platform-forbid") or {}
+            assert state.get("generation") == previous_generation
+            generation = (previous_generation or 0) + 1
+            for tool, fields in changes:
+                if fields is None:
+                    self.delete_item("TOOL", tool)
+                else:
+                    self.put_item("TOOL", tool, fields)
+            self.put_item("GOVERNANCE", "platform-forbid", {"generation": generation})
+            return generation
+
+    def list_items(self, pk, prefix="", consistent=False):
         self._check()
-        return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk}
+        self.list_reads.append(consistent)
+        return {sk: dict(v) for (p, sk), v in self.items.items() if p == pk and sk.startswith(prefix)}
 
     def append_audit(self, entry):
         self.audit.append(entry)

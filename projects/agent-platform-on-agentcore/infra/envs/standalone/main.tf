@@ -7,6 +7,9 @@
 data "aws_caller_identity" "current" {}
 
 locals {
+  # New configurations can opt in without changing the names in existing state.
+  bucket_suffix = var.bucket_suffix == "-<account-id>" ? "-${data.aws_caller_identity.current.account_id}" : var.bucket_suffix
+
   # Service discovery is per-VPC, but the namespace is a global name in Cloud
   # Map, so it is prefixed like everything else. Held here rather than read back
   # from the ecs module's output, which the module's own input cannot reference.
@@ -98,7 +101,7 @@ module "app_hosting" {
   count           = var.enable_app_hosting ? 1 : 0
   project         = var.project
   region          = var.region
-  bucket_suffix   = var.bucket_suffix
+  bucket_suffix   = local.bucket_suffix
   domain          = var.app_hosting_domain
   certificate_arn = var.app_hosting_certificate_arn
   # The platform's own address unless told otherwise.
@@ -150,17 +153,27 @@ module "agent_registry" {
   # Empty map = the module's default schema (owner/team/tier).
   custom_metadata_schema = length(var.registry_custom_metadata_schema) > 0 ? var.registry_custom_metadata_schema : null
   kms_key_arn            = var.registry_kms_key_arn
-  # Approval-workflow events go to the same inbox as the insights alarms.
-  approval_email = var.alert_email
+  approval_email         = var.alert_email
 }
 
 locals {
   registry_mcp_endpoint = var.enable_agent_registry && var.registry_tool_on_gateway ? module.agent_registry[0].mcp_endpoint : ""
   registry_arn          = var.enable_agent_registry ? module.agent_registry[0].registry_arn : ""
   registry_sync_role    = var.enable_agent_registry ? module.agent_registry[0].sync_role_arn : ""
-  # Workshop mock tools on the Lambda tools target (modules/mcp_gateway drops
-  # them unless demo_tools); the policy wiring must not name them when absent.
-  demo_tool_names = ["approve_expense", "lookup_salary"]
+  # One list for the gateway policies and the server task: the server writes the
+  # platform forbid and narrows personal grants with these same values, so a
+  # second copy could drift from what the Cedar permit recognises.
+  platform_role_names = concat([
+    "${var.project}-agent-runtime",
+    module.harness_role.role_name,
+    # The server itself lists and calls this gateway (MCP Apps discovery, the
+    # admin tool tester) with its task role; without a permit ENFORCE empties
+    # its tools/list.
+    "${var.project}-ecs-task",
+  ], var.extra_platform_role_names)
+  # Same condition as mcp_gateway's attach_registry: the forbid may only name
+  # tools the gateway actually has.
+  registry_target_name = var.enable_agent_registry && var.registry_tool_on_gateway ? "registry" : ""
 }
 
 # The activation status is account-global: two states declaring the same keys
@@ -192,6 +205,25 @@ module "policy_engine" {
   project = var.project
 }
 
+# Identity gate: the pass table and the Lambda every gateway runs as its REQUEST
+# interceptor. The server writes who is in the chat for each running turn; the
+# Lambda checks each tool call against it (see the module).
+module "identity_gate" {
+  count              = var.identity_gate_mode == "off" ? 0 : 1
+  source             = "../../modules/identity_gate"
+  project            = var.project
+  mode               = var.identity_gate_mode
+  service_role_names = var.identity_gate_service_role_names
+  log_retention_days = var.identity_gate_log_retention_days
+}
+
+locals {
+  identity_gate_on         = var.identity_gate_mode != "off"
+  identity_gate_lambda_arn = local.identity_gate_on ? module.identity_gate[0].lambda_arn : ""
+  identity_gate_table_arn  = local.identity_gate_on ? module.identity_gate[0].table_arn : ""
+  identity_gate_table_name = local.identity_gate_on ? module.identity_gate[0].table_name : ""
+}
+
 module "mcp_gateway" {
   source                   = "../../modules/mcp_gateway"
   python_bin               = var.registry_python_bin
@@ -207,27 +239,29 @@ module "mcp_gateway" {
   policy_engine_arn        = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
   policy_mode              = var.policy_mode
   demo_tools               = var.demo_tools
+  attach_interceptor       = local.identity_gate_on
+  interceptor_lambda_arn   = local.identity_gate_lambda_arn
 }
 
 module "s3_skills" {
   source        = "../../modules/s3_skills"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "s3_artifacts" {
   source        = "../../modules/s3_artifacts"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "s3_knowledge" {
   source        = "../../modules/s3_knowledge"
   project       = var.project
   region        = var.region
-  bucket_suffix = var.bucket_suffix
+  bucket_suffix = local.bucket_suffix
 }
 
 module "knowledge_roles" {
@@ -236,6 +270,9 @@ module "knowledge_roles" {
   region               = var.region
   knowledge_bucket_arn = module.s3_knowledge.bucket_arn
   source_buckets       = local.knowledge_source_buckets
+  # Every knowledge base gateway runs the identity gate with this role.
+  attach_identity_gate     = local.identity_gate_on
+  identity_gate_lambda_arn = local.identity_gate_lambda_arn
 }
 
 # Tool confirmation: the table and hook Lambda behind "ask me before this tool
@@ -256,31 +293,45 @@ module "harness_role" {
   tool_approval_lambda_arn = module.tool_approval.lambda_arn
 }
 
+# The app builder's image repository and its own narrow role (docs/app-builder.md).
+module "app_builder" {
+  source        = "../../modules/app_builder"
+  count         = var.enable_app_builder ? 1 : 0
+  project       = var.project
+  region        = var.region
+  image_tag     = var.app_builder_image_tag
+  model_ids     = concat([var.bedrock_model_id], var.allowed_models)
+  cost_profiles = var.enable_model_cost_aip
+  guardrail_arn = var.harness_guardrail ? module.bedrock_guardrail.guardrail_arn : ""
+}
+
+resource "terraform_data" "app_builder_settings" {
+  count = var.enable_app_builder ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_app_hosting
+      error_message = "enable_app_builder needs enable_app_hosting = true: that is where what it builds is published."
+    }
+    precondition {
+      condition     = (length(var.app_builder_subnet_ids) == 0) == (length(var.app_builder_security_group_ids) == 0)
+      error_message = "Set app_builder_subnet_ids and app_builder_security_group_ids together."
+    }
+  }
+}
+
 module "gateway_policies" {
   source = "../../modules/gateway_policies"
   count  = var.enable_gateway_policy ? 1 : 0
   # A policy naming a tool fails validation until the target carries it.
-  depends_on       = [module.mcp_gateway.tools_ready]
-  project          = var.project
-  policy_engine_id = module.policy_engine[0].engine_id
-  gateway_arn      = module.mcp_gateway.gateway_arn
-  target_name      = "${var.project}-platform-tools"
-  account_id       = data.aws_caller_identity.current.account_id
-  platform_role_names = concat([
-    "${var.project}-agent-runtime",
-    module.harness_role.role_name,
-    # The server itself lists and calls this gateway (MCP Apps discovery, the
-    # admin tool tester) with its task role; without a permit ENFORCE empties
-    # its tools/list.
-    "${var.project}-ecs-task",
-  ], var.extra_platform_role_names)
-  # The mock tools exist on the target only with demo_tools. A policy naming an
-  # action the gateway lacks fails validation, so the platform forbid drops
-  # these names when the mocks are off.
-  team_only_actions = var.demo_tools ? local.demo_tool_names : []
-  # Same condition as mcp_gateway's attach_registry: the forbid may only name
-  # tools the gateway actually has.
-  registry_target_name = var.enable_agent_registry && var.registry_tool_on_gateway ? "registry" : ""
+  depends_on           = [module.mcp_gateway.tools_ready]
+  project              = var.project
+  policy_engine_id     = module.policy_engine[0].engine_id
+  gateway_arn          = module.mcp_gateway.gateway_arn
+  target_name          = "${var.project}-platform-tools"
+  account_id           = data.aws_caller_identity.current.account_id
+  platform_role_names  = local.platform_role_names
+  registry_target_name = local.registry_target_name
   # Workshop demo: the amount cap on approve_expense, by role name. Team roles
   # themselves are the Organization page's (`<project>-harness-<team>`).
   demo_expense_role_names = var.demo_tools ? [for t in var.demo_expense_teams : "${var.project}-harness-${t}"] : []
@@ -311,15 +362,17 @@ module "iam" {
   artifacts_table_arn         = module.dynamodb.artifacts_table_arn
   artifacts_bucket_arn        = module.s3_artifacts.bucket_arn
   harness_execution_role_arn  = module.harness_role.role_arn
+  app_builder_role_arn        = var.enable_app_builder ? module.app_builder[0].role_arn : ""
   knowledge_bucket_arn        = module.s3_knowledge.bucket_arn
   knowledge_table_arn         = module.dynamodb.knowledge_table_arn
   kb_service_role_arn         = module.knowledge_roles.kb_service_role_arn
   kb_gateway_role_arn         = module.knowledge_roles.kb_gateway_role_arn
   knowledge_source_bucket_arn = module.s3_knowledge.source_bucket_arn
-  browser_screenshot_bucket_arn = (
-    var.browser_screenshot_bucket != "" ?
-    "arn:aws:s3:::${var.browser_screenshot_bucket}" : ""
-  )
+  # Comma-separated when the stack runs more than one built-in-tools gateway.
+  browser_screenshot_bucket_arn = join(",", [
+    for name in split(",", var.browser_screenshot_bucket) :
+    "arn:aws:s3:::${trimspace(name)}" if trimspace(name) != ""
+  ])
   grounding_guardrail_arn  = module.bedrock_guardrail.grounding_guardrail_arn
   usage_table_arn          = module.dynamodb.usage_table_arn
   prefs_table_arn          = module.dynamodb.prefs_table_arn
@@ -327,11 +380,17 @@ module "iam" {
   teams_table_arn          = module.dynamodb.teams_table_arn
   runs_table_arn           = module.dynamodb.runs_table_arn
   tool_approvals_table_arn = module.tool_approval.table_arn
-  team_role_boundary_arn   = module.harness_role.boundary_arn
-  policy_engine_arn        = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
-  gateway_arn              = module.mcp_gateway.gateway_arn
-  user_pool_arn            = module.cognito.user_pool_arn
-  registry_sync_role_arn   = local.registry_sync_role
+  attach_turn_passes       = local.identity_gate_on
+  # The server attaches the gate to knowledge gateways; it must not be able to
+  # take it off the platform ones.
+  protect_platform_gateways = true
+  protected_gateway_ids     = var.identity_gate_platform_gateway_ids
+  turn_passes_table_arn     = local.identity_gate_table_arn
+  team_role_boundary_arn    = module.harness_role.boundary_arn
+  policy_engine_arn         = var.enable_gateway_policy ? module.policy_engine[0].engine_arn : ""
+  gateway_arn               = module.mcp_gateway.gateway_arn
+  user_pool_arn             = module.cognito.user_pool_arn
+  registry_sync_role_arn    = local.registry_sync_role
 
   # App hosting grants (modules/iam task_apps). All empty when the feature is off.
   enable_app_hosting             = var.enable_app_hosting
@@ -361,36 +420,17 @@ locals {
     APP_HOSTING_MAX_APPS_PER_USER  = tostring(var.app_hosting_max_apps_per_user)
     APP_HOSTING_SELF_APPROVAL      = tostring(var.app_hosting_self_approval)
   } : {}
+
+  app_builder_env = var.enable_app_builder ? {
+    APP_BUILDER_IMAGE_URI       = module.app_builder[0].image_uri
+    APP_BUILDER_ROLE_ARN        = module.app_builder[0].role_arn
+    APP_BUILDER_HARNESS_NAME    = module.app_builder[0].harness_name
+    APP_BUILDER_SUBNETS         = join(",", var.app_builder_subnet_ids)
+    APP_BUILDER_SECURITY_GROUPS = join(",", var.app_builder_security_group_ids)
+  } : {}
 }
 
-module "ecs" {
-  source             = "../../modules/ecs"
-  project            = var.project
-  region             = var.region
-  vpc_id             = module.network.vpc_id
-  public_subnet_ids  = module.network.public_subnet_ids
-  private_subnet_ids = module.network.private_subnet_ids
-  alb_sg_id          = module.network.alb_sg_id
-  web_sg_id          = module.network.web_sg_id
-  server_sg_id       = module.network.server_sg_id
-  execution_role_arn = module.iam.execution_role_arn
-  task_role_arn      = module.iam.task_role_arn
-  web_task_role_arn  = module.iam.web_task_role_arn
-  server_image       = var.server_image
-  web_image          = var.web_image
-  desired_count      = var.desired_count
-  server_cpu         = var.server_cpu
-  server_memory      = var.server_memory
-  web_cpu            = var.web_cpu
-  web_memory         = var.web_memory
-  web_tasks          = var.web_tasks
-  server_tasks       = var.server_tasks
-  enable_https       = local.https_enabled
-  certificate_arn    = var.certificate_arn
-  enable_http2       = var.alb_enable_http2
-
-  namespace_name = local.namespace_name
-
+locals {
   server_env = merge({
     AWS_REGION             = var.region
     PLATFORM               = var.project
@@ -433,9 +473,18 @@ module "ecs" {
     # function a harness with confirm patterns gets as its before_tool_call hook.
     TOOL_APPROVAL_TABLE      = module.tool_approval.table_name
     TOOL_APPROVAL_LAMBDA_ARN = module.tool_approval.lambda_arn
-    TEAM_ROLE_BOUNDARY_ARN   = module.harness_role.boundary_arn
-    POLICY_ENGINE_ID         = var.enable_gateway_policy ? module.policy_engine[0].engine_id : ""
-    MCP_GATEWAY_ARN          = module.mcp_gateway.gateway_arn
+    # Identity gate: the server writes who is in the chat for each running turn
+    # (TURN_PASS_TABLE) and binds it to the role the tool calls must come from.
+    # The Lambda's ARN is for the knowledge base gateways the server creates.
+    IDENTITY_GATE_MODE              = var.identity_gate_mode
+    TURN_PASS_TABLE                 = local.identity_gate_table_name
+    IDENTITY_GATE_LAMBDA_ARN        = local.identity_gate_lambda_arn
+    IDENTITY_GATE_RUNTIME_ROLE      = var.identity_gate_runtime_role_name != "" ? var.identity_gate_runtime_role_name : module.agent_runtime_role.role_name
+    IDENTITY_GATE_SERVER_ROLE       = "${var.project}-ecs-task"
+    IDENTITY_GATE_PLATFORM_GATEWAYS = join(",", var.identity_gate_platform_gateway_ids)
+    TEAM_ROLE_BOUNDARY_ARN          = module.harness_role.boundary_arn
+    POLICY_ENGINE_ID                = var.enable_gateway_policy ? module.policy_engine[0].engine_id : ""
+    MCP_GATEWAY_ARN                 = module.mcp_gateway.gateway_arn
     # Actions the server adds to every team's Cedar policy. Default: the
     # web-search connector's tool, which exists only with the agentcore backend.
     TEAM_SHARED_ACTIONS = join(",", length(var.team_shared_actions) > 0 ? [
@@ -446,12 +495,19 @@ module "ecs" {
     # demo expense amount cap). The server refuses them in a team's tool list
     # because its generated policies have no conditions.
     TEAM_CONDITIONED_ACTIONS = var.demo_tools && length(var.demo_expense_teams) > 0 ? "${var.project}-platform-tools___approve_expense" : ""
-    MCP_GATEWAY_ID           = module.mcp_gateway.gateway_id
-    SKILLS_BUCKET            = module.s3_skills.bucket_name
-    ARTIFACTS_BUCKET         = module.s3_artifacts.bucket_name
-    ARTIFACTS_TABLE          = module.dynamodb.artifacts_table_name
-    USAGE_TABLE              = module.dynamodb.usage_table_name
-    PREFS_TABLE              = module.dynamodb.prefs_table_name
+    DEMO_EXPENSE_TEAMS       = join(",", var.demo_expense_teams)
+    # Personal tool grants: the longest one an admin may give, and the two
+    # values the server needs to write the platform forbid and narrow a grant —
+    # the same ones the gateway policies above use.
+    TOOL_GRANT_MAX_DAYS     = tostring(var.tool_grant_max_days)
+    PLATFORM_ROLE_NAMES     = join(",", local.platform_role_names)
+    REGISTRY_GATEWAY_TARGET = local.registry_target_name
+    MCP_GATEWAY_ID          = module.mcp_gateway.gateway_id
+    SKILLS_BUCKET           = module.s3_skills.bucket_name
+    ARTIFACTS_BUCKET        = module.s3_artifacts.bucket_name
+    ARTIFACTS_TABLE         = module.dynamodb.artifacts_table_name
+    USAGE_TABLE             = module.dynamodb.usage_table_name
+    PREFS_TABLE             = module.dynamodb.prefs_table_name
     # The insights collector runs inside the server task (one per stack; a DDB
     # lease guards a second replica) and reads per-session usage from the
     # vended log group below.
@@ -468,7 +524,38 @@ module "ecs" {
     KNOWLEDGE_SOURCE_BUCKETS = join(",", local.knowledge_source_buckets)
     # The stack's own source bucket, which managed S3 knowledge bases write to.
     KNOWLEDGE_PLATFORM_SOURCE_BUCKET = module.s3_knowledge.source_bucket_name
-  }, local.app_hosting_env)
+  }, local.app_hosting_env, local.app_builder_env)
+}
+
+module "ecs" {
+  source             = "../../modules/ecs"
+  project            = var.project
+  region             = var.region
+  vpc_id             = module.network.vpc_id
+  public_subnet_ids  = module.network.public_subnet_ids
+  private_subnet_ids = module.network.private_subnet_ids
+  alb_sg_id          = module.network.alb_sg_id
+  web_sg_id          = module.network.web_sg_id
+  server_sg_id       = module.network.server_sg_id
+  execution_role_arn = module.iam.execution_role_arn
+  task_role_arn      = module.iam.task_role_arn
+  web_task_role_arn  = module.iam.web_task_role_arn
+  server_image       = var.server_image
+  web_image          = var.web_image
+  desired_count      = var.desired_count
+  server_cpu         = var.server_cpu
+  server_memory      = var.server_memory
+  web_cpu            = var.web_cpu
+  web_memory         = var.web_memory
+  web_tasks          = var.web_tasks
+  server_tasks       = var.server_tasks
+  enable_https       = local.https_enabled
+  certificate_arn    = var.certificate_arn
+  enable_http2       = var.alb_enable_http2
+
+  namespace_name = local.namespace_name
+
+  server_env = local.server_env
 
   web_env = {
     # The web container proxies API calls at runtime rather than baking in a
@@ -508,7 +595,7 @@ module "waf" {
 module "alarms" {
   source                  = "../../modules/alarms"
   project                 = var.project
-  alert_email             = var.alert_email
+  alert_email             = var.alarm_notification_email == "" ? var.alert_email : var.alarm_notification_email
   alb_arn_suffix          = module.ecs.alb_arn_suffix
   target_group_arn_suffix = module.ecs.target_group_arn_suffix
   usage_table_name        = module.dynamodb.usage_table_name

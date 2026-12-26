@@ -23,13 +23,23 @@ def _state_lock(output: str) -> str:
 
 _RULES: tuple[tuple[tuple[str, ...], object], ...] = (
     (
-        ("BucketAlreadyExists", "BucketAlreadyOwnedByYou", "AlreadyExistsException",
+        ("BucketAlreadyExists",),
+        "다른 계정이 이 S3 버킷 이름을 사용 중입니다. 새 스택은 설정 화면 Required 탭에서 "
+        "bucket_suffix 를 -<account-id> 로 지정하고 plan 에서 버킷 변경을 확인하십시오.",
+    ),
+    (
+        ("BucketAlreadyOwnedByYou", "AlreadyExistsException",
          "EntityAlreadyExists"),
         "이 계정에 같은 이름의 리소스가 이미 있습니다. 다른 스택이 `bap-*` 를 쓰고 "
-        "있다면 설정 화면(s)의 Advanced 탭에서 `project` 접두사를 바꾸고, S3 버킷 "
-        "이름만 겹치면 `bucket_suffix` 를 지정하십시오.",
+        "있다면 설정 화면(s)의 Advanced 탭에서 `project` 접두사를 바꾸십시오. S3 버킷 "
+        "이름만 겹치면 기존 state 를 확인하십시오.",
     ),
     (("Error acquiring the state lock",), _state_lock),
+    (
+        ("does not match configured version constraint",),
+        "기존 provider 잠금 버전이 현재 스택의 요구 버전과 다릅니다. "
+        "스택 디렉터리에서 기존 backend 설정으로 `terraform init -upgrade`를 실행하십시오.",
+    ),
     (
         ("Inconsistent dependency lock file", "Backend initialization required",
          "Module not installed", "please run \"terraform init\""),
@@ -58,6 +68,11 @@ _RULES: tuple[tuple[tuple[str, ...], object], ...] = (
         ("ConflictException", "another operation is in progress"),
         "AWS 가 직전 작업을 아직 정리하고 있습니다 (게이트웨이 삭제 후 ~2초). "
         "잠시 후 재시도하십시오.",
+    ),
+    (
+        ("qemu: uncaught target signal 11",),
+        "QEMU 이미지 빌드가 중단됐습니다. DEPLOYMENT.md 4단계의 x86_64 "
+        "CodeBuild 절차로 server와 web 이미지를 빌드하십시오.",
     ),
     (
         ("exec format error", "CannotPullContainerError"),

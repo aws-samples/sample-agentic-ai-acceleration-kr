@@ -15,6 +15,7 @@ wrong:
 """
 import os
 import re
+import shlex
 import sys
 
 import pytest
@@ -131,6 +132,30 @@ def test_image_build_always_targets_linux_amd64():
         assert cmd.argv[cmd.argv.index("--platform") + 1] == "linux/amd64"
 
 
+@pytest.mark.parametrize(("installed", "requested", "expected"), [
+    (("docker", "finch", "podman"), "", "docker"),
+    (("finch", "podman"), "", "finch"),
+    (("podman",), "", "podman"),
+    (("docker", "finch", "podman"), "podman", "podman"),
+])
+def test_login_build_and_push_use_the_selected_cli(monkeypatch, installed, requested, expected):
+    monkeypatch.setenv("CONTAINER_CLI", requested)
+    monkeypatch.setattr(envmod.shutil, "which", lambda cli: cli if cli in installed else None)
+    login, *commands = stepsmod.build_commands(FULL, "images", {"account_id": "123456789012"})
+    assert f"| {expected} login --username AWS --password-stdin " in login.argv[-1]
+    assert [c.argv[:2] for c in commands] == [(expected, "build"), (expected, "push")] * 2
+    for build, push in zip(commands[::2], commands[1::2]):
+        assert build.argv[2:4] == ("--platform", "linux/amd64")
+        assert push.argv[-1] == build.argv[-2]
+        assert push.argv[2:-1] == (("--platform", "linux/amd64") if expected == "finch" else ())
+
+
+def test_unknown_container_cli_is_rejected(monkeypatch):
+    monkeypatch.setenv("CONTAINER_CLI", "unknown")
+    with pytest.raises(ValueError, match="CONTAINER_CLI"):
+        envmod.container_cli()
+
+
 def test_memory_creation_pins_expiry_to_365_days():
     cmd = stepsmod.build_plan(FULL).by_id("memory").action
     assert "--event-expiry-duration" in cmd.argv
@@ -217,6 +242,17 @@ def test_bootstrap_initialises_before_it_applies():
     assert init < apply
     assert "&&" in shown, "apply must not run if init failed"
     assert shown.count("-chdir=") == 2
+
+
+def test_bootstrap_preserves_paths_and_settings_as_single_arguments(tmp_path, monkeypatch):
+    stack = tmp_path / "my checkout" / "infra" / "envs" / "standalone"
+    monkeypatch.setattr(envmod.Env, "tf_dir", property(lambda _: stack))
+    monkeypatch.setattr(stepsmod, "resolve_project", lambda _: ("example project", ""))
+    script = stepsmod._bootstrap_command(FULL).argv[2]
+    init, apply = script.split(" && ")
+    chdir = "-chdir=" + str(stack.parents[1] / "bootstrap")
+    assert shlex.split(init) == ["terraform", chdir, "init", "-input=false"]
+    assert shlex.split(apply) == ["terraform", chdir, "apply", "-auto-approve", "-var", "project=example project"]
 
 
 

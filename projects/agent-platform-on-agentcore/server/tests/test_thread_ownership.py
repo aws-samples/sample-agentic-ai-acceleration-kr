@@ -119,7 +119,7 @@ class _CapturingTable:
     def __init__(self):
         self.item = None
 
-    def put_item(self, Item):  # noqa: N803 — boto3's parameter name
+    def put_item(self, Item, ConditionExpression, **kwargs):  # noqa: N803 — boto3's parameter name
         self.item = Item
 
 
@@ -143,6 +143,8 @@ class StubStreamingService:
     """
 
     def __init__(self, thread_service):
+        from services.run_broker import RunBroker
+        self.run_broker = RunBroker()
         self.thread_service = thread_service
         self.calls = []
 
@@ -304,30 +306,10 @@ def test_admin_may_use_anyones_thread(method, template, body, app):
     assert response.status_code not in (401, 403), response.text
 
 
-UPLOAD = ("POST", "/threads/{tid}/attachments", None)
-
-
-@pytest.mark.parametrize("method,template,body",
-                         [r for r in THREAD_ROUTES if r != UPLOAD],
-                         ids=lambda v: str(v))
+@pytest.mark.parametrize("method,template,body", THREAD_ROUTES, ids=lambda v: str(v))
 def test_a_missing_thread_is_404(method, template, body, app):
-    response = _request(
-        _client(app, OWNER), method, template.format(tid="t-nope"), body
-    )
-
+    response = _request(_client(app, OWNER), method, template.format(tid="t-nope"), body)
     assert response.status_code == 404, response.text
-
-
-def test_an_upload_to_a_thread_not_created_yet_is_accepted(app):
-    """A new chat attaches before its first turn, under the id the browser
-    picked; that turn creates the thread (and checks the owner). A 404 here
-    made attaching on a new chat fail."""
-    method, template, body = UPLOAD
-    response = _request(
-        _client(app, OWNER), method, template.format(tid="t-nope"), body
-    )
-
-    assert response.status_code == 200, response.text
 
 
 @pytest.mark.parametrize("method,template,body", THREAD_ROUTES,
@@ -476,11 +458,14 @@ def test_an_admin_can_stream_in_its_own_thread(app, repo):
     assert response.status_code == 200
 
 
-def test_streaming_a_new_thread_id_creates_it_owned(app, repo):
-    response = _client(app, OTHER).post("/threads/t-fresh/runs/stream", json={})
-
-    assert response.status_code == 200
-    assert repo.owner_of("t-fresh") == OTHER.sub
+def test_new_turns_use_an_allocated_id_and_deletion_retires_it(app, repo):
+    client = _client(app, OTHER)
+    assert client.post("/threads/t-fresh/runs/stream", json={}).status_code == 404
+    thread_id = client.post("/threads", json={}).json()["thread_id"]
+    assert repo.owner_of(thread_id) == OTHER.sub
+    assert client.post(f"/threads/{thread_id}/stream", json={}).status_code == 200
+    assert client.delete(f"/threads/{thread_id}").status_code == 200
+    assert client.post(f"/threads/{thread_id}/stream", json={}).status_code == 404
 
 
 def test_streaming_passes_the_actor_and_the_owner(app):

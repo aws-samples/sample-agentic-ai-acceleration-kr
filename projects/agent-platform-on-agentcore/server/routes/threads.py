@@ -32,8 +32,8 @@ import unicodedata
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Request, File, UploadFile
 from fastapi.responses import StreamingResponse, Response
-from typing import Literal, Optional, Dict, Any
-from pydantic import BaseModel
+from typing import Literal, List, Optional, Dict, Any, Union
+from pydantic import BaseModel, Field
 from models import (
     Thread,
     ThreadStatus,
@@ -41,6 +41,7 @@ from models import (
     StreamRequest,
 )
 from core.auth import AuthUser, current_user
+from models.common import StreamConfig
 from core.dependencies import (
     thread_service,
     streaming_service,
@@ -51,17 +52,21 @@ from core.dependencies import (
 from agents.agentcore_client import AgentCoreClient
 from services.audit_service import audit
 from services.tool_approval_service import AlreadyDecided, NoSuchCall
-from models.attachment import Attachment, UnsupportedAttachment
+from models.attachment import MAX_BYTES, Attachment, UnsupportedAttachment
 from services.attachment_service import AttachmentNotFound, AttachmentsNotConfigured
 from services.browser_screenshot_service import (
     ScreenshotNotFound,
+    ScreenshotUnavailable,
     ScreenshotsNotConfigured,
 )
 from services.budget_service import BudgetExceeded
 from services.streaming_service import AgentNotApproved, SSE_HEADERS
 import services.streaming_service as streaming_module
+from services import turn_queue
+from repositories.thread_repository import ThreadConflict, ThreadTooLarge
 from services.run_broker import RunAlreadyActive
-from services.run_leases import FORWARDED_HEADER, forward_cancel, open_peer_stream
+from services.run_leases import RunLeaseUnavailable
+from services.run_leases import FORWARDED_HEADER, RUN_ID_HEADER, forward_cancel, open_peer_stream
 from services.agent_access import AgentTargetMismatch
 from services.thread_service import (
     ThreadAgentMismatch,
@@ -110,8 +115,19 @@ def get_thread(
     thread_id: str,
     user: AuthUser = Depends(current_user),
 ):
-    """Get thread by ID"""
-    return _owned(thread_id, user)
+    """Get thread by ID, repairing a busy row stranded by a killed task."""
+    thread = _owned(thread_id, user)
+    if thread.status == ThreadStatus.BUSY:
+        broker = streaming_service.run_broker
+        if broker.leases and not broker.get(thread_id):
+            try:
+                repaired = broker.leases.interrupt_orphan(thread_id)
+            except Exception:
+                logger.warning("Could not check the busy status of thread %s", thread_id, exc_info=True)
+            else:
+                if repaired:
+                    return _owned(thread_id, user)
+    return thread
 
 
 @router.get("")
@@ -154,16 +170,16 @@ def create_thread(
     """Create a new thread owned by the caller"""
     # The owner comes from the verified token, never from thread_data: the body
     # is stored as the thread's `values` and is entirely caller-controlled.
-    return thread_service.create_thread(
-        owner_sub=user.sub,
-        thread_data=_client_values(thread_data),
-    )
+    try:
+        return thread_service.create_thread(owner_sub=user.sub, thread_data=_client_values(thread_data))
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
 
 # Thread values only the server writes. The transcript is what later reads trust
 # — a stored tool result names the screenshot object to serve back, for one —
 # so a client may not replace it wholesale; turns add to it through the stream.
-_SERVER_ONLY_VALUES = ("messages",)
+_SERVER_ONLY_VALUES = ("messages", "mcpApps")
 
 
 def _client_values(values: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -198,17 +214,16 @@ def update_thread_state(
     try:
         thread = thread_service.update_thread_state(thread_id, update)
         return thread
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
 async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
-    """Shared body of the two streaming routes.
-
-    Not `_owned`: the client chooses the thread id and a first turn legitimately
-    creates it, so the check lives in `get_or_create_thread` — unknown id means
-    "make it, owned by the caller", not 404.
-    """
+    """Start a turn in a thread allocated by POST /threads."""
     try:
         return await streaming_service.stream_thread_execution(
             thread_id,
@@ -219,6 +234,8 @@ async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
             owner_sub=user.sub,
             caller=user,
         )
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     except ThreadForbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except AgentNotApproved as exc:
@@ -242,6 +259,10 @@ async def _stream(thread_id: str, request: StreamRequest, user: AuthUser):
         # thread's state rather than a permission failure. The client turns this
         # into "start a new chat", which is the only resolution.
         raise HTTPException(status_code=409, detail=str(exc))
+    except RunLeaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RunAlreadyActive as exc:
         # 409 like ThreadAgentMismatch: the thread is the caller's, but it is
         # already running a turn. A second tab sent this; it should attach
@@ -267,6 +288,81 @@ async def stream_thread_direct(
 ):
     """Stream thread execution (direct endpoint)"""
     return await _stream(thread_id, request, user)
+
+
+class QueuedMessage(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    content: Union[str, List[Dict[str, Any]]]
+
+
+class QueueTurnRequest(BaseModel):
+    message: QueuedMessage
+    config: Optional[StreamConfig] = None
+
+
+def _own_thread(thread_id: str, user: AuthUser) -> Thread:
+    """The caller's own thread. An admin is somebody else here: a queued request
+    runs with its sender's rights, so only the owner may add or release one."""
+    try:
+        return thread_service.require_owned(thread_id, user.sub, is_admin=False)
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ThreadForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+def _run_in_flight(thread_id: str) -> bool:
+    broker = streaming_service.run_broker
+    if broker.get(thread_id) is not None:
+        return True
+    try:
+        return broker.remote_holder(thread_id) is not None
+    except Exception:
+        # Unknown: say no, and the start that follows is refused by the claim.
+        logger.warning("Run lease for thread %s unreadable", thread_id, exc_info=True)
+        return False
+
+
+@router.post("/{thread_id}/queued-turns")
+async def queue_turn(thread_id: str, body: QueueTurnRequest, user: AuthUser = Depends(current_user)):
+    """Send a request while the agent is still working (services/turn_queue.py).
+
+    `started` is true when nothing was running any more and the queue began to
+    move at once: the turn may end while this request is on its way.
+    """
+    await asyncio.to_thread(_own_thread, thread_id, user)
+    try:
+        thread = await asyncio.to_thread(
+            turn_queue.add, thread_service, thread_id, body.message.model_dump(),
+            body.config.model_dump(exclude_none=True) if body.config else {},
+        )
+    except turn_queue.QueueRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ThreadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # Checked after the write, never before: a run that ends in between has
+    # already looked at the queue or is about to, and one of the two sees it.
+    started = False
+    if not await asyncio.to_thread(_run_in_flight, thread_id):
+        started = await streaming_service.start_queued_turn(thread_id, user)
+    return {"queued_turns": thread.queued_turns, "started": started}
+
+
+@router.delete("/{thread_id}/queued-turns/{message_id}")
+def drop_queued_turn(thread_id: str, message_id: str, user: AuthUser = Depends(current_user)):
+    """Take a waiting request back. One that already started is not in the list,
+    and stopping it is the run's own Stop."""
+    _own_thread(thread_id, user)
+    try:
+        return {"queued_turns": turn_queue.remove(thread_service, thread_id, message_id).queued_turns}
+    except ThreadNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ThreadConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _run_holder(thread_id: str, request: Request) -> Optional[str]:
@@ -327,34 +423,32 @@ async def attach_thread_run(thread_id: str, request: Request, user: AuthUser = D
     return StreamingResponse(body(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> bool:
-    """Stop the thread's run wherever it is: here, on its holder, or by flag."""
-    if streaming_service.run_broker.cancel(thread_id, owner_sub=user.sub):
-        return True
-    holder = _run_holder(thread_id, request)
-    if not holder:
-        return False
-    stopped = forward_cancel(
-        holder, f"{router.prefix}/{thread_id}/runs/cancel", request.headers.get("authorization")
-    )
-    if stopped is not None:
-        return stopped
-    # The holder is unreachable: leave the Stop on its lease, which it reads
-    # on its next renewal (RUN_HEARTBEAT_SECONDS).
+def _cancel_run(thread_id: str, user: AuthUser, request: Request) -> Optional[str]:
+    """Return the exact run stopped. Pin it before any network handoff."""
+    broker = streaming_service.run_broker
+    local = broker.get(thread_id)
+    forwarded = request.headers.get(FORWARDED_HEADER)
+    target = request.headers.get(RUN_ID_HEADER) if forwarded else None
+    if forwarded and not target:
+        return None
+    if local is not None:
+        run_id = target or local.run_id
+        return run_id if broker.cancel(thread_id, owner_sub=user.sub, run_id=run_id) else None
+    if forwarded or broker.leases is None:
+        return None
     try:
-        return streaming_service.run_broker.leases.request_cancel(thread_id, user.sub)
+        remote = broker.leases.remote_run(thread_id)
+        if not remote:
+            return None
+        run_id = remote["run_id"]
+        stopped = forward_cancel(remote["holder"], f"{router.prefix}/{thread_id}/runs/cancel",
+                                 request.headers.get("authorization"), run_id)
+        if stopped is None:
+            stopped = broker.leases.request_cancel(thread_id, run_id, user.sub)
+        return run_id if stopped else None
     except Exception:
-        logger.warning("Could not flag the run on thread %s for a Stop", thread_id, exc_info=True)
-        return False
-
-
-def _owns(thread_id: str, user: AuthUser) -> bool:
-    """Whether the caller is the thread's owner — not admin, not "no such thread"."""
-    try:
-        thread_service.require_owned(thread_id, user.sub, is_admin=False)
-        return True
-    except (ThreadNotFound, ThreadForbidden):
-        return False
+        logger.warning("Could not stop run on thread %s", thread_id, exc_info=True)
+        return None
 
 
 @router.post("/{thread_id}/runs/cancel")
@@ -374,19 +468,13 @@ def cancel_thread_run(thread_id: str, request: Request, user: AuthUser = Depends
         # bound to its reserver, so it can only ever cancel this caller's run.
         if exc.status_code != 404:
             raise
-    cancelled = _cancel_run(thread_id, user, request)
-    # A harness tool call may be waiting on a confirmation card. The run's own
-    # task refuses it as it stops; said here as well because this request may
-    # have landed on another task, and the waiting hook reads only the table.
-    # Only for the caller's own conversation: the not-found pass above lets any
-    # signed-in user reach this line with someone else's thread id, and an
-    # admin's pass does not make them the person the card asks.
-    if tool_approval_service.configured and (cancelled or _owns(thread_id, user)):
+    run_id = _cancel_run(thread_id, user, request)
+    if run_id and tool_approval_service.configured:
         try:
-            tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id))
+            tool_approval_service.deny_all_pending(AgentCoreClient._session_id(thread_id), run_id=run_id)
         except Exception:
             logger.warning("Could not release tool confirmations on thread %s", thread_id, exc_info=True)
-    return {"cancelled": cancelled}
+    return {"cancelled": bool(run_id)}
 
 
 class ToolApprovalDecision(BaseModel):
@@ -471,18 +559,10 @@ def upload_attachment(
     body, which put the ownership read and the S3 write on the event loop; the
     upload is already spooled, so it is read synchronously on the threadpool.
 
-    A thread that does not exist yet is accepted. A new chat uploads before its
-    first turn, under the id the browser picked, and the thread only comes into
-    being when that turn runs get_or_create_thread — which is also where
-    ownership is enforced. Refusing it made attaching on a new chat a 404.
+    New chats allocate the thread before uploading the first attachment.
     """
-    try:
-        thread_service.require_owned(thread_id, user.sub, is_admin=user.is_admin)
-    except ThreadNotFound:
-        pass
-    except ThreadForbidden as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    body = file.file.read()
+    _owned(thread_id, user)
+    body = file.file.read(MAX_BYTES + 1)
     try:
         return attachment_service.store(thread_id, file.filename or "file", body)
     except AttachmentsNotConfigured as exc:
@@ -542,22 +622,21 @@ def get_browser_screenshot(
 ):
     """The PNG a `browser_screenshot` tool call captured, by tool call id.
 
-    Addressed by tool call rather than by S3 key so that owning the thread is the
-    only thing the caller needs to prove — see browser_screenshot_service. The
-    key lives in the thread's own stored messages, which is also why this only
+    The service checks the stored tool call and the gateway's capture scope
+    against the owned thread. The key lives in its messages, which is why this only
     answers once the turn has been persisted: mid-stream the UI still has the
     Lambda's presigned URL and uses that.
     """
     thread = _owned(thread_id, user)
     try:
         body = browser_screenshot_service.fetch(
-            (thread.values or {}).get("messages") or [], tool_call_id
+            (thread.values or {}).get("messages") or [], tool_call_id, AgentCoreClient._session_id(thread_id)
         )
-    except ScreenshotsNotConfigured as exc:
+    except (ScreenshotsNotConfigured, ScreenshotUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ScreenshotNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
     # No Content-Disposition: this is rendered inline in a chat bubble, never
     # downloaded, and the filename is a millisecond timestamp nobody wants.
-    return Response(content=body, media_type="image/png")
+    return Response(content=body, media_type="image/png", headers={"Cache-Control": "private, no-store"})

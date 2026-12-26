@@ -1,9 +1,9 @@
 "use client";
 
-import { BuildingComplex } from "lucide-react";
 import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { PageBody, PageHeader } from "@/app/components/PageHeader";
+import { OperationsHeader } from "@/app/components/OperationsHeader";
+import { PageBody } from "@/app/components/PageHeader";
 import { useRequireRole } from "@/app/components/AppShell";
 import { OrgDirectory } from "./components/OrgDirectory";
 import { viewFromParams } from "./orgTable.mjs";
@@ -19,7 +19,7 @@ function OrgPageInner() {
   const params = useSearchParams();
   return (
     <>
-      <PageHeader icon={BuildingComplex} title="조직" hint="팀과 사용자를 관리합니다." />
+      <OperationsHeader />
       <PageBody>
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           <OrgDirectory initial={viewFromParams(new URLSearchParams(params.toString()))} />

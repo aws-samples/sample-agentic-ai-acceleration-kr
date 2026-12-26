@@ -43,3 +43,22 @@ export function fileFillsPanel(filename) {
   const extension = filename?.split(".").pop()?.toLowerCase() ?? "";
   return extension === "html" || extension === "htm";
 }
+
+/** Past this an inline picture is a download nobody asked for; the card stays plain. */
+const CARD_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Whether an artifact's card in the chat shows the image itself.
+ *
+ * A harness cannot hand a screenshot back as an image — its browser tool answers
+ * with the path it saved to, and InvokeHarness carries only text and json — so
+ * the swept file is the only place the picture exists. A card that names the file
+ * leaves it one click away; for an image, the image is the summary.
+ * @param {{kind?: string, filename?: string, sizeBytes?: number, stored?: boolean}} artifact
+ * @returns {boolean}
+ */
+export function cardShowsImage(artifact) {
+  if (artifact?.kind !== "file" || artifact.stored === false) return false;
+  if ((artifact.sizeBytes ?? 0) > CARD_IMAGE_MAX_BYTES) return false;
+  return fileRendererFor(artifact.filename) === "image";
+}

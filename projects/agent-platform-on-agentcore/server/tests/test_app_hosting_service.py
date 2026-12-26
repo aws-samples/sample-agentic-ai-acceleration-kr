@@ -7,7 +7,7 @@ import pytest
 from app_hosting_fakes import ADMIN, ADMIN2, MEMBER, NONCE, OUTSIDER, OWNER, PAGE, bundle, created, make_service
 from core.auth import AuthUser
 from models.hosted_app import PublishBody
-from services.app_hosting_service import AppBusy, AppForbidden, AppInvalid, AppNotFound, safe_path
+from services.app_hosting_service import AppBusy, AppForbidden, AppInvalid, AppNotFound, RevocationPending, safe_path
 from services.app_site_store import PREVIEW, PRODUCTION, HostingNotConfigured
 
 SITE = "demo.apps.example.com"
@@ -386,8 +386,48 @@ def test_a_failed_revocation_does_not_undo_the_narrowing():
     service = make_service()
     created(service)
     publish(service, OWNER, "team", "hr")
-    service.fakes.store.revoke = lambda app_id=None: (_ for _ in ()).throw(RuntimeError("kvs down"))
-    assert publish(service, OWNER, "private").visibility == "private"
+    revoke = service.store.revoke
+    service.store.revoke = lambda app_id=None: (_ for _ in ()).throw(RuntimeError("kvs down"))
+    with pytest.raises(RevocationPending):
+        publish(service, OWNER, "private")
+    assert service.repository.get("demo").revocation_pending
+    assert service.repository.get("demo").visibility == "private"
+    service.store.revoke = revoke
+    service.reconcile()
+    assert not service.repository.get("demo").revocation_pending
+    assert "nb:demo" in revoked(service)
+
+
+def test_global_revocation_is_retried_after_the_edge_recovers(monkeypatch):
+    service = make_service()
+    with monkeypatch.context() as m:
+        def unavailable(*args):
+            raise RuntimeError("kvs down")
+        m.setattr(service.store, "revoke", unavailable)
+        service.people_changed("team changed")
+        assert service.repository.pending_global_revocation()
+    service.reconcile()
+    assert "nb:*" in revoked(service)
+    assert service.repository.pending_global_revocation() is None
+
+
+def test_delete_retries_unlisted_bundles_after_an_archive_failure(monkeypatch):
+    service = make_service()
+    created(service)
+    s3 = service.fakes.s3
+    s3.objects["apps/demo/v0.zip"] = b"older"
+    s3.objects["thumbs/demo/v0.jpg"] = b"older-thumb"
+    with monkeypatch.context() as m:
+        def fail_copy(**kwargs):
+            raise RuntimeError("archive unavailable")
+        m.setattr(s3, "copy_object", fail_copy)
+        with pytest.raises(RuntimeError):
+            service.delete(OWNER, "demo")
+    assert service.repository.get("demo").status == "deleting"
+    service.reconcile()
+    assert service.repository.get("demo") is None
+    assert all(k.startswith("deleted/demo/") for k in s3.objects)
+    assert b"older" in s3.objects.values()
 
 
 def test_a_member_removed_outside_the_platform_is_noticed_on_the_next_pass():
@@ -853,8 +893,8 @@ def test_a_losing_upload_never_overwrites_the_bundle_the_winner_recorded():
     real_new_version = service._new_version
     raced = []
 
-    def racing_new_version(app, user, validated):
-        version = real_new_version(app, user, validated)
+    def racing_new_version(app, user, validated, *rest):
+        version = real_new_version(app, user, validated, *rest)
         if not raced:                                    # another upload lands first, computing the same number
             raced.append(True)
             service.add_version(OWNER, "demo", bundle(page=page(3)), "demo.zip")
@@ -892,3 +932,21 @@ def test_a_demoted_admin_cannot_change_someone_elses_app_but_the_owner_still_can
     with pytest.raises(AppForbidden):
         service.publish(ADMIN, "demo", PublishBody(visibility="private"))
     service.publish(OWNER, "demo", PublishBody(visibility="private"))
+
+
+def test_entra_membership_for_list_ticket_and_team_publication_uses_current_mapped_groups(monkeypatch):
+    import core.auth as auth
+    monkeypatch.setattr(auth, "entra_team_resolver", lambda ids: ["hr"] if "g-hr" in ids else [])
+    service = with_people({"member": Person("admin")})  # stale prior login, now a regular user
+    member = AuthUser(sub="member", username="m", provider="entra", role="user",
+                      groups=auth.with_entra_teams(["g-hr"]))
+    app = created(service, member)
+    publish(service, member, "team", "hr")
+    with pytest.raises(AppForbidden):
+        service.publish(member, app.app_id, PublishBody(visibility="team", team="sales"))
+    other = member.model_copy(update={"sub": "colleague"})
+    app = service.repository.get(app.app_id)
+    assert service.can_view(app, other) and can_open(service, other)
+    assert not can_open(service, other, PREVIEW_SITE)
+    removed = other.model_copy(update={"groups": []})
+    assert not service.can_view(app, removed) and not can_open(service, removed)

@@ -2,7 +2,7 @@
 
 이 문서는 터미널 UI(TUI) 인스톨러 `./install.sh` 로 플랫폼의 **기반 배포**를 끝내는 방법을
 화면 순서대로 설명합니다. 기반 배포가 끝나면 로그인, Harness 에이전트, Registry, Gateway 툴,
-Knowledge Base, Insights 를 바로 사용할 수 있습니다. 각 단계가 뒤에서 어떤 AWS 리소스를
+Knowledge Base, 운영 메뉴를 바로 사용할 수 있습니다. 각 단계가 뒤에서 어떤 AWS 리소스를
 만드는지, 그리고 인스톨러 없이 같은 작업을 손으로 하는 명령은
 [`DEPLOYMENT.md`](../DEPLOYMENT.md) 에 정리되어 있으니 필요할 때 함께 참고하세요.
 
@@ -20,7 +20,7 @@ AWS 와 로컬 파일을 실제로 조회해서 "이 단계는 이미 끝났는�
 | 항목 | 확인 방법 |
 | --- | --- |
 | Python 3.13 | `python3.13 --version`. 실행 파일 이름이 다르면 `PYTHON_BIN=python3 ./install.sh` 처럼 지정합니다 |
-| Terraform 1.6 이상, AWS CLI v2, Docker | 인스톨러의 첫 단계가 세 도구의 존재를 자동으로 검사합니다 |
+| Terraform 1.6 이상, AWS CLI v2, Docker·Finch·Podman 중 하나 | 인스톨러의 첫 단계가 세 도구의 존재를 자동으로 검사합니다 |
 | AWS 자격 증명 | `aws sts get-caller-identity` 가 배포할 계정을 돌려주는지 확인합니다 |
 | 리전 | 기본값은 `ap-northeast-1`(도쿄)입니다. 바꾸려면 설정 화면 Advanced 탭에서 `region` 과 `azs` 를 함께 수정합니다 |
 | Bedrock 모델 접근 | Amazon Bedrock 콘솔의 Model access 에서 Anthropic Claude 모델을 켜 둡니다 |
@@ -28,8 +28,9 @@ AWS 와 로컬 파일을 실제로 조회해서 "이 단계는 이미 끝났는�
 | 서비스 할당량 | 배포하는 리전에 VPC 1개, NAT 게이트웨이용 Elastic IP 1개가 더 필요합니다. 기본 한도는 리전당 VPC 5개, Elastic IP 5개입니다 |
 
 자격 증명은 관리자 수준이어야 합니다. 배포 과정에서 IAM 역할, VPC, ECS, Cognito, AgentCore
-리소스를 모두 만들기 때문입니다. Docker 는 `linux/amd64` 이미지를 빌드할 수 있으면 되고,
-Apple Silicon 에서도 인스톨러가 플랫폼 플래그를 자동으로 붙이므로 별도 설정은 필요 없습니다.
+리소스를 모두 만들기 때문입니다. 인스톨러는 Docker, Finch, Podman 순서로 설치된 CLI를 선택합니다.
+`CONTAINER_CLI=podman ./install.sh`처럼 지정할 수도 있습니다. Apple Silicon에서 QEMU가
+web 빌드 중 종료되면 x86_64 CodeBuild 절차를 사용하세요. [배포 가이드 4단계](../DEPLOYMENT.md#4-이미지-빌드와-서비스-기동)
 
 할당량은 1차 apply 가 NAT 게이트웨이를 만드는 시점에야 드러나므로 미리 확인해 두는 편이
 좋습니다. Elastic IP 가 이미 5개라면 Service Quotas 에서 한도를 올려 둡니다. 보통 몇 분 안에
@@ -117,7 +118,8 @@ Python 은 건드리지 않으며, 이후 `installer/requirements.txt` 가 바�
 
 ### 0. 사전 점검
 
-`terraform`, `aws`, `docker` 가 PATH 에 있는지, 그리고 `sts get-caller-identity` 가 성공하는지
+Terraform, AWS 및 컨테이너 CLI가 PATH에 있는지, `registry_python_bin`의 Python에서
+boto3와 botocore ≥ 1.43.78을 쓸 수 있는지, `sts get-caller-identity`가 성공하는지
 확인하는 단계입니다. 따로 실행하는 명령은 없으며 `Enter` 는 재점검과 같습니다. 이 단계가
 `대기` 라면 비고에 빠진 도구나 자격 증명 오류가 적혀 있습니다.
 
@@ -136,7 +138,7 @@ Python 은 건드리지 않으며, 이후 `installer/requirements.txt` 가 바�
 
 ### 3. Transaction Search (직접 실행)
 
-Insights 의 Trace 패널은 CloudWatch Logs 에서 스팬을 읽는데, AgentCore 는 계정·리전 단위로
+에이전트 현황의 대화 추적 화면은 CloudWatch Logs 에서 스팬을 읽는데, AgentCore 는 계정·리전 단위로
 Transaction Search 가 켜져 있어야 스팬을 내보냅니다. 이 설정은 샘플링 비율이 과금에 직접
 연결되는 결정이라 **인스톨러가 대신 실행하지 않습니다.** 단계를 선택하면 아래 패널에 실행할
 명령이 표시됩니다.
@@ -182,12 +184,16 @@ aws xray update-indexing-rule --name Default --region "${REGION}" \
 `infra/envs/standalone/variables.tf` 를 읽어 자동으로 구성되므로, 변수가 추가되면 폼에도 그대로
 나타납니다.
 
-**Required 탭**에는 Terraform 이 기본값 없이 요구하는 네 개의 변수(Cognito 초기 사용자 두
-명의 이메일과 비밀번호)와, 기본값은 있지만 직접 정하는 것이 좋은 `bedrock_model_id` 가
-있습니다. `*` 가 붙은 항목을 비워 두면 저장이 거부됩니다. 비밀번호는 Cognito 정책에 따라
+**Required 탭**에서 초기 사용자 두 명의 이메일·비밀번호, 기본 모델, ALB 접근 대역과
+TLS 설정, S3 버킷 접미사를 확인합니다. `*`가 붙은 항목은 값을 입력해야 저장할 수 있습니다.
+비밀번호는 Cognito 정책에 따라
 8자 이상이고 대문자, 소문자, 숫자를 포함해야 하며, 입력하는 즉시 아래에 검증 결과가 나타납니다.
 
 ![설정: Required 탭, 짧은 비밀번호에 검증 메시지](images/installer/03-settings-required.png)
+
+새 배포는 Required 탭에서 **새 스택에 계정 ID 접미사 사용**을 누릅니다. Terraform이
+`bucket_suffix`의 `-<account-id>`를 배포 계정 ID로 바꿉니다. 기존 배포의 설정을 복원할 때는
+기존 접미사를 유지합니다.
 
 **Advanced 탭**에는 나머지 변수가 모두 있습니다. 자주 수정하게 되는 항목은 다음과 같습니다.
 
@@ -195,10 +201,7 @@ aws xray update-indexing-rule --name Default --region "${REGION}" \
 | --- | --- |
 | `project` | 같은 계정에 이미 `bap-*` 리소스가 있을 때. 바꾸면 모든 리소스 이름과 state 버킷 이름이 함께 바뀝니다 |
 | `region`, `azs` | 도쿄가 아닌 리전에 올릴 때. 둘을 함께 수정합니다 |
-| `alb_ingress_cidrs` | ALB 접근을 사내 대역 등으로 제한할 때 |
-| `certificate_arn`, `public_host` | ALB 에서 TLS 를 종료할 때. Entra ID 로그인을 쓰려면 HTTPS 가 필요합니다 |
 | `activate_cost_allocation_tags` | 빈 계정에서 1차 apply 가 Billing 태그 활성화에 실패하면 `false` 로 두고, 하루쯤 뒤 `true` 로 되돌립니다 |
-| `bucket_suffix` | S3 버킷 이름이 전역에서 이미 사용 중일 때 |
 | `enable_agent_registry` | 조직 SCP 가 Agent Registry API 를 막고 있을 때 `false` |
 
 ![설정: Advanced 탭](images/installer/04-settings-advanced.png)
@@ -300,7 +303,7 @@ Terraform 이 넣어 준 환경 변수를 사용하므로, 이 파일을 고쳐�
 terraform -chdir=infra/envs/standalone output -raw alb_url
 ```
 
-로그인이 되면 Knowledge, Insights, Registry 화면이 비어 있는 상태로 열립니다. 터미널에서
+로그인이 되면 Knowledge, 운영, Registry 화면이 비어 있는 상태로 열립니다. 터미널에서
 확인하려면 로그인 API 로 토큰을 받아 설정 API 를 호출해 봅니다.
 
 ```bash
@@ -330,7 +333,8 @@ Harness 에이전트는 이 시점부터 바로 만들어 사용할 수 있습�
 | --- | --- |
 | `Inconsistent dependency lock file`, `Backend initialization required` | 그 디렉터리에서 `terraform init` 이 필요합니다. 5번 단계를 실행하거나 직접 init 합니다 |
 | `Error acquiring the state lock` | 이전 실행이 강제 종료되어 잠금이 남았습니다. 출력에서 ID 를 찾아 `terraform force-unlock <ID>` 를 실행합니다 |
-| `BucketAlreadyExists`, `AlreadyExistsException` 등 | 같은 이름의 리소스가 이미 있습니다. Advanced 탭에서 `project` 또는 `bucket_suffix` 를 바꿉니다 |
+| `BucketAlreadyExists` | 다른 계정이 S3 버킷 이름을 사용 중입니다. 새 스택의 `bucket_suffix`에 `-<account-id>`를 지정합니다 |
+| `BucketAlreadyOwnedByYou`, `AlreadyExistsException` | 내 계정의 기존 리소스와 겹칩니다. 배포할 스택의 `project`와 Terraform state를 확인합니다 |
 | `no valid credential sources`, `ExpiredToken` | 자격 증명이 없거나 만료되었습니다. `aws sso login` 또는 `AWS_PROFILE` 을 확인합니다 |
 | `ConflictException`, `another operation is in progress` | AWS 가 직전 작업을 아직 정리하는 중입니다. 잠시 후 재시도합니다 |
 | `exec format error`, `CannotPullContainerError` | 이미지 아키텍처가 맞지 않습니다. `linux/amd64` 로 다시 빌드합니다 |
@@ -354,7 +358,7 @@ apply 도중에 취소하면 state 잠금이 남을 수 있는데, 이 경우 �
 은 태그 키가 청구 데이터에 한 번 나타난 뒤에야 활성화를 받아 주기 때문입니다. Advanced 탭에서
 `activate_cost_allocation_tags` 를 `false` 로 저장하고 1차 apply 를 다시 실행하세요. 플랫폼을
 하루쯤 사용한 뒤 `true` 로 되돌리고 2차 apply 단계를 한 번 더 실행하면 에이전트별 청구 비용이
-Insights 에 나타납니다.
+에이전트 현황에 나타납니다.
 
 ---
 
@@ -389,7 +393,7 @@ Insights 에 나타납니다.
 1. Terraform 밖에서 만든 것들(웹 화면에서 만든 Harness 와 Knowledge Base, 내장 툴 게이트웨이,
    Runtime 에이전트, Memory)을 지웁니다. 순서는 [`DEPLOYMENT.md` 의 삭제](../DEPLOYMENT.md#삭제)를
    따릅니다.
-2. Insights 가 Runtime 사용량 로그를 모으기 위해 만든 CloudWatch Logs delivery 를 지웁니다.
+2. Runtime 사용량 로그를 수집하기 위해 생성한 CloudWatch Logs delivery 를 지웁니다.
    서버가 떠 있는 동안 리전의 Runtime 마다 `<project>-usage-<runtime>` 이름으로 자동 생성되며,
    Terraform 밖의 리소스이므로 남아 있으면 destroy 가 `DeleteDeliveryDestination` 400 오류로
    멈춥니다.
@@ -474,7 +478,7 @@ PLATFORM_ADMIN_USERNAME=admin@example.com PLATFORM_ADMIN_PASSWORD='<admin-passwo
   맞춘 것입니다.
 - **1차 apply 단계의 재점검은 서비스가 뜨기 전까지 느립니다.** `terraform plan` 을 실행하기
   때문에 `r` 을 누르면 수십 초가 걸릴 수 있습니다. 8번 단계가 끝나면 plan 없이 바로 판정합니다.
-- **Insights 는 리전 안의 모든 Runtime 에 사용량 로그 delivery 를 붙입니다.** 같은 리전에 다른
+- **서버는 리전 안의 모든 Runtime 에 사용량 로그 delivery 를 붙입니다.** 같은 리전에 다른
   스택의 Runtime 이 있어도 `<project>-usage-<runtime>` delivery 가 생기며, destroy 전에 지워야
   합니다(6장 참고).
 - **설정 화면의 입력란은 Tab 으로 이동할 때 값 전체가 선택됩니다.** 원하는 칸에 포커스가 있는지

@@ -27,6 +27,9 @@ RECORDS = [
 
 
 class StubRegistry:
+    def published_summaries(self, records):
+        return records
+
     def list_records(self, **kwargs):
         return list(RECORDS)
 
@@ -35,7 +38,8 @@ class StubRegistry:
 
     def get_record(self, record_id):
         team = {"s": None, "h": "hr", "f": "finance"}[record_id]
-        return RegistryRecordDetail(record_id=record_id, name=record_id, custom_metadata=_meta(team))
+        return RegistryRecordDetail(record_id=record_id, name=record_id, status="APPROVED",
+                                    custom_metadata=_meta(team))
 
 
 class Teams:

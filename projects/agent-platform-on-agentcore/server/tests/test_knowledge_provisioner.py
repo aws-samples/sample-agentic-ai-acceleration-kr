@@ -274,8 +274,18 @@ class FakeControl:
         assert kwargs["authorizerType"] == "AWS_IAM"
         assert kwargs["protocolType"] == "MCP"
         assert kwargs["roleArn"] == GATEWAY_ROLE
+        self.created = dict(kwargs)
         gateway_id = self.seed_gateway(kwargs["name"])
+        if "interceptorConfigurations" in kwargs:
+            self.gateways[gateway_id]["interceptorConfigurations"] = kwargs["interceptorConfigurations"]
         return dict(self.gateways[gateway_id])
+
+    def update_gateway(self, **kwargs):
+        self._maybe_fail("update_gateway")
+        self.updated = dict(kwargs)
+        self.gateways[kwargs["gatewayIdentifier"]]["interceptorConfigurations"] = kwargs.get(
+            "interceptorConfigurations", [])
+        return {}
 
     def list_gateways(self, **kwargs):
         self.calls.append("list_gateways")
@@ -771,3 +781,148 @@ def test_an_unconfigured_provisioner_refuses_to_run():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# --- the identity gate on knowledge gateways ---------------------------------------
+
+GATE_ARN = "arn:aws:lambda:us-east-1:111122223333:function:ap-identity-gate"
+GATE = {"interceptor": {"lambda": {"arn": GATE_ARN}}, "interceptionPoints": ["REQUEST"],
+        "inputConfiguration": {"passRequestHeaders": True}}
+
+
+def gated(control=None):
+    prov, repo = build(control=control)
+    prov.gate_lambda_arn = GATE_ARN
+    return prov, repo
+
+
+def test_a_new_knowledge_gateway_is_created_with_the_gate():
+    prov, _ = gated()
+    prov.advance(KB_KEY)
+    assert prov.control.created["interceptorConfigurations"] == [GATE]
+
+
+def test_without_a_gate_lambda_the_gateway_is_created_as_before():
+    prov, _ = build()
+    prov.gate_lambda_arn = ""
+    prov.advance(KB_KEY)
+    assert "interceptorConfigurations" not in prov.control.created
+
+
+def test_attaching_to_an_existing_gateway_resends_everything_it_had():
+    """UpdateGateway replaces the whole gateway: a field left out is reset."""
+    control = FakeControl()
+    gateway_id = control.seed_gateway("kb-old")
+    had = {
+        "name": "kb-old", "roleArn": GATEWAY_ROLE, "protocolType": "MCP", "authorizerType": "AWS_IAM",
+        "description": "Docs", "kmsKeyArn": "arn:aws:kms:us-east-1:1:key/k",
+        "policyEngineConfiguration": {"arn": "arn:engine", "mode": "ENFORCE"},
+        "exceptionLevel": "DEBUG", "protocolConfiguration": {"mcp": {"searchType": "SEMANTIC"}},
+    }
+    control.gateways[gateway_id].update(had)
+    prov, _ = gated(control)
+
+    assert prov.attach_gate(gateway_id) is True
+
+    sent = control.updated
+    assert sent["gatewayIdentifier"] == gateway_id and sent["interceptorConfigurations"] == [GATE]
+    for field, value in had.items():
+        assert sent[field] == value, field
+    # Read-only fields of GetGateway are not UpdateGateway inputs.
+    assert not {"gatewayArn", "gatewayId", "status", "gatewayUrl"} & set(sent)
+
+
+def test_a_gateway_that_already_has_the_gate_is_left_alone():
+    control = FakeControl()
+    gateway_id = control.seed_gateway("kb-old")
+    control.gateways[gateway_id]["interceptorConfigurations"] = [GATE]
+    prov, _ = gated(control)
+    assert prov.attach_gate(gateway_id) is False
+    assert "update_gateway" not in control.calls
+
+
+def test_a_gateway_with_someone_elses_interceptor_is_not_overwritten():
+    control = FakeControl()
+    gateway_id = control.seed_gateway("kb-old")
+    control.gateways[gateway_id]["interceptorConfigurations"] = [
+        {**GATE, "interceptor": {"lambda": {"arn": "arn:aws:lambda:us-east-1:1:function:other"}}}]
+    prov, _ = gated(control)
+    with pytest.raises(ValueError):
+        prov.attach_gate(gateway_id)
+    assert "update_gateway" not in control.calls
+
+
+def test_sync_counts_attached_already_and_failed():
+    control = FakeControl()
+    prov, repo = gated(control)
+    ids = [control.seed_gateway(f"kb-{i}") for i in range(3)]
+    control.gateways[ids[1]]["interceptorConfigurations"] = [GATE]
+    records = [
+        KnowledgeBaseRecord(kb_key=f"kb_{i}", owner_id="u", name="n", status=STATUS_READY,
+                            gateway_id=gateway_id, created_at=now_iso(), updated_at=now_iso())
+        for i, gateway_id in enumerate(ids + ["gw-missing", ""])
+    ]
+    repo.all_records = lambda: records
+    assert prov.sync_gates() == {"attached": 2, "already": 1, "failed": 1, "detached": 0,
+                                 "failed_gateways": ["gw-missing"]}
+
+
+def test_sync_without_a_gate_lambda_does_nothing():
+    prov, repo = build()
+    prov.gate_lambda_arn = ""
+    repo.all_records = lambda: pytest.fail("nothing to sync")
+    assert prov.sync_gates() == {"attached": 0, "already": 0, "failed": 0, "detached": 0,
+                                 "failed_gateways": []}
+
+
+# --- final review: taking the gate off again ----------------------------------
+
+def _records(ids):
+    return [KnowledgeBaseRecord(kb_key=f"kb_{i}", owner_id="u", name="n", status=STATUS_READY,
+                                gateway_id=gateway_id, created_at=now_iso(), updated_at=now_iso())
+            for i, gateway_id in enumerate(ids)]
+
+
+def test_detach_removes_the_gate_and_keeps_every_other_setting():
+    control = FakeControl()
+    gateway_id = control.seed_gateway("kb-old")
+    control.gateways[gateway_id].update({"description": "Docs", "interceptorConfigurations": [GATE],
+                                         "policyEngineConfiguration": {"arn": "arn:engine", "mode": "ENFORCE"}})
+    prov, _ = gated(control)
+
+    assert prov.detach_gate(gateway_id) is True
+
+    assert control.gateways[gateway_id]["interceptorConfigurations"] == []
+    assert control.updated["description"] == "Docs"
+    assert control.updated["policyEngineConfiguration"] == {"arn": "arn:engine", "mode": "ENFORCE"}
+    assert prov.detach_gate(gateway_id) is False
+
+
+def test_detach_leaves_someone_elses_interceptor():
+    control = FakeControl()
+    gateway_id = control.seed_gateway("kb-old")
+    other = {"interceptor": {"lambda": {"arn": "arn:aws:lambda:us-east-1:1:function:other"}},
+             "interceptionPoints": ["REQUEST"]}
+    control.gateways[gateway_id]["interceptorConfigurations"] = [other]
+    prov, _ = gated(control)
+    assert prov.detach_gate(gateway_id) is False
+    assert "update_gateway" not in control.calls
+
+
+def test_sync_can_detach_after_the_server_no_longer_knows_the_lambda(monkeypatch):
+    """`identity_gate_mode = off` deletes the function and clears the server's
+    setting; the gateways still pointing at it are found by the function's name."""
+    control = FakeControl()
+    prov, repo = gated(control)
+    monkeypatch.setattr("services.knowledge_provisioner.PLATFORM", "ap")
+    ids = [control.seed_gateway(f"kb-{i}") for i in range(2)]
+    other_gate = {**GATE, "interceptor": {"lambda": {"arn": GATE_ARN.replace("ap-identity", "other-identity")}}}
+    control.gateways[ids[1]]["interceptorConfigurations"] = [other_gate]
+    control.gateways[ids[0]]["interceptorConfigurations"] = [GATE]
+    repo.all_records = lambda: _records(ids)
+    prov.gate_lambda_arn = ""
+
+    result = prov.sync_gates(detach=True)
+
+    assert result == {"attached": 0, "already": 0, "failed": 0, "detached": 1, "failed_gateways": []}
+    assert control.gateways[ids[0]]["interceptorConfigurations"] == []
