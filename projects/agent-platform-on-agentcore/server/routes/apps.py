@@ -29,6 +29,7 @@ from core.auth import AuthUser, current_user, require_admin
 from core.aws_errors import client_error_http
 from core.dependencies import app_builder_service, app_hosting_service, artifact_service, thread_service
 from models.hosted_app import BundleReport, PublishBody, ReasonBody, VersionSource
+from routes.edit_ledger import begin_edit, fail_edit
 from services.app_bundle_service import MAX_BUNDLE_BYTES
 from services.app_hosting_service import (
     AppBusy,
@@ -184,13 +185,35 @@ def builder_status(_: AuthUser = Depends(current_user)):
 @router.post("/builder")
 def ensure_builder(user: AuthUser = Depends(require_admin)):
     """Create the app builder, or move it to the deployment's current image."""
+    # The second-approver rule for the builder's record reads the edit under the
+    # harness id, written before the change (routes/harness.py does the same).
+    edit: dict = {}
+
+    def before_update(harness_id: str) -> None:
+        edit["id"] = harness_id
+        edit["op"] = begin_edit(user, "agent.update", harness_id)
+
     try:
-        created = app_builder_service.ensure(user)
+        created = app_builder_service.ensure(user, before_update=before_update)
+    except HTTPException:
+        raise  # the edit could not be recorded, so nothing was changed
     except Exception as exc:
+        if "id" in edit:
+            # AWS may have taken the update before failing, so it still counts.
+            fail_edit(user, "agent.update", edit["id"], None, exc)
         raise _builder_error(exc) from exc
-    audit(user, "agent.compose" if created else "agent.update", app_builder_service.name,
+    audit(user, "agent.compose" if created else "agent.update", edit.get("id") or _builder_id(),
           after={"image": app_builder_service.image_uri})
     return builder_status(user)
+
+
+def _builder_id() -> str:
+    """The harness id the audit entry is filed under; the name when it cannot be read."""
+    try:
+        found = app_builder_service.find()
+    except Exception:  # noqa: BLE001
+        found = None
+    return found.harness_id if found else app_builder_service.name
 
 
 @router.get("/admin/overview")

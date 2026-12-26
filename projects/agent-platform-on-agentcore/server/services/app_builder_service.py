@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from botocore.exceptions import ClientError
 
@@ -103,9 +103,13 @@ class AppBuilderService:
             "outdated": bool(found) and self._image_of(found.harness_id) != self.image_uri,
         }
 
-    def ensure(self, admin: Any) -> bool:
+    def ensure(self, admin: Any, before_update: Optional[Callable[[str], None]] = None) -> bool:
         """Create the builder (True), or move the one there is to the
-        deployment's current image and prompt (False)."""
+        deployment's current image and prompt (False).
+
+        `before_update` gets the harness id just before an existing builder is
+        changed, so the caller can record the edit first; if it raises, nothing
+        is changed."""
         if not self.configured:
             raise AppBuilderError("이 배포에는 앱 빌더 이미지가 설정되어 있지 않습니다.")
         with self._ensure_lock:
@@ -120,6 +124,8 @@ class AppBuilderService:
                 return True
             if found.status not in ("READY", "UPDATE_FAILED"):
                 raise AppBuilderError("앱 빌더를 준비하는 중입니다. 잠시 후 다시 시도하세요.")
+            if before_update is not None:
+                before_update(found.harness_id)
             self.harness.control.update_harness(
                 harnessId=found.harness_id,
                 environmentArtifact={"optionalValue": self._artifact()},

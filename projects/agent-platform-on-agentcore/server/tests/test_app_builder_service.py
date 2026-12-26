@@ -229,6 +229,21 @@ def test_an_update_moves_the_existing_one_to_the_current_image():
     assert harness.composed == []
 
 
+def test_the_caller_hears_of_an_update_before_it_is_made_and_can_stop_it():
+    control = Control(image="old")
+    service = build(harness=Harness([summary()], control))
+    seen = []
+    assert service.ensure(None, before_update=lambda harness_id: seen.append((harness_id, len(control.updates)))) is False
+    assert seen == [(summary().harness_id, 0)]
+
+    def refuse(harness_id):
+        raise RuntimeError("no ledger")
+
+    with pytest.raises(RuntimeError):
+        service.ensure(None, before_update=refuse)
+    assert len(control.updates) == 1, "the refused update was not sent"
+
+
 def test_a_builder_still_being_made_is_left_alone():
     with pytest.raises(AppBuilderError):
         build(harness=Harness([summary(status="CREATING")])).ensure(None)
